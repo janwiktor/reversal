@@ -38,8 +38,9 @@ final class Store: ObservableObject {
     nonisolated static let freeImportLimit = 10
 
     /// What the unlock sheet can sell: the product comes from the App Store, with its price.
+    /// The App Store may not answer, or may answer that it has no such product to sell.
     enum Offer {
-        case loading, ready(Product), unavailable
+        case loading, ready(Product), unreachable, unavailable
     }
 
     enum Outcome {
@@ -85,13 +86,16 @@ final class Store: ObservableObject {
         NotificationCenter.default.post(name: .unlockChanged, object: nil)
     }
 
-    /// Gets the product and its price. Offline, or before the product exists in the store,
-    /// there's none to offer, and the sheet lets the user try again.
+    /// Gets the product and its price. Offline, or before the product is for sale in the
+    /// store, there's none to offer, and the sheet says which and lets the user try again.
     func loadOffer() async {
         if case .ready = offer { return }
         offer = .loading
-        let products = try? await Product.products(for: [Self.fullVersion])
-        offer = products?.first.map(Offer.ready) ?? .unavailable
+        guard let products = try? await Product.products(for: [Self.fullVersion]) else {
+            offer = .unreachable
+            return
+        }
+        offer = products.first.map(Offer.ready) ?? .unavailable
     }
 
     /// What became of a purchase the sheet started. One that awaits approval, as with Ask to
@@ -136,17 +140,13 @@ final class Store: ObservableObject {
     }
 
     private static func isFolder(_ url: URL) -> Bool {
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        return (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+        Library.values(of: url, [.isDirectoryKey])?.isDirectory == true
     }
 
     /// Whether a file is on storage that comes out: a card in a reader, or a drive plugged in.
     /// Only a volume that says so counts, so a file is never refused by mistake.
     private static func isOnCard(_ url: URL) -> Bool {
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let volume = try? url.resourceValues(forKeys: [.volumeIsRemovableKey, .volumeIsEjectableKey])
+        let volume = Library.values(of: url, [.volumeIsRemovableKey, .volumeIsEjectableKey])
         return volume?.volumeIsRemovable == true || volume?.volumeIsEjectable == true
     }
 }

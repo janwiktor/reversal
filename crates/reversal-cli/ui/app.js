@@ -50,8 +50,8 @@ let renderAgain = false;
 //   export: it hands saved DNGs to other apps, where there's no file manager to show them in
 //   rolls: chooseFolder opens its start screen, with the rolls it keeps, so the way there
 //     stays in the bar
-//   sharesSaves: a save's DNGs go straight to its choice of where to hand them, with no
-//     Export… to press first
+//   sharesSaves: when a save ends with no problems, the page asks for reveal itself, saying
+//     unasked, and the shell shows where the DNGs can go. Export… stays for later
 // A shell whose answer has changed says so with a shellchange event, and the page asks again.
 // reveal and export say where their button is, as { from: [x, y, width, height] }, for a shell
 // that shows its choices next to it.
@@ -1522,7 +1522,7 @@ async function followBatch() {
   // Like any message, a save's result fades unless it has problems to read. Where its button
   // is the way out for the DNG, it waits to be used or put away.
   status(batchSummary(finished), { reveal, stay: reveal && !!shellCan.export });
-  if (reveal && shellCan.sharesSaves && !finished.canceled) toShell("reveal", { path: lastPath, from: placeOf($("export")) });
+  if (reveal && shellCan.sharesSaves && !finished.canceled && !finished.issues.length) toShell("reveal", { path: lastPath, from: placeOf($("export")), unasked: true });
 }
 
 // The open frame's base and measurements changed on disk: read them back, and keep the slider

@@ -165,7 +165,9 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
   the product for testing: the shared `Reversal` scheme runs with it from Xcode, so a run needs no
   App Store account, and Debug > StoreKit > Manage Transactions refunds or approves a purchase.
   Archives and builds from the command line don't use it. A product that also unlocks the full
-  version joins `Store.unlocking`.
+  version joins `Store.unlocking`. Submit the in-app purchase for review with the first build that
+  has it, attached to that app version: until it's approved the App Store has no product to offer,
+  and the sheet says the full version isn't available.
 - **Builds for external testers, and later the App Store, come from a release tag.** The app's
   LibRaw notice says that each release carries the source of LibRaw and the crates, so check out
   the tag, archive it, and add the build to an external group only once that release is published.

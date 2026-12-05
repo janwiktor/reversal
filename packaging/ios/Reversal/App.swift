@@ -2,7 +2,7 @@
 
 // Reversal for iPhone and iPad: a window around the web UI, as on the Mac. The engine runs in this
 // process, because an iOS app can't start another one. The Swift side adds only what a page can't do:
-// reach files outside the app, and hand DNGs to Files, Photos and other apps.
+// reach files outside the app, hand DNGs to Files, Photos and other apps, and sell the full version.
 
 import UIKit
 

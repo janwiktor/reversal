@@ -246,7 +246,13 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         case "ready": loading.lift()
         case "reveal":
             buttonPlace = Self.place(body["from"])
-            savedDngs { [weak self] dngs in self?.showExport(dngs) }
+            // A save that ends shares by itself only with the page in view: not over the start
+            // screen or a question. Its message keeps Export… for when they're put away.
+            let unasked = body["unasked"] as? Bool ?? false
+            savedDngs { [weak self] dngs in
+                guard let self, !unasked || self.presentedViewController == nil else { return }
+                self.showExport(dngs)
+            }
         case "export":
             buttonPlace = Self.place(body["from"])
             positives(of: body["files"] as? [String] ?? []) { [weak self] dngs in self?.showExport(dngs) }
@@ -458,9 +464,10 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
 
     private func runImport(_ sources: [URL], rollName: String) {
         if let locked = Store.shared.refusal(importing: sources) {
-            // Copies another app sent would stay in the inbox unseen.
-            for source in sources where Library.isInInbox(source) { try? FileManager.default.removeItem(at: source) }
-            return showUnlock(locked)
+            Library.clearFromInbox(sources)
+            // Scans that came separately aren't refused with these: they go on once the sheet
+            // has been read.
+            return showUnlock(locked) { [weak self] in self?.importWaitingScans() }
         }
         let importer = Importer()
         importPanel("Finding scans…", stop: importer.cancel) { [weak self] panel, progress in
@@ -530,9 +537,10 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     // MARK: The full version
 
     /// Offers the full version, over whatever is on top: from the start screen's own button, or
-    /// with a word on what was chosen that the free version leaves out.
-    private func showUnlock(_ locked: Locked? = nil) {
-        let sheet = UIHostingController(rootView: UnlockView(note: locked?.note))
+    /// with a word on what was chosen that the free version leaves out. `then` runs once the
+    /// sheet is gone.
+    private func showUnlock(_ locked: Locked? = nil, then: @escaping () -> Void = {}) {
+        let sheet = UIHostingController(rootView: UnlockView(note: locked?.note).onDisappear(perform: then))
         sheet.modalPresentationStyle = .formSheet
         top.present(sheet, animated: true)
     }

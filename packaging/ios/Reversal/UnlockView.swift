@@ -74,10 +74,16 @@ struct UnlockView: View {
                 }
             }
             .disabled(working)
-        case .unavailable:
-            Text("Could not reach the App Store").foregroundStyle(.secondary)
-            Button("Try Again") { Task { await store.loadOffer() } }
+        case .unreachable: noOffer(Self.unreachable)
+        case .unavailable: noOffer("The full version isn't available right now")
         }
+    }
+
+    private static let unreachable = "Could not reach the App Store"
+
+    @ViewBuilder private func noOffer(_ why: String) -> some View {
+        Text(why).foregroundStyle(.secondary)
+        Button("Try Again") { Task { await store.loadOffer() } }
     }
 
     private func buy(_ product: Product) {
@@ -106,7 +112,7 @@ struct UnlockView: View {
                 message = try await request()
             } catch StoreKitError.userCancelled {
             } catch StoreKitError.networkError {
-                message = "Could not reach the App Store"
+                message = Self.unreachable
             } catch {
                 message = "\(failure): \(error.localizedDescription)"
             }
