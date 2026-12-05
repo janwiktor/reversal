@@ -85,7 +85,7 @@ Rules:
 - Own minimal **DNG writer** in `reversal-core` (no Adobe DNG SDK in the product).
 - **Web UI:** plain HTML/CSS/JS served by the `reversal ui` command; no frontend build step.
 - **Mac app:** `packaging/macos/build.sh`. The window adds only what a page can't do (start the engine, choose a folder), so features belong in the engine and the page, not in Swift.
-- **iOS app:** `packaging/ios/Reversal.xcodeproj`. iOS can't start another process, so the app links the engine, and its web view's requests reach it as calls, through `Engine` in `ui.rs`, with no server or port. The Swift shell adds only access to files outside the app and handing DNGs to Files, Photos and other apps. Its build phase runs `packaging/ios/engine.sh`, which builds LibRaw and `reversal-ios` for the SDK. Its launch and loading screens show a picture of the icon that `packaging/ios/loading-icon.sh` draws: run it again when `Reversal.icon` changes.
+- **iOS app:** `packaging/ios/Reversal.xcodeproj`. iOS can't start another process, so the app links the engine, and its web view's requests reach it as calls, through `Engine` in `ui.rs`, with no server or port. The Swift shell adds only access to files outside the app, handing DNGs to Files, Photos and other apps, and the purchase of the full version. The app is free with limits: `Store.swift` asks StoreKit what's owned and decides what the free version may do, and the shell refuses there, where the action is, not only in what it shows. Its build phase runs `packaging/ios/engine.sh`, which builds LibRaw and `reversal-ios` for the SDK. Its launch and loading screens show a picture of the icon that `packaging/ios/loading-icon.sh` draws: run it again when `Reversal.icon` changes.
 
 ## Commands
 
@@ -159,13 +159,21 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
   renumbers a build whose number is taken, and the number no longer matches the commit count.
   When the app or engine starts calling another API that Apple requires a reason for, add it to
   `packaging/ios/Reversal/PrivacyInfo.xcprivacy`.
+- **The iOS app's full version is one non-consumable in-app purchase,** `io.github.janwiktor.reversal.full`,
+  created and priced in App Store Connect. The app shows StoreKit's price and never names one. Keep
+  the identifier the same there, in `Store.swift` and in `packaging/ios/Reversal.storekit`, which has
+  the product for testing: the shared `Reversal` scheme runs with it from Xcode, so a run needs no
+  App Store account, and Debug > StoreKit > Manage Transactions refunds or approves a purchase.
+  Archives and builds from the command line don't use it. A product that also unlocks the full
+  version joins `Store.unlocking`.
 - **Builds for external testers, and later the App Store, come from a release tag.** The app's
   LibRaw notice says that each release carries the source of LibRaw and the crates, so check out
   the tag, archive it, and add the build to an external group only once that release is published.
   Upload it before any later build of the same version from `main`, which has a higher number.
   Internal testers can have builds from `main`. App Store Connect links to `PRIVACY.md` on `main`
   as the privacy policy, as About does, and its App Privacy answer is Data Not Collected: keep
-  both true, and in step with the privacy manifest.
+  both true, and in step with the privacy manifest. The purchase doesn't change the answer: it's
+  between the buyer and Apple, and the app only asks StoreKit whether it's owned.
 
 ## License
 
