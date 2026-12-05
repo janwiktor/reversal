@@ -45,6 +45,8 @@ struct HomeView: View {
     private func welcome(_ on: Bool) {
         if !on { Welcome.seen = true }
         withAnimation(reduceMotion ? nil : .default) { welcoming = on }
+        // The screen under VoiceOver changed whole: it starts again from the top.
+        DispatchQueue.main.async { UIAccessibility.post(notification: .screenChanged, argument: nil) }
     }
 
     var body: some View {

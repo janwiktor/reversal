@@ -15,14 +15,19 @@ enum Welcome {
     }
 
     /// Whether the start screen opens with it: only until it's been read, and only in an app
-    /// that hasn't opened scans yet. Someone who has knows what Reversal does.
+    /// that hasn't opened scans yet. Someone who has knows what Reversal does, and it stays
+    /// away for good: also once their rolls are deleted, or their last folder is gone.
     static func isDue(lastFolder: URL?) -> Bool {
-        !seen && lastFolder == nil && Library.rolls().isEmpty
+        guard !seen else { return false }
+        if lastFolder != nil || !Library.rolls().isEmpty { seen = true }
+        return !seen
     }
 }
 
 struct WelcomeView: View {
     let done: () -> Void
+    /// The symbols' column, which grows with them at larger text sizes.
+    @ScaledMetric(relativeTo: .title) private var symbolWidth = 40.0
 
     var body: some View {
         ScrollView {
@@ -72,7 +77,7 @@ struct WelcomeView: View {
             Image(systemName: symbol)
                 .font(.title)
                 .foregroundStyle(.tint)
-                .frame(width: 40)
+                .frame(width: symbolWidth)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline)
