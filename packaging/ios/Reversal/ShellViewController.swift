@@ -65,7 +65,11 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
             web.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             web.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
         ])
+        loading.cover(view)
     }
+
+    /// Over the page from the launch until it's ready, or the start screen shows instead.
+    let loading = LoadingScreen()
 
     private var started = false
     private var heat: NSObjectProtocol?
@@ -221,6 +225,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         case "capabilities": return replyHandler(Self.capabilities, nil)
         case "chooseFolder": showHome()
         case "busy": busy = body["busy"] as? Bool ?? false
+        case "ready": loading.lift()
         case "reveal":
             buttonPlace = Self.place(body["from"])
             savedDngs { [weak self] dngs in self?.showExport(dngs) }
@@ -260,6 +265,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         home.modalPresentationStyle = .formSheet
         home.isModalInPresentation = folder == nil
         self.home = home
+        loading.lift()
         top.present(home, animated: true, completion: then)
     }
 

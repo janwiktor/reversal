@@ -44,7 +44,8 @@ let rendering = false;  // one preview at a time; changes meanwhile ask for one 
 let renderAgain = false;
 
 // In an app, the shell does what a page can't. The page sends it { action }: chooseFolder, busy
-// with { busy }, reveal with { path }, export with { files }, and capabilities, which a shell
+// with { busy }, reveal with { path }, export with { files }, ready once the frames are listed,
+// for a shell that covers the page until then, and capabilities, which a shell
 // may answer with what it does differently from the Mac app's:
 //   export: it hands saved DNGs to other apps, where there's no file manager to show them in
 //   rolls: chooseFolder opens its start screen, with the rolls it keeps, so the way there
@@ -2417,7 +2418,7 @@ loadFiles().then(() => {
   if (!current && !opening && frames.length) open(frames[0].name);
   const left = unfinished.length;
   offerRest(`Saving stopped with ${plural(left, "frame")} left`, left > 1 ? "Save them" : "Save it");
-}).catch((e) => { $("message").textContent = `Could not list files: ${e.message}`; });
+}).catch((e) => { $("message").textContent = `Could not list files: ${e.message}`; }).finally(() => toShell("ready"));
 // Reloaded while saving: pick the progress back up.
 ask("/api/export/status").then((s) => { if (s.running) { batch = s; updateSaveButton(); followBatch(); } }).catch(() => {});
 addEventListener("pagehide", () => { rememberSettings(true).catch(() => {}); });
