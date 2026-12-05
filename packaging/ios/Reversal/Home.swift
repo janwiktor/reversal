@@ -16,6 +16,8 @@ struct HomeActions {
     let exportDngs: (Roll) -> Void
     let rename: (Roll, String, @escaping () -> Void) -> Void
     let delete: (Roll, @escaping () -> Void) -> Void
+    /// Offers the full version.
+    let unlock: () -> Void
     /// Whether a folder is open behind the start screen, to go back to.
     let hasOpenFolder: () -> Bool
     /// Whether this roll is the one that's open.
@@ -26,6 +28,7 @@ struct HomeView: View {
     let lastFolder: URL?
     let actions: HomeActions
 
+    @ObservedObject private var store = Store.shared
     @State private var rolls = Library.rolls()
     @State private var canClose: Bool
     @State private var renaming: Roll?
@@ -78,7 +81,7 @@ struct HomeView: View {
                 }
                 Section {
                     Button(action: actions.importFolder) {
-                        Label("Import Folder or Card…", systemImage: "sdcard")
+                        gated("Import Folder or Card…", "sdcard")
                     }
                     Button(action: actions.importFiles) {
                         Label("Import Files…", systemImage: "doc.on.doc")
@@ -92,16 +95,23 @@ struct HomeView: View {
                     Text("Copies scans into Reversal, so the card can go. From Photos, only raw photos are copied")
                 }
                 Section {
-                    Button(action: actions.openFolder) { Label("Open Folder…", systemImage: "folder") }
+                    Button(action: actions.openFolder) { gated("Open Folder…", "folder") }
                     if let lastFolder, !Library.isInApp(lastFolder) {
                         Button { actions.open(lastFolder) } label: {
-                            Label("Last folder: \(lastFolder.lastPathComponent)", systemImage: "clock")
+                            gated("Last folder: \(lastFolder.lastPathComponent)", "clock")
                         }
                     }
                 } header: {
                     Text("Open in place")
                 } footer: {
                     Text("Works on a folder in Files, on a card or a drive, with nothing copied. DNGs go in a positives folder inside it")
+                }
+                if !store.unlocked {
+                    Section {
+                        Button(action: actions.unlock) { Label("Unlock Full Version…", systemImage: "lock.open") }
+                    } footer: {
+                        Text("The free version imports from Files and Photos, up to \(Store.freeImportLimit) scans at once")
+                    }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .rollsChanged)) { _ in refresh() }
@@ -134,6 +144,21 @@ struct HomeView: View {
                 Button("Cancel", role: .cancel) { deleting = nil }
             } message: { _ in
                 Text("Its scans and DNGs are removed from Reversal. DNGs you haven't exported are lost. The originals you imported from stay")
+            }
+        }
+    }
+
+    /// What needs the full version keeps its place, with a lock while it's locked. Choosing it
+    /// then offers the full version: the shell decides that, where the action is.
+    private func gated(_ title: String, _ icon: String) -> some View {
+        HStack {
+            Label(title, systemImage: icon)
+            if !store.unlocked {
+                Spacer()
+                Image(systemName: "lock.fill")
+                    .font(.footnote)
+                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                    .accessibilityLabel("Needs the full version")
             }
         }
     }
