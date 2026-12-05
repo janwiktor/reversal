@@ -223,7 +223,7 @@ fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
         let mut voters: Vec<bool> = frames.iter().map(|f| f.found).collect();
         if !voters.contains(&true) {
             eprintln!(
-                "warning: no clear film detected on any frame, so the roll's film base comes from its thinnest film"
+                "warning: no clear film detected on any frame, so the roll's film base is a guess, no darker than its thinnest film"
             );
             voters.fill(true);
         }

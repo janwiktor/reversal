@@ -530,6 +530,20 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_or_detected_base_is_clear_film_to_a_roll() {
+        let reading = |source| RollReading {
+            file: "a.NEF".to_string(),
+            base_rgb: [0.3, 0.4, 0.25],
+            source,
+            picture: None,
+            capture: invert::Capture::default(),
+        };
+        assert!(reading(BaseSource::Picked).frame_base().found);
+        assert!(reading(BaseSource::Detected).frame_base().found);
+        assert!(!reading(BaseSource::Unsure).frame_base().found);
+    }
+
+    #[test]
     fn saving_adjustments_keeps_what_a_roll_measured() {
         let temp = TempFolder::new("adjustments");
         let folder = &temp.0;

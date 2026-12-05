@@ -2253,6 +2253,8 @@ mod tests {
         let read = read_base(&picture_only(), &Hints::default());
         assert!(!read.found);
         assert_near(read.rgb, pixel([0.2; 3]));
+        // The thinnest film is kept, for a roll to set its floor.
+        assert_near(read.picture.unwrap(), pixel([0.2; 3]));
     }
 
     #[test]
@@ -2614,6 +2616,8 @@ mod tests {
         // Without a shutter time and ISO on every frame, no frame's exposure can be compared.
         let gains = capture_gains(&[c(0.25, 100.0, 8.0), c(0.0, 100.0, 8.0)]);
         assert_eq!(gains, [1.0, 1.0]);
+        let gains = capture_gains(&[c(0.25, 0.0, 8.0), c(0.5, 100.0, 8.0)]);
+        assert_eq!(gains, [1.0, 1.0]);
     }
 
     fn roll_frame(
@@ -2663,13 +2667,15 @@ mod tests {
         let mut frames = [
             roll_frame(guess, 0.25, false, Some([0.2, 0.3, 0.1])),
             roll_frame(guess.map(|v| v * 2.0), 0.5, false, Some([0.5, 0.5, 0.25])),
+            // Film from elsewhere, left out of the vote.
+            roll_frame(guess, 0.25, false, Some([0.9; 3])),
         ];
-        let bases = roll_bases(&frames, &[true; 2]).unwrap();
+        let bases = roll_bases(&frames, &[true, true, false]).unwrap();
         assert_near(bases[0], [0.25, 0.3, 0.125]);
         assert_near(bases[1], [0.5, 0.6, 0.25]);
         // Clear film on one frame sets the base, whatever lets more light through elsewhere.
         frames[1] = roll_frame([0.4, 0.5, 0.2], 0.5, true, Some([0.6, 0.6, 0.3]));
-        let bases = roll_bases(&frames, &[false, true]).unwrap();
+        let bases = roll_bases(&frames, &[false, true, false]).unwrap();
         assert_near(bases[0], [0.2, 0.25, 0.1]);
     }
 

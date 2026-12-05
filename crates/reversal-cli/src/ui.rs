@@ -31,9 +31,9 @@
 //! POST /api/roll     {files}               read each frame's film base, changing nothing; runs
 //!                                          like an export, with the same progress
 //! GET  /api/roll/readings                  what that read
-//! POST /api/roll/vote {bases, readings}    the roll's base from `bases`, and which readings
-//!                                          stray from it
-//! POST /api/roll/apply {files, bases}      use the base from `bases` on `files`; nothing is
+//! POST /api/roll/vote {readings, voters}   each frame's share of the roll's base, from the
+//!                                          readings that vote, and which readings stray from it
+//! POST /api/roll/apply {readings, voters}  give each reading's frame its share; nothing is
 //!                                          written unless all of them can be read
 
 use std::collections::HashMap;
@@ -956,21 +956,32 @@ fn export_workers() -> usize {
 mod tests {
     use super::*;
 
-    /// A roll vote on frames that all read the same base, shot at these shutter times, and
-    /// whether each counts.
-    fn roll_vote(frames: &[(f32, bool)]) -> String {
+    /// A roll vote on frames that all read the same base, each shot at a shutter time, with
+    /// where its base came from, the thinnest film it measured, and whether it counts.
+    fn roll_vote(frames: &[(f32, &str, Option<[f32; 3]>, bool)]) -> String {
         let readings: Vec<_> = frames
             .iter()
             .enumerate()
-            .map(|(i, &(shutter_s, _))| {
+            .map(|(i, &(shutter_s, source, picture, _))| {
                 json!({
-                    "file": format!("{i}.NEF"), "base_rgb": [0.5, 0.375, 0.25], "source": "detected",
-                    "picture": null, "capture": { "shutter_s": shutter_s, "iso": 100.0, "f_number": 8.0 },
+                    "file": format!("{i}.NEF"), "base_rgb": [0.5, 0.375, 0.25], "source": source,
+                    "picture": picture, "capture": { "shutter_s": shutter_s, "iso": 100.0, "f_number": 8.0 },
                 })
             })
             .collect();
-        let voters: Vec<_> = frames.iter().map(|&(_, counts)| counts).collect();
+        let voters: Vec<_> = frames.iter().map(|f| f.3).collect();
         json!({ "readings": readings, "voters": voters }).to_string()
+    }
+
+    /// Asserts a vote's bases are these, within float rounding.
+    fn assert_bases(voted: &serde_json::Value, expected: &[[f64; 3]]) {
+        let bases: Vec<[f64; 3]> = serde_json::from_value(voted["bases"].clone()).unwrap();
+        assert_eq!(bases.len(), expected.len());
+        for (got, want) in bases.iter().zip(expected) {
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-6, "{bases:?} against {expected:?}");
+            }
+        }
     }
 
     /// A request for an API path with these headers.
@@ -1130,21 +1141,39 @@ mod tests {
 
         // The page's own calls carry its origin, and a POST is JSON.
         let json = ("Content-Type", "application/json");
-        let vote = &roll_vote(&[(0.125, true), (0.25, false)]);
+        let vote = &roll_vote(&[
+            (0.125, "detected", None, true),
+            (0.25, "detected", None, false),
+        ]);
         let own = [json, ("Origin", APP_ORIGIN)];
-        let voted = engine.respond(&request(Method::Post, "/api/roll/vote", &own, vote));
-        assert_eq!(voted.status, 200);
+        let ask_vote = |engine: &mut Engine, body: &str| {
+            let voted = engine.respond(&request(Method::Post, "/api/roll/vote", &own, body));
+            assert_eq!(voted.status, 200);
+            serde_json::from_slice::<serde_json::Value>(&voted.body).unwrap()
+        };
         // Each frame gets the roll's base at its own exposure, and is compared with that.
-        let voted: serde_json::Value = serde_json::from_slice(&voted.body).unwrap();
-        assert_eq!(
-            voted["bases"],
-            json!([[0.5, 0.375, 0.25], [1.0, 0.75, 0.5]])
-        );
+        let voted = ask_vote(&mut engine, vote);
+        assert_bases(&voted, &[[0.5, 0.375, 0.25], [1.0, 0.75, 0.5]]);
         assert_eq!(voted["differs"], json!([false, true]));
-        let unsure = vote.replace("detected", "unsure");
-        let voted = engine.respond(&request(Method::Post, "/api/roll/vote", &own, &unsure));
-        let voted: serde_json::Value = serde_json::from_slice(&voted.body).unwrap();
+        // With no clear film among the frames that count, the base is no darker than their
+        // thinnest film, and no frame is flagged: each one's own base is a guess.
+        let thin = Some([0.75, 0.5, 0.5]);
+        let floor = roll_vote(&[
+            (0.125, "unsure", thin, true),
+            (0.25, "detected", None, false),
+        ]);
+        let voted = ask_vote(&mut engine, &floor);
+        assert_bases(&voted, &[[0.75, 0.5, 0.5], [1.5, 1.0, 1.0]]);
         assert_eq!(voted["differs"], json!([false, false]));
+        // A frame that doesn't count sets no floor.
+        let left_out = roll_vote(&[(0.125, "unsure", None, true), (0.25, "unsure", thin, false)]);
+        let voted = ask_vote(&mut engine, &left_out);
+        assert_bases(&voted, &[[0.5, 0.375, 0.25], [1.0, 0.75, 0.5]]);
+        // A vote for each reading.
+        let short = vote.replace("[true,false]", "[true]");
+        assert_ne!(&short, vote);
+        let refused = engine.respond(&request(Method::Post, "/api/roll/vote", &own, &short));
+        assert_eq!(refused.status, 400);
         let other = [json, ("Origin", "https://evil.example")];
         let refused = engine.respond(&request(Method::Post, "/api/roll/vote", &other, vote));
         assert_eq!(refused.status, 403);
@@ -1261,10 +1290,10 @@ mod tests {
             );
             exchange(port, &[head.as_bytes(), body].concat())
         };
-        let voted = post(roll_vote(&[(0.125, true)]).as_bytes());
+        let voted = post(roll_vote(&[(0.125, "detected", None, true)]).as_bytes());
         assert!(voted.starts_with("HTTP/1.1 200"), "{voted}");
         assert!(voted.contains("bases"));
-        let empty = post(roll_vote(&[(0.125, false)]).as_bytes());
+        let empty = post(roll_vote(&[(0.125, "detected", None, false)]).as_bytes());
         assert!(empty.starts_with("HTTP/1.1 400"), "{empty}");
         assert!(empty.contains(r#"{"error":"select at least one frame"}"#));
         let large = post(&vec![b' '; MAX_BODY_BYTES + 1]);
