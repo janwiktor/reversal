@@ -41,7 +41,7 @@ struct WelcomeView: View {
                         .foregroundStyle(.secondary)
                 }
                 point(
-                    "film", "Converts negatives",
+                    "film", "Convert negatives",
                     "Reversal allows you to process your negative scans fully on iOS")
                 point(
                     "camera", "Prepare your scans",
@@ -66,7 +66,8 @@ struct WelcomeView: View {
             .padding(.horizontal, 28)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity)
-            .background(.bar)
+            // The sheet's own color, so the button sits on the same surface as the text.
+            .background(Color(uiColor: .systemBackground))
         }
     }
 

@@ -9,7 +9,7 @@ import UIKit
 final class LoadingScreen: UIView {
     /// The icon's side in points: the size its pictures are drawn for, see `loading-icon.sh`, which
     /// is also the size the launch screen shows them at.
-    private static let iconSide: CGFloat = 120
+    private static let iconSide: CGFloat = 128
     /// From the icon's lower edge to the spinner's center.
     private static let spinnerBelow: CGFloat = 44
     /// A page that never says it's ready, whatever the reason, mustn't keep the app covered.
