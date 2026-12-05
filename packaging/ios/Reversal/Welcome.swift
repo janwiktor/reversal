@@ -42,14 +42,14 @@ struct WelcomeView: View {
                 }
                 point(
                     "film", "Converts negatives",
-                    "Turns a scan of a color or black and white negative into a positive DNG")
+                    "Reversal allows you to process your negative scans fully on iOS")
                 point(
-                    "camera", "Start from camera scans",
-                    "Negatives photographed with a digital camera, as camera raw or DNG. Keep some clear film edge in the scan: it sets the color"
+                    "camera", "Prepare your scans",
+                    "Set your camera to a RAW file format, and make sure to keep clear film edge visible to detect base density"
                 )
                 point(
                     "slider.horizontal.3", "Finish in your raw editor",
-                    "Each DNG opens there as an ordinary photo, ready to edit. Your scans are never changed")
+                    "Reversal exports DNGs inverted in density, ready to edit in your preferred raw editor, including Apple Photos")
             }
             .frame(maxWidth: 440, alignment: .leading)
             .padding(.horizontal, 28)
