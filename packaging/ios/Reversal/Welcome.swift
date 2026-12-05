@@ -31,32 +31,32 @@ struct WelcomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Welcome to Reversal")
-                        .font(.largeTitle.bold())
-                        .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 28) {
+                SheetHeader(title: "Welcome to Reversal") {
                     Text("Film negative scans in, positive DNGs out")
                         .font(.title3)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary.opacity(0.8))
                 }
-                point(
-                    "film", "Convert negatives",
-                    "Reversal allows you to process your negative scans fully on iOS")
-                point(
-                    "camera", "Prepare your scans",
-                    "Set your camera to a RAW file format, and make sure to keep clear film edge visible to detect base density"
-                )
-                point(
-                    "slider.horizontal.3", "Finish in your raw editor",
-                    "Reversal exports DNGs inverted in density, ready to edit in your preferred raw editor, including Apple Photos")
+                VStack(alignment: .leading, spacing: 28) {
+                    point(
+                        "film", "Convert negatives",
+                        "Reversal allows you to process your negative scans fully on iOS")
+                    point(
+                        "camera", "Prepare your scans",
+                        "Set your camera to a RAW file format, and make sure to keep clear film edge visible to detect base density"
+                    )
+                    point(
+                        "slider.horizontal.3", "Finish in your raw editor",
+                        "Reversal exports DNGs inverted in density, ready to edit in your preferred raw editor, including Apple Photos"
+                    )
+                }
+                .frame(maxWidth: 440, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.bottom, 16)
             }
-            .frame(maxWidth: 440, alignment: .leading)
-            .padding(.horizontal, 28)
-            .padding(.top, 44)
-            .padding(.bottom, 16)
-            .frame(maxWidth: .infinity)
         }
+        .background(SheetHeader<EmptyView>.surface)
+        .ignoresSafeArea(edges: .top)
         .safeAreaInset(edge: .bottom) {
             Button(action: done) {
                 Text("Continue").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
@@ -67,7 +67,7 @@ struct WelcomeView: View {
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity)
             // The sheet's own color, so the button sits on the same surface as the text.
-            .background(Color(uiColor: .systemBackground))
+            .background(SheetHeader<EmptyView>.surface)
         }
     }
 

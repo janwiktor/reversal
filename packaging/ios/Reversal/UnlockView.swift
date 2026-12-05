@@ -33,7 +33,7 @@ struct UnlockView: View {
                     .padding(.bottom, 24)
                 }
             }
-            .background(Self.surface)
+            .background(SheetHeader<EmptyView>.surface)
             .ignoresSafeArea(edges: .top)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -47,58 +47,19 @@ struct UnlockView: View {
 
     /// The widest the text gets: a sheet on an iPad is wider than reads well.
     private static let column: CGFloat = 440
-    /// The sheet's own color, which the picture fades into.
-    private static let surface = Color(uiColor: .systemBackground)
-
-    /// The icon and the name, over a piece of a negative at its own size, grain and all: what
-    /// the app works on. It's dimmed, and fades into the sheet, so the words stay easy to read.
+    /// Why the sheet is up, when a locked choice brought it: with the name, not the list.
     private var header: some View {
-        VStack(spacing: 14) {
-            // At the largest text sizes the words need the room more than the picture does.
-            if !textSize.isAccessibilitySize {
-                Image("Icon")
-                    .shadow(color: .black.opacity(0.5), radius: 16, y: 8)
-                    .accessibilityHidden(true)
-            }
-            Text("Reversal Pro")
-                .font(.largeTitle.bold())
-                .accessibilityAddTraits(.isHeader)
-            // Why the sheet is up, when a locked choice brought it: with the name, not the list.
+        SheetHeader(title: "Reversal Pro", top: 76) {
             if let note, !store.unlocked {
                 Label(note, systemImage: "lock.fill")
                     .font(.subheadline)
                     .foregroundStyle(.primary.opacity(0.8))
-                    .multilineTextAlignment(.center)
-                    .padding(.top, -6)
             }
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 76)
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity)
-        .background(alignment: .top) {
-            // Not resized: a pixel of the scan is a pixel of the screen.
-            Image("UnlockBackdrop")
-                .frame(height: Self.backdropHeight)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .overlay(Color(white: 0.11).opacity(0.35))
-                // Darker at the top, so the Close button's glass stays neutral over the picture.
-                .overlay(alignment: .top) {
-                    LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 100)
-                }
-                .overlay(LinearGradient(
-                    stops: [.init(color: .clear, location: 0.25), .init(color: Self.surface, location: 0.95)],
-                    startPoint: .top, endPoint: .bottom))
-                .accessibilityHidden(true)
         }
     }
 
-    private static let backdropHeight: CGFloat = 300
     /// The feature symbols' column, which grows with them at larger text sizes.
     @ScaledMetric(relativeTo: .body) private var symbolWidth = 26.0
-    @Environment(\.dynamicTypeSize) private var textSize
 
     private var includes: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -139,9 +100,8 @@ struct UnlockView: View {
                     Text("One time purchase")
                         .font(.title3.bold())
                         .padding(.bottom, 2)
-                    Text("At a price of a single roll of film")
+                    Text("At the price of a single roll of film\nNo subscription")
                         .foregroundStyle(.secondary)
-                    Text("No subscription")
                 }
                 .font(.callout)
                 .multilineTextAlignment(.center)
