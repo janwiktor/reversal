@@ -624,10 +624,14 @@ fn largest_rect(cells: &[bool], cols: usize, rows: usize) -> Option<(usize, usiz
 /// neighboring pixels, and takes in the odd cell that still falls outside. Textured picture
 /// passes that too, so the patch must be more than one cell thick.
 pub fn detect_base(small: &Rgb32) -> BaseReading {
+    detect_base_near(small, &near_clipped(small))
+}
+
+/// [`detect_base`] with the scan's [`near_clipped`] mask.
+fn detect_base_near(small: &Rgb32, near: &[bool]) -> BaseReading {
     let (w, h) = (small.width, small.height);
     let side = (w.max(h) / BASE_CELLS_LONG_SIDE).max(2);
     let (cols, rows) = (w / side, h / side);
-    let near = near_clipped(small);
     let mut even = vec![false; cols * rows];
     let mut even_quarters = vec![false; cols * rows];
     let mut even_grain = vec![false; cols * rows];
@@ -829,9 +833,13 @@ fn measured_area(hints: &Hints) -> NRect {
 /// Per channel, the light that the thinnest film in `area` lets through: a high percentile, leaving
 /// out the holder, and clipped light through holes with its glare. `None` when too little film is
 /// measured.
-fn picture_floor(small: &Rgb32, area: NRect, holder: Option<&[bool]>) -> Option<[f32; 3]> {
+fn picture_floor(
+    small: &Rgb32,
+    area: NRect,
+    near: &[bool],
+    holder: Option<&[bool]>,
+) -> Option<[f32; 3]> {
     let w = small.width;
-    let near = near_clipped(small);
     let r = area.to_pixels(w, small.height);
     let mut light: [Vec<f32>; 3] = Default::default();
     for y in r.top..r.bottom {
@@ -856,29 +864,37 @@ fn picture_floor(small: &Rgb32, area: NRect, holder: Option<&[bool]>) -> Option<
 /// it is darker than the picture measured with `hints`. A base raised that way wasn't clear film,
 /// so it counts as not found.
 pub fn read_base(small: &Rgb32, hints: &Hints) -> BaseReading {
-    let detected = detect_base(small);
+    read_base_with_holder(small, hints).0
+}
+
+/// [`read_base`], and the holder that measuring with that base leaves out: [`holder_pixels`] for
+/// it, or `None` for a drawn area, which is measured as drawn.
+fn read_base_with_holder(small: &Rgb32, hints: &Hints) -> (BaseReading, Option<Vec<bool>>) {
+    let holder_for = |base_rgb| match hints.analysis {
+        Some(_) => None,
+        None => holder_pixels(small, base_rgb),
+    };
+    let near = near_clipped(small);
+    let detected = detect_base_near(small, &near);
+    let holder = holder_for(detected.rgb);
     // Clear film found around holes was checked against the film beside them already, and the
     // light through them, brighter than any film, would raise it.
     if detected.found && detected.around_holes {
-        return detected;
+        return (detected, holder);
     }
-    // A drawn area is measured as drawn, so the holder isn't looked for there either.
-    let holder = match hints.analysis {
-        Some(_) => None,
-        None => holder_pixels(small, detected.rgb),
-    };
-    let Some(floor) = picture_floor(small, measured_area(hints), holder.as_deref()) else {
-        return detected;
+    let Some(floor) = picture_floor(small, measured_area(hints), &near, holder.as_deref()) else {
+        return (detected, holder);
     };
     let limit = 10f32.powf(BASE_FLOOR_MARGIN);
     if (0..3).all(|c| floor[c] <= detected.rgb[c] * limit) {
-        return detected;
+        return (detected, holder);
     }
-    BaseReading {
+    let raised = BaseReading {
         rgb: [0, 1, 2].map(|c| detected.rgb[c].max(floor[c])),
         found: false,
         ..detected
-    }
+    };
+    (raised, holder_for(raised.rgb))
 }
 
 /// Estimate film base, image area, density points and balance from a full-res scan.
@@ -1080,15 +1096,20 @@ struct Measured {
 fn measure(small: &Rgb32, hints: &Hints) -> Measured {
     let (w, h) = (small.width, small.height);
 
-    let (base_rgb, base_area, detected_base) = match hints.base {
+    // The holder for the base in use, when reading the base found it already.
+    let (base_rgb, base_area, detected_base, known_holder) = match hints.base {
         Some(area) => (
             channel_medians(&small.crop(area.to_pixels(w, h))),
             area,
             None,
+            None,
         ),
         None => {
-            let read = read_base(small, hints);
-            (hints.base_rgb.unwrap_or(read.rgb), read.area, Some(read))
+            let (read, holder) = read_base_with_holder(small, hints);
+            match hints.base_rgb {
+                Some(rgb) => (rgb, read.area, Some(read), None),
+                None => (read.rgb, read.area, Some(read), Some(holder)),
+            }
         }
     };
     let area = measured_area(hints);
@@ -1096,7 +1117,7 @@ fn measure(small: &Rgb32, hints: &Hints) -> Measured {
     // A drawn area is the user's word on where the picture is, so it's measured as drawn.
     let holder = match hints.analysis {
         Some(_) => None,
-        None => holder_pixels(small, base_rgb),
+        None => known_holder.unwrap_or_else(|| holder_pixels(small, base_rgb)),
     };
     let r = area.to_pixels(w, h);
     let row = r.right - r.left;
@@ -2181,6 +2202,28 @@ mod tests {
         assert_eq!(read_base(&scan, &Hints::default()), detect_base(&scan));
         let (scan, _) = film_strip();
         assert_eq!(read_base(&scan, &Hints::default()), detect_base(&scan));
+        // Clear film in the measured area, its grain reaching past the base's median.
+        let scan = with_grain(scan, 0.04);
+        let read = detect_base(&scan);
+        assert!(read.found);
+        assert_eq!(read_base(&scan, &Hints::default()), read);
+    }
+
+    #[test]
+    fn a_drawn_area_sets_the_floor_and_a_tiny_one_sets_none() {
+        let scan = picture_only();
+        let drawn = |x0, x1| Hints {
+            analysis: Some(NRect {
+                x0,
+                y0: x0,
+                x1,
+                y1: x1,
+            }),
+            ..Hints::default()
+        };
+        assert_near(read_base(&scan, &drawn(0.2, 0.8)).rgb, pixel([0.2; 3]));
+        // A twentieth of each side holds too few pixels for a floor.
+        assert_eq!(read_base(&scan, &drawn(0.5, 0.55)), detect_base(&scan));
     }
 
     /// A value in −1…1 that differs from pixel to pixel and channel to channel, like grain.
@@ -2221,8 +2264,14 @@ mod tests {
         for (got, want) in read.rgb.iter().zip(BASE) {
             assert!((got - want).abs() < 0.005, "{:?}", read.rgb);
         }
-        // The light through the holes is brighter than any film, but it doesn't raise the base.
+        // The light through the holes is brighter than any film, but it doesn't raise the base,
+        // even with all of them measured.
         assert_eq!(read_base(&scan, &Hints::default()), read);
+        let whole = Hints {
+            area_percent: Some(100.0),
+            ..Hints::default()
+        };
+        assert_eq!(read_base(&scan, &whole), read);
     }
 
     #[test]

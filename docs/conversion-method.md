@@ -112,7 +112,7 @@ clear film on 5 of the 25 frames: 4 of them barely showed a film edge and 1 was 
 
 **Floor under the base.** The floor changes no base on the main test set. On 63 raws shared online it
 raised bases read on picture or on edge falloff, at 0.26–0.77 of the picture's thinnest light, and
-took mean ΔE against another converter's positives from 20.6 to 19.3, with 5 frames better and 1
+took mean ΔE against reference positives converted at standard settings from 20.6 to 19.3, with 5 frames better and 1
 worse. On frames cropped to picture only, as a tight holder shows them, it took median ΔE against
 the base from the whole scan from 8.2 to 5.9, and the worst from 45.5 to 15.6. A higher percentile
 or no margin raised bases read right, by light through gaps or by clear film's grain.
