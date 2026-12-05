@@ -4,6 +4,7 @@
 // out, for good. The App Store keeps the purchase and its price; the app asks whether it's owned,
 // and decides here what the free version may do.
 
+import OSLog
 import StoreKit
 
 extension Notification.Name {
@@ -44,8 +45,12 @@ final class Store: ObservableObject {
     }
 
     enum Outcome {
-        case unlocked, pending, canceled
+        /// `unlisted`: paid for, but the App Store doesn't list it as owned.
+        case unlocked, pending, canceled, unlisted
     }
+
+    /// Why a purchase didn't unlock, for Console: the sheet has room for a line only.
+    nonisolated static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Reversal", category: "store")
 
     @Published private(set) var unlocked: Bool
     @Published private(set) var offer = Offer.loading
@@ -77,8 +82,24 @@ final class Store: ObservableObject {
     func refresh() async {
         var owned = false
         for await entitlement in Transaction.currentEntitlements {
-            guard case .verified(let transaction) = entitlement else { continue }
-            if Self.unlocking.contains(transaction.productID), transaction.revocationDate == nil { owned = true }
+            switch entitlement {
+            case .verified(let transaction):
+                if Self.unlocking.contains(transaction.productID), transaction.revocationDate == nil { owned = true }
+            case .unverified(let transaction, let error):
+                Self.log.error("Not counted, unverified: \(transaction.productID, privacy: .public): \(String(describing: error), privacy: .public)")
+            }
+        }
+        // A purchase can be missing from that list and still be the product's latest
+        // transaction: seen on a device with Xcode's test store. For a purchase that's made
+        // once and kept, the latest transaction says as much: owned unless it was taken back.
+        if !owned {
+            for product in Self.unlocking {
+                guard case .verified(let transaction)? = await Transaction.latest(for: product),
+                    transaction.revocationDate == nil
+                else { continue }
+                Self.log.notice("Owned by its latest transaction, not listed as an entitlement: \(product, privacy: .public), transaction \(transaction.id)")
+                owned = true
+            }
         }
         guard owned != unlocked else { return }
         unlocked = owned
@@ -106,7 +127,9 @@ final class Store: ObservableObject {
             let transaction = try verification.payloadValue
             await transaction.finish()
             await refresh()
-            return unlocked ? .unlocked : .canceled
+            if unlocked { return .unlocked }
+            Self.log.error("Bought, but not among what's owned: \(transaction.productID, privacy: .public), transaction \(transaction.id)")
+            return .unlisted
         case .pending: return .pending
         case .userCancelled: return .canceled
         @unknown default: return .canceled

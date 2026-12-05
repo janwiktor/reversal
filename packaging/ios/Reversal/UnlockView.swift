@@ -91,6 +91,7 @@ struct UnlockView: View {
             switch try await store.finish(try await purchase(product)) {
             case .unlocked, .canceled: nil
             case .pending: "Waiting for approval. The full version unlocks when the purchase is approved"
+            case .unlisted: "The purchase went through, but the App Store doesn't list it yet. Choose Restore Purchases"
             }
         }
     }
@@ -114,6 +115,7 @@ struct UnlockView: View {
             } catch StoreKitError.networkError {
                 message = Self.unreachable
             } catch {
+                Store.log.error("\(failure, privacy: .public): \(String(describing: error), privacy: .public)")
                 message = "\(failure): \(error.localizedDescription)"
             }
             working = false
