@@ -203,7 +203,7 @@ fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
             .map(|input| {
                 let scan = decode_input(input)?;
                 let small = invert::analysis_image(&scan).straighten(args.straighten);
-                Ok(invert::detect_base(&small))
+                Ok(invert::read_base(&small, &area_hints))
             })
             .collect::<Result<Vec<_>, String>>()?;
         // Frames with no clear film don't get a say, unless none has any.

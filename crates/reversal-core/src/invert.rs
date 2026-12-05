@@ -29,7 +29,7 @@ use crate::render::{Look, Tone};
 pub const GAMMA_REF: f32 = 0.7;
 /// Version of the conversion model. Bump when the inversion, `BASE_SATURATION`, the
 /// DNG's stored scale or the tone curve change, since old settings then render differently.
-pub const MODEL_VERSION: u32 = 5;
+pub const MODEL_VERSION: u32 = 6;
 /// Built-in saturation (linear, around Rec.2020 luminance). Matched the chroma of
 /// reference scans (22 frames, 6 rolls) with the black point subtracted.
 pub const BASE_SATURATION: f32 = 1.12;
@@ -115,6 +115,15 @@ const BASE_MIN_GAP_SHARE: f32 = 0.5;
 /// The same at the film's edge when cells are judged by their quarters, which smooth picture
 /// passes too: a patch of that is short, and a film edge runs along the frame.
 const BASE_MIN_GRAINY_EDGE_SHARE: f32 = 0.25;
+/// Nothing on film lets through more light than its base, so a base darker than the picture was
+/// misread: a patch of even picture, or falloff at the scan's edge. No channel of the base may fall
+/// more than `BASE_FLOOR_MARGIN` in density below this percentile of the measured film's light.
+/// The margin keeps a base read right where it is: clear film in the measured area, with its
+/// grain, reaches a little past the base's median.
+const BASE_FLOOR_PERCENTILE: f32 = 99.0;
+const BASE_FLOOR_MARGIN: f32 = 0.05;
+/// Fewer measured pixels than this say too little for a floor.
+const BASE_FLOOR_MIN_PIXELS: usize = 1000;
 /// A frame's base this far from its roll's, as a share in any channel, deserves a look: frames
 /// of a roll scanned alike stayed within 2%, unless something was misread.
 const ROLL_BASE_TOLERANCE: f32 = 0.06;
@@ -549,8 +558,12 @@ pub struct BaseReading {
     pub rgb: [f32; 3],
     /// Where it was read: one even patch, free of holes, markings and picture.
     pub area: NRect,
-    /// False when no patch looked like clear film, so the value is only a best guess.
+    /// False when no patch looked like clear film, or [`read_base`] found the patch darker than
+    /// the picture, so the value is only a best guess.
     pub found: bool,
+    /// Whether it was read around light through holes that didn't clip, and the film beside the
+    /// holes was at its level.
+    around_holes: bool,
 }
 
 /// Largest rectangle of set cells in a grid, as (left, top, right, bottom) with exclusive
@@ -730,11 +743,12 @@ pub fn detect_base(small: &Rgb32) -> BaseReading {
         };
         Some((patch, bright))
     };
-    // Clear film among `cells`, looking below light through holes when the brightest is no film.
+    // Clear film among `cells`, looking below light through holes when the brightest is no film,
+    // and whether it was found around such holes.
     let search = |cells: &[bool], edge_share: f32, past_light: bool, bridge: bool| {
         let (patch, bright) = clear_patch(cells, edge_share, bridge)?;
         if patch.1 || !past_light {
-            return Some(patch);
+            return Some((patch, false));
         }
         // Density is a ratio of levels, so this far below the brightest cells is a level.
         let below = bright * 10f32.powf(-BASE_LIGHT_DENSITY);
@@ -742,7 +756,7 @@ pub fn detect_base(small: &Rgb32) -> BaseReading {
             .map(|i| cells[i] && level[i] < bright)
             .collect();
         let Some((under @ (_, true), next)) = clear_patch(&film, edge_share, bridge) else {
-            return Some(patch);
+            return Some((patch, false));
         };
         // A hole is punched in clear film, so the even cells around the bright patches are at
         // the level found below them. Around a short patch of clear film they're picture.
@@ -756,9 +770,9 @@ pub fn detect_base(small: &Rgb32) -> BaseReading {
             clear_beside += usize::from(level[i] >= next);
         }
         if next < below && clear_beside > 0 && clear_beside * 2 >= beside {
-            Some(under)
+            Some((under, true))
         } else {
-            Some(patch)
+            Some((patch, false))
         }
     };
     // Each search is looser than the one before, so it runs only when that one found nothing,
@@ -776,18 +790,19 @@ pub fn detect_base(small: &Rgb32) -> BaseReading {
             continue;
         }
         match search(cells, edge_share, past_light, bridge) {
-            Some(patch @ (_, true)) => {
+            Some(patch @ ((_, true), _)) => {
                 trusted = Some(patch);
                 break;
             }
             patch => guess = guess.or(patch),
         }
     }
-    let Some((rect, found)) = trusted.or(guess) else {
+    let Some(((rect, found), around_holes)) = trusted.or(guess) else {
         return BaseReading {
             rgb: channel_medians(small),
             area: NRect::FULL,
             found: false,
+            around_holes: false,
         };
     };
     let pixels = crate::image::Rect {
@@ -800,6 +815,69 @@ pub fn detect_base(small: &Rgb32) -> BaseReading {
         rgb: channel_medians(&small.crop(pixels)),
         area: NRect::from_pixels(pixels, w, h),
         found,
+        around_holes,
+    }
+}
+
+/// The area a frame is measured on: the one drawn, or the centered share.
+fn measured_area(hints: &Hints) -> NRect {
+    hints.analysis.unwrap_or_else(|| {
+        NRect::centered(hints.area_percent.unwrap_or(DEFAULT_AREA_PERCENT) / 100.0)
+    })
+}
+
+/// Per channel, the light that the thinnest film in `area` lets through: a high percentile, leaving
+/// out the holder, and clipped light through holes with its glare. `None` when too little film is
+/// measured.
+fn picture_floor(small: &Rgb32, area: NRect, holder: Option<&[bool]>) -> Option<[f32; 3]> {
+    let w = small.width;
+    let near = near_clipped(small);
+    let r = area.to_pixels(w, small.height);
+    let mut light: [Vec<f32>; 3] = Default::default();
+    for y in r.top..r.bottom {
+        for x in r.left..r.right {
+            let at = y * w + x;
+            if near[at] || holder.is_some_and(|mask| mask[at]) {
+                continue;
+            }
+            let p = small.get(x, y);
+            for (c, v) in light.iter_mut().enumerate() {
+                v.push(p[c]);
+            }
+        }
+    }
+    if light[0].len() < BASE_FLOOR_MIN_PIXELS {
+        return None;
+    }
+    Some(light.map(|mut v| percentile(&mut v, BASE_FLOOR_PERCENTILE)))
+}
+
+/// The film base a frame shows on an image from [`analysis_image`]: [`detect_base`], raised where
+/// it is darker than the picture measured with `hints`. A base raised that way wasn't clear film,
+/// so it counts as not found.
+pub fn read_base(small: &Rgb32, hints: &Hints) -> BaseReading {
+    let detected = detect_base(small);
+    // Clear film found around holes was checked against the film beside them already, and the
+    // light through them, brighter than any film, would raise it.
+    if detected.found && detected.around_holes {
+        return detected;
+    }
+    // A drawn area is measured as drawn, so the holder isn't looked for there either.
+    let holder = match hints.analysis {
+        Some(_) => None,
+        None => holder_pixels(small, detected.rgb),
+    };
+    let Some(floor) = picture_floor(small, measured_area(hints), holder.as_deref()) else {
+        return detected;
+    };
+    let limit = 10f32.powf(BASE_FLOOR_MARGIN);
+    if (0..3).all(|c| floor[c] <= detected.rgb[c] * limit) {
+        return detected;
+    }
+    BaseReading {
+        rgb: [0, 1, 2].map(|c| detected.rgb[c].max(floor[c])),
+        found: false,
+        ..detected
     }
 }
 
@@ -989,7 +1067,7 @@ fn fit_anchor_silver(density: &[[f32; 3]], base_rgb: [f32; 3]) -> f32 {
 struct Measured {
     base_rgb: [f32; 3],
     base_area: NRect,
-    /// The base detection, when no base was picked.
+    /// The base reading, when no base was picked.
     detected_base: Option<BaseReading>,
     area: NRect,
     /// Each measured pixel.
@@ -1009,17 +1087,11 @@ fn measure(small: &Rgb32, hints: &Hints) -> Measured {
             None,
         ),
         None => {
-            let detected = detect_base(small);
-            (
-                hints.base_rgb.unwrap_or(detected.rgb),
-                detected.area,
-                Some(detected),
-            )
+            let read = read_base(small, hints);
+            (hints.base_rgb.unwrap_or(read.rgb), read.area, Some(read))
         }
     };
-    let area = hints.analysis.unwrap_or_else(|| {
-        NRect::centered(hints.area_percent.unwrap_or(DEFAULT_AREA_PERCENT) / 100.0)
-    });
+    let area = measured_area(hints);
 
     // A drawn area is the user's word on where the picture is, so it's measured as drawn.
     let holder = match hints.analysis {
@@ -1142,19 +1214,19 @@ pub struct FrameReading {
 }
 
 impl Measured {
-    fn reading(&self, small: &Rgb32) -> FrameReading {
+    fn reading(&self, small: &Rgb32, hints: &Hints) -> FrameReading {
         FrameReading {
             film: film_of(&self.cells),
             base_found: self
                 .detected_base
-                .map_or_else(|| detect_base(small).found, |b| b.found),
+                .map_or_else(|| read_base(small, hints).found, |b| b.found),
         }
     }
 }
 
 /// What a frame on an image from [`analysis_image`] reads as, without fitting an estimate.
 pub fn read_frame(small: &Rgb32, hints: &Hints) -> FrameReading {
-    measure(small, hints).reading(small)
+    measure(small, hints).reading(small, hints)
 }
 
 /// [`estimate_on`], with what the frame reads as, in one pass. `keep` is the film type to convert
@@ -1163,7 +1235,7 @@ pub fn read_frame(small: &Rgb32, hints: &Hints) -> FrameReading {
 /// measurement does.
 pub fn measure_frame(small: &Rgb32, hints: &Hints, keep: Option<Film>) -> (Estimate, FrameReading) {
     let m = measure(small, hints);
-    let reading = m.reading(small);
+    let reading = m.reading(small, hints);
     let film = hints.film.or(keep).unwrap_or(reading.film);
     let (gray, anchor, black) = match film {
         Film::Color => {
@@ -2051,8 +2123,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_scan_without_clear_film_says_so() {
+    /// Picture to every edge, as a holder cut tight to the frame shows it: detail everywhere, the
+    /// thinnest of it 0.2 above the base.
+    fn picture_only() -> Rgb32 {
         let (w, h) = (400, 300);
         let mut scan = Rgb32::new(w, h);
         for y in 0..h {
@@ -2062,7 +2135,52 @@ mod tests {
                 scan.data[i..i + 3].copy_from_slice(&pixel([d; 3]));
             }
         }
-        assert!(!detect_base(&scan).found);
+        scan
+    }
+
+    #[test]
+    fn a_scan_without_clear_film_says_so() {
+        assert!(!detect_base(&picture_only()).found);
+    }
+
+    /// Asserts each channel of `got` is within 1% of `want`.
+    fn assert_near(got: [f32; 3], want: [f32; 3]) {
+        for (g, w) in got.iter().zip(want) {
+            assert!((g / w - 1.0).abs() < 0.01, "{got:?} against {want:?}");
+        }
+    }
+
+    #[test]
+    fn a_base_guessed_without_clear_film_is_no_darker_than_the_picture() {
+        let read = read_base(&picture_only(), &Hints::default());
+        assert!(!read.found);
+        assert_near(read.rgb, pixel([0.2; 3]));
+    }
+
+    #[test]
+    fn an_even_strip_darker_than_the_picture_is_not_clear_film() {
+        // Falloff at the scan's edge: even, along a whole side, and denser than any picture.
+        let mut scan = picture_only();
+        for y in 0..scan.height {
+            for x in 0..12 {
+                let i = (y * scan.width + x) * 3;
+                scan.data[i..i + 3].copy_from_slice(&pixel([0.35; 3]));
+            }
+        }
+        assert!(detect_base(&scan).found, "the strip passes for clear film");
+        let read = read_base(&scan, &Hints::default());
+        assert!(!read.found);
+        assert_near(read.rgb, pixel([0.2; 3]));
+        assert_eq!(estimate_on(&scan, &Hints::default()).base_rgb, read.rgb);
+        assert!(!read_frame(&scan, &Hints::default()).base_found);
+    }
+
+    #[test]
+    fn the_floor_leaves_a_base_read_right_where_it_is() {
+        let scan = synthetic_scan();
+        assert_eq!(read_base(&scan, &Hints::default()), detect_base(&scan));
+        let (scan, _) = film_strip();
+        assert_eq!(read_base(&scan, &Hints::default()), detect_base(&scan));
     }
 
     /// A value in −1…1 that differs from pixel to pixel and channel to channel, like grain.
@@ -2103,6 +2221,8 @@ mod tests {
         for (got, want) in read.rgb.iter().zip(BASE) {
             assert!((got - want).abs() < 0.005, "{:?}", read.rgb);
         }
+        // The light through the holes is brighter than any film, but it doesn't raise the base.
+        assert_eq!(read_base(&scan, &Hints::default()), read);
     }
 
     #[test]
