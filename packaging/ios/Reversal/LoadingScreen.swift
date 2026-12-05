@@ -5,7 +5,6 @@
 // its place in the first frame, with the icon where it was, and adds the spinner.
 
 import UIKit
-import WebKit
 
 final class LoadingScreen: UIView {
     /// The icon's side in points: the size its pictures are drawn for, see `loading-icon.sh`, which
@@ -47,22 +46,17 @@ final class LoadingScreen: UIView {
         guard !lifted else { return }
         lifted = true
         isUserInteractionEnabled = false
-        guard !UIAccessibility.isReduceMotionEnabled else { return removeFromSuperview() }
+        guard !UIAccessibility.isReduceMotionEnabled else { return leave() }
         UIView.animate(withDuration: 0.25, delay: 0, options: .curveEaseOut) {
             self.alpha = 0
         } completion: { _ in
-            self.removeFromSuperview()
+            self.leave()
         }
     }
-}
 
-/// A page that failed to load never says it's ready.
-extension ShellViewController {
-    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError _: Error) {
-        loading.lift()
-    }
-
-    func webView(_: WKWebView, didFail _: WKNavigation!, withError _: Error) {
-        loading.lift()
+    private func leave() {
+        removeFromSuperview()
+        // VoiceOver looks again: what it was on is gone, and the app is there.
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
     }
 }

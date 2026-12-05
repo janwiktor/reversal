@@ -24,6 +24,8 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     private var scoped: URL?
     private var pick: Pick?
     private lazy var backgroundWork = BackgroundWork(engine: engine)
+    /// Over the page from the launch until it's ready, or the start screen shows instead.
+    private let loading = LoadingScreen()
     /// The page says when it has work running in the engine.
     private var busy = false {
         didSet {
@@ -36,8 +38,9 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // The page's --surround, so nothing flashes white or shows around it.
-        view.backgroundColor = UIColor(white: 0.15, alpha: 1)
+        // The page's --surround, so nothing flashes white or shows around it. The launch and
+        // loading screens have it too.
+        view.backgroundColor = UIColor(named: "LoadingBackground")
 
         let config = WKWebViewConfiguration()
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "reversal")
@@ -67,9 +70,6 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         ])
         loading.cover(view)
     }
-
-    /// Over the page from the launch until it's ready, or the start screen shows instead.
-    let loading = LoadingScreen()
 
     private var started = false
     private var heat: NSObjectProtocol?
@@ -158,6 +158,20 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()
+    }
+
+    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: Error) {
+        pageFailed(error)
+    }
+
+    func webView(_: WKWebView, didFail _: WKNavigation!, withError error: Error) {
+        pageFailed(error)
+    }
+
+    /// A page that failed to load never says it's ready. One that was stopped for the next
+    /// to load isn't a failure: that one will say so.
+    private func pageFailed(_ error: Error) {
+        if (error as? URLError)?.code != .cancelled { loading.lift() }
     }
 
     func rememberEdits(then proceed: @escaping () -> Void = {}) {

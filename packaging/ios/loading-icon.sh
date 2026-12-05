@@ -4,11 +4,17 @@
 # Draws the icon that the launch screen and the loading screen show, from the app's icon, with
 # Icon Composer's renderer, so it has the look the Home Screen gives it. iOS hands an app no picture
 # of its own icon, so the pictures are kept in git: run this again when Reversal.icon changes.
+# Needs xcode-select to point at an Xcode that has Icon Composer inside, which 26 and later do,
+# and not at the Command Line Tools.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
 ictool="$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool"
 set="$here/Reversal/Assets.xcassets/LoadingIcon.imageset"
+if [ ! -x "$ictool" ]; then
+  echo "Icon Composer's ictool isn't at $ictool. Point xcode-select at Xcode 26 or later." >&2
+  exit 1
+fi
 # In points, as LoadingScreen.swift lays it out.
 size=120
 for scale in 2 3; do
