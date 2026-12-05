@@ -6,10 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use reversal_core::decode::decode;
+use reversal_core::decode::{decode, decode_with_capture};
 use reversal_core::dng::{self, Compression};
 use reversal_core::image::{NRect, Rgb32};
-use reversal_core::invert::{self, Adjust, Hints, Settings};
+use reversal_core::invert::{self, Adjust, Capture, Hints, Settings};
 use reversal_core::write_positive;
 
 /// Wider than the positive's 256-pixel tiles, so a flat patch crosses the seam at x = 256.
@@ -163,25 +163,43 @@ fn raw_dng(scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
         thousandths(50728, 5, &[500, 1000, 700]), // AsShotNeutral
         shorts(50778, &[21]),                     // CalibrationIlluminant1: D65
     ];
-    tags.sort_by_key(|t| t.0);
-
+    // How the camera exposed it, where cameras record it: in an EXIF IFD after the main one.
+    let exif = [
+        thousandths(33434, 5, &[250]),  // ExposureTime: 1/4 s
+        thousandths(33437, 5, &[8000]), // FNumber: f/8
+        shorts(34855, &[200]),          // ISO
+    ];
     let ifd_offset = HEADER_LEN + pixels.len();
-    let mut values_offset = ifd_offset + 2 + 12 * tags.len() + 4;
+    tags.push(long(34665, 0)); // ExifIFD, placed once the main IFD's size is known
+    tags.sort_by_key(|t| t.0);
+    let exif_offset = ifd_offset + ifd(&tags, ifd_offset).len();
+    for t in tags.iter_mut().filter(|t| t.0 == 34665) {
+        t.3 = (exif_offset as u32).to_le_bytes().to_vec();
+    }
     let mut file = b"II*\0".to_vec();
     file.extend_from_slice(&(ifd_offset as u32).to_le_bytes());
     file.extend_from_slice(&pixels);
-    file.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+    file.extend_from_slice(&ifd(&tags, ifd_offset));
+    file.extend_from_slice(&ifd(&exif, exif_offset));
+    file
+}
+
+/// One IFD that starts at `offset` in the file, with the values too long to fit in its entries
+/// right after it.
+fn ifd(tags: &[(u16, u16, u32, Vec<u8>)], offset: usize) -> Vec<u8> {
+    let mut values_offset = offset + 2 + 12 * tags.len() + 4;
+    let mut out = (tags.len() as u16).to_le_bytes().to_vec();
     let mut values = Vec::new();
-    for (id, kind, count, value) in &tags {
-        file.extend_from_slice(&id.to_le_bytes());
-        file.extend_from_slice(&kind.to_le_bytes());
-        file.extend_from_slice(&count.to_le_bytes());
+    for (id, kind, count, value) in tags {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
         if value.len() <= 4 {
             let mut inline = value.clone();
             inline.resize(4, 0);
-            file.extend_from_slice(&inline);
+            out.extend_from_slice(&inline);
         } else {
-            file.extend_from_slice(&(values_offset as u32).to_le_bytes());
+            out.extend_from_slice(&(values_offset as u32).to_le_bytes());
             values.extend_from_slice(value);
             values_offset += value.len();
             if value.len() % 2 == 1 {
@@ -190,9 +208,9 @@ fn raw_dng(scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
             }
         }
     }
-    file.extend_from_slice(&0u32.to_le_bytes()); // no next IFD
-    file.extend_from_slice(&values);
-    file
+    out.extend_from_slice(&0u32.to_le_bytes()); // no next IFD
+    out.extend_from_slice(&values);
+    out
 }
 
 /// A folder of its own for one test, removed when the test ends.
@@ -247,6 +265,20 @@ fn decode_returns_linear_camera_rgb_without_white_balance() {
             );
         }
     }
+}
+
+#[test]
+fn the_capture_is_read_with_the_scan() {
+    let dir = TempDir::new("decode-capture");
+    let path = dir.write("scene.dng", &raw_dng(gray_scale));
+    let (scan, capture) = decode_with_capture(&path).unwrap();
+    assert_eq!(scan.data, decode(&path).unwrap().data);
+    let expected = Capture {
+        shutter_s: 0.25,
+        iso: 200.0,
+        f_number: 8.0,
+    };
+    assert_eq!(capture, expected);
 }
 
 #[test]

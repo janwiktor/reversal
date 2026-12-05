@@ -125,7 +125,8 @@ struct ConvertArgs {
     /// Crop to the measured area. The default keeps the entire scan.
     #[arg(long)]
     crop_area: bool,
-    /// Treat the inputs as one roll: measure one film base across them and use it on each.
+    /// Treat the inputs as one roll: measure one film base across them and use it on each, at
+    /// each frame's shutter time, ISO and aperture.
     #[arg(long)]
     roll: bool,
     /// Mirror left-right, for scans made emulsion side up.
@@ -158,7 +159,13 @@ fn main() {
 
 /// Decodes one input, naming it in the error, since a run can have many.
 fn decode_input(input: &Path) -> Result<Rgb32, String> {
-    reversal_core::decode::decode(input).map_err(|e| format!("{}: {e}", input.display()))
+    decode_with_capture(input).map(|(scan, _)| scan)
+}
+
+/// [`decode_input`], and how the camera exposed the scan.
+fn decode_with_capture(input: &Path) -> Result<(Rgb32, invert::Capture), String> {
+    reversal_core::decode::decode_with_capture(input)
+        .map_err(|e| format!("{}: {e}", input.display()))
 }
 
 fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -196,33 +203,39 @@ fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
         area_percent: Some(args.area_percent),
         ..Hints::default()
     };
-    let base_rgb = if args.roll {
-        let readings = args
+    let roll_bases = if args.roll {
+        let frames = args
             .inputs
             .iter()
             .map(|input| {
-                let scan = decode_input(input)?;
+                let (scan, capture) = decode_with_capture(input)?;
                 let small = invert::analysis_image(&scan).straighten(args.straighten);
-                Ok(invert::read_base(&small, &area_hints))
+                let reading = invert::read_base(&small, &area_hints);
+                Ok(invert::FrameBase {
+                    base_rgb: reading.rgb,
+                    found: reading.found,
+                    picture: reading.picture,
+                    capture,
+                })
             })
             .collect::<Result<Vec<_>, String>>()?;
         // Frames with no clear film don't get a say, unless none has any.
-        let mut bases: Vec<_> = readings.iter().filter(|r| r.found).map(|r| r.rgb).collect();
-        if bases.is_empty() {
+        let mut voters: Vec<bool> = frames.iter().map(|f| f.found).collect();
+        if !voters.contains(&true) {
             eprintln!(
-                "warning: no clear film detected on any frame, so the roll's film base is a guess"
+                "warning: no clear film detected on any frame, so the roll's film base comes from its thinnest film"
             );
-            bases = readings.iter().map(|r| r.rgb).collect();
+            voters.fill(true);
         }
-        Some(invert::roll_base(&bases))
+        invert::roll_bases(&frames, &voters)
     } else {
         None
     };
-    for (input, out) in args.inputs.iter().zip(&outs) {
+    for (i, (input, out)) in args.inputs.iter().zip(&outs).enumerate() {
         let t = Instant::now();
         let scan = decode_input(input)?;
         let hints = Hints {
-            base_rgb,
+            base_rgb: roll_bases.as_ref().map(|bases| bases[i]),
             ..area_hints.clone()
         };
         // Measured as it will be seen, the same way the web UI does it.

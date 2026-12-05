@@ -112,7 +112,7 @@ The centered measuring area doesn't suit full film strips: for those, set a cust
 
 ### Matching a roll
 
-Frames of one roll can share a film base. Choose Match film base… under Setup, review the film base measured on each frame, and select which frames to use; or pass `--roll` on the command line. This helps most when some scans don't show the unexposed edge of the film, as long as most of them do. Each frame keeps its own color analysis and Develop settings.
+Frames of one roll can share a film base. Choose Match film base… under Setup, review the film base measured on each frame, and select which frames to use; or pass `--roll` on the command line. Each frame gets the film base at its own shutter time, ISO and aperture, so frames shot at different exposures still match. This helps most when some scans don't show the unexposed edge of the film. When none do, as with a holder cut tight to the frame, the base comes from the thinnest film across the selected frames. Each frame keeps its own color analysis and Develop settings.
 
 ### On iPhone and iPad
 
@@ -148,7 +148,7 @@ After a save, the share button hands the DNGs to Photos, Files or another app. F
 | `--rotate`, `--straighten` | Quarter turns (0–3), and straighten in degrees |
 | `--area-percent` | Center size: the centered area where color and exposure are measured, default 85 |
 | `--crop-area` | Crop to the measured area; the default keeps the entire scan |
-| `--roll` | Measure one film base across the inputs and use it on each |
+| `--roll` | Measure one film base across the inputs and use it on each, at each frame's shutter time, ISO and aperture |
 | `--compression` | `ljpeg` (default) or `none` |
 | `-o` | Output file or folder; the default is `<name>-positive.dng` next to the input |
 

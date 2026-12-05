@@ -1354,7 +1354,7 @@ function showRollReview() {
   const lost = roll.issues.length ? `<p class="warn" id="roll-issues"></p>` : "";
   const noClear = roll.readings.every((r) => r.source === "unsure");
   body.innerHTML = `<p>${noClear
-      ? `<span class="warn">No clear film detected on any frame.</span> Cancel, set a custom film base on a frame that shows clear film, and start again.`
+      ? `<span class="warn">No clear film detected on any frame.</span> Selected frames set the film base from their thinnest film. Deselect any from other film, or cancel and set a custom film base on a frame that shows clear film.`
       : "Selected frames set the film base for the roll. Deselect any that look wrong."}</p>
     ${lost}<div id="roll-table"></div><div id="roll-result"></div>`;
   if (lost) body.querySelector("#roll-issues").textContent = issueLines(roll.issues).join("\n");
@@ -1383,7 +1383,7 @@ function showRollReview() {
   table.scrollTop = scroll;
   const result = body.querySelector("#roll-result");
   const voters = roll.ticked.size;
-  if (roll.voted?.base_rgb && voters) {
+  if (roll.voted?.bases && voters) {
     const keeps = roll.readings.length - applied.length;
     result.textContent = `Film base from ${plural(voters, "frame")}.${keeps ? ` ${keeps} with a custom film base keep${keeps > 1 ? "" : "s"} it.` : ""}`;
   } else {
@@ -1392,15 +1392,17 @@ function showRollReview() {
   rollButtons("Cancel", `Apply to ${plural(applied.length, "frame")}`, voters > 0 && applied.length > 0);
 }
 
-// The median and what strays from it come from the engine, like every other measurement.
+// What the selected frames count for.
+const rollVote = (review) => ({ readings: review.readings, voters: review.readings.map((r) => review.ticked.has(r.file)) });
+
+// The roll's base and what strays from it come from the engine, like every other measurement.
 async function voteRoll() {
   const review = roll;
-  const voters = review.readings.filter((r) => review.ticked.has(r.file));
-  if (!voters.length) { review.voted = null; showRollReview(); return; }
+  if (!review.ticked.size) { review.voted = null; showRollReview(); return; }
   try {
-    const { base_rgb, differs } = await ask("/api/roll/vote", { bases: voters.map((r) => r.base_rgb), readings: review.readings.map((r) => r.base_rgb) });
+    const { bases, differs } = await ask("/api/roll/vote", rollVote(review));
     if (roll !== review) return;
-    review.voted = { base_rgb, differs: Object.fromEntries(review.readings.map((r, i) => [r.file, differs[i]])) };
+    review.voted = { bases, differs: Object.fromEntries(review.readings.map((r, i) => [r.file, differs[i]])) };
     showRollReview();
   } catch (e) {
     rollFailed(e);
@@ -1424,8 +1426,7 @@ $("roll-go").addEventListener("click", () => {
   if (roll?.step === "intro") {
     startRollTask("reading", "/api/roll", { files: roll.files });
   } else if (roll?.step === "review") {
-    const bases = roll.readings.filter((r) => roll.ticked.has(r.file)).map((r) => r.base_rgb);
-    startRollTask("applying", "/api/roll/apply", { files: roll.readings.map((r) => r.file), bases });
+    startRollTask("applying", "/api/roll/apply", rollVote(roll));
   }
 });
 function cancelRollFlow() {
@@ -1451,11 +1452,13 @@ async function rollReadingsDone(finished) {
     return;
   }
   const readings = await ask("/api/roll/readings");
-  // Frames in list order, whichever finished first; a frame with no clear film gets no say.
+  // Frames in list order, whichever finished first; a frame with no clear film gets no say,
+  // unless none has any.
   const order = frames.map((f) => f.name);
   readings.sort((a, b) => order.indexOf(a.file) - order.indexOf(b.file));
+  const clear = readings.filter((r) => r.source !== "unsure");
   roll ??= {};
-  Object.assign(roll, { step: "review", readings, issues: finished.issues, ticked: new Set(readings.filter((r) => r.source !== "unsure").map((r) => r.file)), voted: null });
+  Object.assign(roll, { step: "review", readings, issues: finished.issues, ticked: new Set((clear.length ? clear : readings).map((r) => r.file)), voted: null });
   showRollFlow();
   if (!$("roll-flow").open) $("roll-flow").showModal();
   voteRoll();

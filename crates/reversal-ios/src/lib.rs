@@ -216,10 +216,10 @@ mod tests {
 
         // A POST carries its headers and body across.
         let own = format!("Content-Type: application/json\nOrigin: {APP_ORIGIN}\n");
-        let vote = br#"{"bases":[[0.5,0.4,0.3]],"readings":[]}"#;
+        let vote = br#"{"readings":[{"file":"a.NEF","base_rgb":[0.5,0.4,0.3],"source":"detected","picture":null,"capture":{"shutter_s":0.25,"iso":100,"f_number":8}}],"voters":[true]}"#;
         let (status, _, body) = ask("POST", "/api/roll/vote", &own, vote);
         assert_eq!(status, 200);
-        assert!(String::from_utf8(body).unwrap().contains("base_rgb"));
+        assert!(String::from_utf8(body).unwrap().contains("bases"));
         assert_eq!(ask("POST", "/api/roll/vote", "", vote).0, 403);
         assert_eq!(ask("DELETE", "/api/files", "", b"").0, 404);
 
