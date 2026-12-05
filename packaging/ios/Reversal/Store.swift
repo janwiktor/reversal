@@ -1,6 +1,6 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The full version: one purchase through the App Store that unlocks what the free version leaves
+// The full version, which the app calls Reversal Pro: one purchase through the App Store that unlocks what the free version leaves
 // out, for good. The App Store keeps the purchase and its price; the app asks whether it's owned,
 // and decides here what the free version may do.
 
@@ -18,10 +18,10 @@ enum Locked {
 
     var note: String {
         switch self {
-        case .folderInPlace: "Working on a folder in place needs the full version"
-        case .folderImport: "Importing a folder or a card needs the full version"
-        case .card: "Importing from a card or a drive needs the full version"
-        case .manyScans: "Importing more than \(Store.freeImportLimit) scans at once needs the full version"
+        case .folderInPlace: "Working on a folder in place needs Reversal Pro"
+        case .folderImport: "Importing a folder or a card needs Reversal Pro"
+        case .card: "Importing from a card or a drive needs Reversal Pro"
+        case .manyScans: "Importing more than \(Store.freeImportLimit) scans at once needs Reversal Pro"
         }
     }
 }

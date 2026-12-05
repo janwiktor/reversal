@@ -92,7 +92,7 @@ struct HomeView: View {
                 } header: {
                     Text("Copy into Reversal")
                 } footer: {
-                    Text("Copies scans into Reversal, so the card can go. From Photos, only raw photos are copied")
+                    Text("Imports raw files into Reversal. After import, you can remove external media")
                 }
                 Section {
                     Button(action: actions.openFolder) { gated("Open Folder…", "folder") }
@@ -104,11 +104,11 @@ struct HomeView: View {
                 } header: {
                     Text("Open in place")
                 } footer: {
-                    Text("Works on a folder in Files, on a card or a drive, with nothing copied. DNGs go in a positives folder inside it")
+                    Text("Works on a folder in Files, on a card or an external drive. DNGs are saved into a positives subfolder")
                 }
                 if !store.unlocked {
                     Section {
-                        Button(action: actions.unlock) { Label("Unlock Full Version…", systemImage: "lock.open") }
+                        Button(action: actions.unlock) { Label("Unlock Reversal Pro…", systemImage: "lock.open") }
                     } footer: {
                         Text("The free version imports from Files and Photos, up to \(Store.freeImportLimit) scans at once")
                     }
@@ -158,7 +158,7 @@ struct HomeView: View {
                 Image(systemName: "lock.fill")
                     .font(.footnote)
                     .foregroundStyle(Color(uiColor: .secondaryLabel))
-                    .accessibilityLabel("Needs the full version")
+                    .accessibilityLabel("Needs Reversal Pro")
             }
         }
     }

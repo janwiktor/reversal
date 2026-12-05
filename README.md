@@ -131,7 +131,7 @@ The prototype shows the same controls, laid out for the screen: on a phone, the 
 
 After a save, the share button hands the DNGs to Photos, Files or another app. From iOS 26, a save goes on while the app is off screen, more slowly. The start screen lists the rolls in the app with their size, to rename, export or delete.
 
-The app is free, and one in-app purchase unlocks its full version: importing a folder or a card, working on a folder in place, and importing more than 10 scans at once. The free version converts and saves scans from Files and from the photo library.
+The app is free, and one in-app purchase, Reversal Pro, unlocks its full version: importing a folder or a card, working on a folder in place, and importing more than 10 scans at once. The free version converts and saves scans from Files and from the photo library.
 
 ### Command line
 

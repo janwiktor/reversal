@@ -159,7 +159,7 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
   renumbers a build whose number is taken, and the number no longer matches the commit count.
   When the app or engine starts calling another API that Apple requires a reason for, add it to
   `packaging/ios/Reversal/PrivacyInfo.xcprivacy`.
-- **The iOS app's full version is one non-consumable in-app purchase,** `io.github.janwiktor.reversal.full`,
+- **The iOS app's full version, Reversal Pro in the app and the store, is one non-consumable in-app purchase,** `io.github.janwiktor.reversal.full`,
   created and priced in App Store Connect. The app shows StoreKit's price and never names one. Keep
   the identifier the same there, in `Store.swift` and in `packaging/ios/Reversal.storekit`, which has
   the product for testing: the shared `Reversal` scheme runs with it from Xcode, so a run needs no
@@ -167,7 +167,7 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
   Archives and builds from the command line don't use it. A product that also unlocks the full
   version joins `Store.unlocking`. Submit the in-app purchase for review with the first build that
   has it, attached to that app version: until it's approved the App Store has no product to offer,
-  and the sheet says the full version isn't available.
+  and the sheet says Reversal Pro isn't available.
 - **Builds for external testers, and later the App Store, come from a release tag.** The app's
   LibRaw notice says that each release carries the source of LibRaw and the crates, so check out
   the tag, archive it, and add the build to an external group only once that release is published.

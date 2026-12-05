@@ -26,17 +26,17 @@ struct UnlockView: View {
                     Section { Label(note, systemImage: "lock.fill") }
                 }
                 Section {
-                    Label("Import a folder or a card", systemImage: "sdcard")
-                    Label("Work on a folder in place, with DNGs and settings saved next to the scans", systemImage: "folder")
-                    Label("Import any number of scans at once", systemImage: "square.stack")
+                    Label("Batch and external media import", systemImage: "sdcard")
+                    Label("Work in place, with settings metadata saved next to DNGs", systemImage: "folder")
+                    Label("Unlimited import volume", systemImage: "square.stack")
                 } header: {
-                    Text("The full version adds")
+                    Text("Reversal Pro includes")
                 } footer: {
-                    Text("One purchase, no subscription. The free version converts and saves scans from Files and Photos, up to \(Store.freeImportLimit) imported at once")
+                    Text("One time purchase, at a price of a single roll of film. No subscription")
                 }
                 Section {
                     if store.unlocked {
-                        Label("Full version unlocked", systemImage: "checkmark.circle.fill")
+                        Label("Reversal Pro unlocked", systemImage: "checkmark.circle.fill")
                     } else {
                         offer
                         Button("Restore Purchases") { restore() }.disabled(working)
@@ -45,7 +45,7 @@ struct UnlockView: View {
                     if let message, !store.unlocked { Text(message) }
                 }
             }
-            .navigationTitle("Full Version")
+            .navigationTitle("Reversal Pro")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -75,7 +75,7 @@ struct UnlockView: View {
             }
             .disabled(working)
         case .unreachable: noOffer(Self.unreachable)
-        case .unavailable: noOffer("The full version isn't available right now")
+        case .unavailable: noOffer("Reversal Pro isn't available right now")
         }
     }
 
@@ -90,7 +90,7 @@ struct UnlockView: View {
         run("Could not complete the purchase") {
             switch try await store.finish(try await purchase(product)) {
             case .unlocked, .canceled: nil
-            case .pending: "Waiting for approval. The full version unlocks when the purchase is approved"
+            case .pending: "Waiting for approval. Reversal Pro unlocks when the purchase is approved"
             case .unlisted: "The purchase went through, but the App Store doesn't list it yet. Choose Restore Purchases"
             }
         }

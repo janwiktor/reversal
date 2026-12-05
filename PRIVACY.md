@@ -3,7 +3,7 @@
 Reversal collects no data. The command line, the web UI, the Mac app and the iPhone and iPad app
 all work on your own device: they have no accounts, no analytics, no ads and no tracking, and
 they don't connect to the internet, except that the iPhone and iPad app asks Apple's App Store
-about its full version, as described below. Nothing you open in Reversal is sent anywhere.
+about its full version, Reversal Pro, as described below. Nothing you open in Reversal is sent anywhere.
 
 What Reversal keeps, all on your device:
 
@@ -14,15 +14,15 @@ What Reversal keeps, all on your device:
   folder. A roll stays until you delete it in Reversal, or delete the app.
 - **The last folder** you opened, so it can open again next time.
 - **Whether the welcome was shown,** on iPhone and iPad, so it shows once.
-- **Whether the full version is unlocked,** on iPhone and iPad.
+- **Whether Reversal Pro is unlocked,** on iPhone and iPad.
 
 On iPhone and iPad, raw photos reach the app through the system's photo picker, which hands over
 only what you chose. Reversal asks to add to your photo library only to save DNGs there, when
 you choose to. DNGs leave the app only where you send them, through the system's share sheet.
 
-The full version of the iPhone and iPad app is an in-app purchase through Apple's App Store. The
+Reversal Pro, the full version of the iPhone and iPad app, is an in-app purchase through Apple's App Store. The
 purchase is between you and Apple: Reversal doesn't see your Apple Account or how you pay, and
-learns only whether the full version is yours. Apple's
+learns only whether Reversal Pro is yours. Apple's
 [App Store privacy terms](https://www.apple.com/legal/privacy/data/en/app-store/) cover the purchase.
 
 If you test Reversal through TestFlight, Apple shares some data with the developer: your name and

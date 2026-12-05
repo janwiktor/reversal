@@ -21,12 +21,12 @@
       "localizations" : [
         {
           "description" : "Cards, folders in place, and imports of any size",
-          "displayName" : "Reversal Full Version",
+          "displayName" : "Reversal Pro",
           "locale" : "en_US"
         }
       ],
       "productID" : "io.github.janwiktor.reversal.full",
-      "referenceName" : "Full Version",
+      "referenceName" : "Reversal Pro",
       "type" : "NonConsumable"
     }
   ],
