@@ -22,9 +22,8 @@
         <string>3B52.1</string>
       </array>
     </dict>
-    <!-- The last folder opened, kept as a bookmark, and whether the full version is unlocked,
-         in the app's own defaults, and whether the
-         welcome was shown. -->
+    <!-- The last folder opened, kept as a bookmark, whether the full version is unlocked, and
+         whether the welcome was shown, in the app's own defaults. -->
     <dict>
       <key>NSPrivacyAccessedAPIType</key><string>NSPrivacyAccessedAPICategoryUserDefaults</string>
       <key>NSPrivacyAccessedAPITypeReasons</key>
