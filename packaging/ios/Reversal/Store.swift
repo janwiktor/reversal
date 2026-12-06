@@ -157,10 +157,7 @@ final class Store: ObservableObject {
     func refusal(importing sources: [URL], into roll: URL) -> Locked? {
         if unlocked { return nil }
         if sources.contains(where: Self.isFolder) { return .folderImport }
-        // A scan whose name the roll has is counted once: importing again adds only what isn't
-        // there yet.
-        let names = Library.scans(in: roll).union(sources.map(\.lastPathComponent).filter(isScan))
-        if names.count > Self.freeRollSize { return .bigRoll }
+        if Library.scans(in: roll).count + Self.newScans(sources, in: roll) > Self.freeRollSize { return .bigRoll }
         if sources.contains(where: Self.isOnCard) { return .card }
         return nil
     }
@@ -168,6 +165,22 @@ final class Store: ObservableObject {
     /// How many more scans the free version takes into that roll; nil if there's no limit.
     func room(in roll: URL) -> Int? {
         unlocked ? nil : max(0, Self.freeRollSize - Library.scans(in: roll).count)
+    }
+
+    /// How many frames these would add to the roll: importing again adds only what isn't there
+    /// yet. The import compares contents to know a scan it has; reading every file here, from
+    /// iCloud too, would hold up the screen, so one of the same name and size counts as there.
+    /// A size that can't be read counts as a new frame.
+    private static func newScans(_ sources: [URL], in roll: URL) -> Int {
+        var seen = Set<String>()
+        return sources.filter { source in
+            let name = source.lastPathComponent
+            guard isScan(name) else { return false }
+            guard let size = Library.values(of: source, [.fileSizeKey])?.fileSize else { return true }
+            // The same scan chosen twice, as from a search, arrives once.
+            guard seen.insert("\(size) \(name)").inserted else { return false }
+            return !Library.holds(roll, name: name, size: size)
+        }.count
     }
 
     private static func isFolder(_ url: URL) -> Bool {

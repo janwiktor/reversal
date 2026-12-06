@@ -433,13 +433,15 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     }
 
     private func runPhotosImport(_ photos: [NSItemProvider], rollName: String) {
-        // The day may have turned while choosing, for another roll with its own room.
-        if let room = Store.shared.room(in: Library.roll(named: rollName)), photos.count > room {
+        // The roll is named once, for the check and the copy alike. The day may have turned
+        // while choosing, for another roll with its own room.
+        let roll = Library.roll(named: rollName)
+        if let room = Store.shared.room(in: roll), photos.count > room {
             return showUnlock(.bigRoll)
         }
         let importer = PhotosImporter()
         importPanel("Getting photos…", stop: importer.cancel) { [weak self] panel, progress in
-            importer.run(photos: photos, rollName: rollName, progress: progress) { result, notRaw in
+            importer.run(photos: photos, into: roll, progress: progress) { result, notRaw in
                 self?.imported(result, panel: panel, notRaw: notRaw)
             }
         }
@@ -472,7 +474,9 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     }
 
     private func runImport(_ sources: [URL], rollName: String) {
-        if let locked = Store.shared.refusal(importing: sources, into: Library.roll(named: rollName)) {
+        // Named once, for the check and the copy alike: a name of the day may turn meanwhile.
+        let roll = Library.roll(named: rollName)
+        if let locked = Store.shared.refusal(importing: sources, into: roll) {
             Library.clearFromInbox(sources)
             // Scans that came separately aren't refused with these: they go on once the sheet
             // has been read.
@@ -480,7 +484,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         }
         let importer = Importer()
         importPanel("Finding scans…", stop: importer.cancel) { [weak self] panel, progress in
-            importer.run(sources: sources, rollName: rollName, progress: progress) { result in
+            importer.run(sources: sources, into: roll, progress: progress) { result in
                 self?.imported(result, panel: panel)
             }
         }
