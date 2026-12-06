@@ -48,4 +48,4 @@ spike/
 # Xcode
 xcuserdata/
 project.xcworkspace/
-packaging/ios/Local.*
+packaging/ios/Local.xcconfig

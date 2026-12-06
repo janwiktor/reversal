@@ -98,8 +98,6 @@ cargo run --release -- ui Samples           # web UI at http://127.0.0.1:8787
 packaging/macos/build.sh                    # Mac app disk image in dist/
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim   # once, for the iOS app
 open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOPMENT_TEAM in packaging/ios/Local.xcconfig
-packaging/ios/store.sh check                # App Store listing within the store's limits; diff, push, upload send it
-packaging/ios/screenshots.sh path/to/roll   # App Store screenshots in the simulators, into dist/app-store
 ```
 
 ## CI
@@ -178,16 +176,6 @@ packaging/ios/screenshots.sh path/to/roll   # App Store screenshots in the simul
   as the privacy policy, as About does, and its App Privacy answer is Data Not Collected: keep
   both true, and in step with the privacy manifest. The purchase doesn't change the answer: it's
   between the buyer and Apple, and the app only asks StoreKit whether it's owned.
-- **The App Store listing lives in `packaging/ios/store`,** one plain text file per field, uploaded
-  as is, so those files carry no license notice. `packaging/ios/store.sh check` holds them to the
-  store's limits offline, and `diff`, `push` and `upload` send them and the screenshots with `asc`
-  (`brew install asc`), with an App Store Connect API key of the App Manager role. Update the
-  listing when a change makes it untrue, as with the spec. `packaging/ios/screenshots.sh` takes
-  the screenshots in the simulators from a roll of your own, into `dist/app-store/screenshots`;
-  they stay out of git. So does the address of the sample files for App Review: the review notes
-  say `SAMPLE_LINK`, and `store.sh` fills it from `packaging/ios/Local.samples`. Age rating, App Privacy, price, availability, the review contact and the
-  in-app purchase's text are set in App Store Connect itself; keep the purchase's text the same
-  as in `Reversal.storekit`.
 
 ## License
 
