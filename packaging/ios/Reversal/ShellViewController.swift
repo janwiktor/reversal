@@ -406,12 +406,18 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         runImport(scans, rollName: roll)
     }
 
+    /// The roll that photos go into: one a day.
+    private static func photosRoll() -> String { "Photos \(Library.today())" }
+
     private func choosePhotos() {
+        // A full roll can't take any: say so before choosing, not after.
+        let room = Store.shared.room(in: Library.roll(named: Self.photosRoll()))
+        if room == 0 { return showUnlock(.bigRoll) }
         // Without a library to read, the picker runs on its own and asks for no access.
         var choice = PHPickerConfiguration()
         choice.filter = .images
-        // The picker itself says so when the free version's count is reached.
-        choice.selectionLimit = Store.shared.unlocked ? 0 : Store.freeImportLimit
+        // The picker itself says so when the room left in the free version's roll is taken.
+        choice.selectionLimit = room ?? 0
         // As they are: a raw photo must not arrive as a JPEG made from it.
         choice.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: choice)
@@ -422,12 +428,15 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true) { [weak self] in
             guard let self, !results.isEmpty else { return }
-            self.runPhotosImport(results.map(\.itemProvider), rollName: "Photos \(Library.today())")
+            self.runPhotosImport(results.map(\.itemProvider), rollName: Self.photosRoll())
         }
     }
 
     private func runPhotosImport(_ photos: [NSItemProvider], rollName: String) {
-        guard Store.shared.unlocked || photos.count <= Store.freeImportLimit else { return showUnlock(.manyScans) }
+        // The day may have turned while choosing, for another roll with its own room.
+        if let room = Store.shared.room(in: Library.roll(named: rollName)), photos.count > room {
+            return showUnlock(.bigRoll)
+        }
         let importer = PhotosImporter()
         importPanel("Getting photos…", stop: importer.cancel) { [weak self] panel, progress in
             importer.run(photos: photos, rollName: rollName, progress: progress) { result, notRaw in
@@ -463,7 +472,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     }
 
     private func runImport(_ sources: [URL], rollName: String) {
-        if let locked = Store.shared.refusal(importing: sources) {
+        if let locked = Store.shared.refusal(importing: sources, into: Library.roll(named: rollName)) {
             Library.clearFromInbox(sources)
             // Scans that came separately aren't refused with these: they go on once the sheet
             // has been read.

@@ -14,14 +14,14 @@ extension Notification.Name {
 
 /// What the free version leaves out, as the unlock sheet says it when one of them was chosen.
 enum Locked {
-    case folderInPlace, folderImport, card, manyScans
+    case folderInPlace, folderImport, card, bigRoll
 
     var note: String {
         switch self {
         case .folderInPlace: "Working on a folder in place needs Reversal Pro"
         case .folderImport: "Importing a folder or a card needs Reversal Pro"
         case .card: "Importing from a card or a drive needs Reversal Pro"
-        case .manyScans: "Importing more than \(Store.freeImportLimit) scans at once needs Reversal Pro"
+        case .bigRoll: "Rolls of more than \(Store.freeRollSize) scans need Reversal Pro"
         }
     }
 }
@@ -35,8 +35,8 @@ final class Store: ObservableObject {
     /// Every product that unlocks the full version: owning any one does. Another, such as a
     /// supporter's edition, goes here, and in what the sheet offers.
     nonisolated static let unlocking: Set<String> = [fullVersion]
-    /// How many scans the free version imports at once.
-    nonisolated static let freeImportLimit = 10
+    /// How many scans a roll holds in the free version, however many imports brought them.
+    nonisolated static let freeRollSize = 10
 
     /// What the unlock sheet can sell: the product comes from the App Store, with its price.
     /// The App Store may not answer, or may answer that it has no such product to sell.
@@ -152,14 +152,22 @@ final class Store: ObservableObject {
         unlocked || Library.isInApp(url)
     }
 
-    /// Why the free version won't import these, or nil if it will: a few files at a time, from
-    /// Files.
-    func refusal(importing sources: [URL]) -> Locked? {
+    /// Why the free version won't import these into that roll, or nil if it will: files from
+    /// Files, up to a small roll's worth.
+    func refusal(importing sources: [URL], into roll: URL) -> Locked? {
         if unlocked { return nil }
         if sources.contains(where: Self.isFolder) { return .folderImport }
-        if sources.count > Self.freeImportLimit { return .manyScans }
+        // A scan whose name the roll has is counted once: importing again adds only what isn't
+        // there yet.
+        let names = Library.scans(in: roll).union(sources.map(\.lastPathComponent).filter(isScan))
+        if names.count > Self.freeRollSize { return .bigRoll }
         if sources.contains(where: Self.isOnCard) { return .card }
         return nil
+    }
+
+    /// How many more scans the free version takes into that roll; nil if there's no limit.
+    func room(in roll: URL) -> Int? {
+        unlocked ? nil : max(0, Self.freeRollSize - Library.scans(in: roll).count)
     }
 
     private static func isFolder(_ url: URL) -> Bool {

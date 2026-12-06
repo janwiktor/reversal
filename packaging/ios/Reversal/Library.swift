@@ -69,13 +69,12 @@ enum Library {
             // Not the system's own: its inbox for files other apps send, and what Files hides.
             .filter { canName(roll: $0.lastPathComponent) }
             .map { folder in
-                let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
                 var bytes: Int64 = 0
                 for case let file as URL in fm.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey]) ?? .init() {
                     bytes += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
                 }
                 return Roll(
-                    url: folder, frames: names.filter(isScan).count,
+                    url: folder, frames: scans(in: folder).count,
                     dngs: Roll.dngFiles(in: folder).count, bytes: bytes)
             }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -114,6 +113,17 @@ enum Library {
     /// to take.
     static func rollName(from folder: String) -> String {
         canName(roll: folder) ? folder : "Imported \(today())"
+    }
+
+    /// The folder of the roll an import of that name goes into, whether or not it's there yet.
+    static func roll(named name: String) -> URL {
+        documents.appendingPathComponent(rollName(from: name), isDirectory: true)
+    }
+
+    /// The names of the scans in a roll; none if it isn't there yet.
+    static func scans(in roll: URL) -> Set<String> {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: roll.path)) ?? []
+        return Set(names.filter(isScan))
     }
 
     static func isInInbox(_ url: URL) -> Bool { isInside(url, inbox) }
@@ -199,8 +209,7 @@ final class Importer {
         DispatchQueue.global(qos: .userInitiated).async {
             let scoped = sources.filter { $0.startAccessingSecurityScopedResource() }
             defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-            let roll = Library.documents.appendingPathComponent(
-                Library.rollName(from: rollName), isDirectory: true)
+            let roll = Library.roll(named: rollName)
             var (copied, skipped) = (0, 0)
             var failed: [String] = []
             defer { Library.clearFromInbox(sources) }
@@ -325,7 +334,7 @@ final class PhotosImporter {
         photos: [NSItemProvider], rollName: String,
         progress: @escaping (Int, Int) -> Void, done: @escaping (Importer.Result, _ notRaw: Int) -> Void
     ) {
-        let roll = Library.documents.appendingPathComponent(rollName, isDirectory: true)
+        let roll = Library.roll(named: rollName)
         let raws = photos.compactMap { photo in Self.rawType(of: photo).map { (photo, $0) } }
         let notRaw = photos.count - raws.count
         var (copied, skipped) = (0, 0)

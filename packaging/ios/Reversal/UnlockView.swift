@@ -68,7 +68,7 @@ struct UnlockView: View {
                 .foregroundStyle(.secondary)
             feature("sdcard", "Batch and external media import")
             feature("folder", "Work in place, with settings metadata saved next to DNGs")
-            feature("square.stack", "Unlimited import volume")
+            feature("square.stack", "Unlimited roll size")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
