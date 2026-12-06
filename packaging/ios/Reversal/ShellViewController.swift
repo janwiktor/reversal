@@ -24,6 +24,8 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     private var scoped: URL?
     private var pick: Pick?
     private lazy var backgroundWork = BackgroundWork(engine: engine)
+    /// Over the page from the launch until it's ready, or the start screen shows instead.
+    private let loading = LoadingScreen()
     /// The page says when it has work running in the engine.
     private var busy = false {
         didSet {
@@ -36,8 +38,9 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // The page's --surround, so nothing flashes white or shows around it.
-        view.backgroundColor = UIColor(white: 0.15, alpha: 1)
+        // The page's --surround, so nothing flashes white or shows around it. The launch and
+        // loading screens have it too.
+        view.backgroundColor = UIColor(named: "LoadingBackground")
 
         let config = WKWebViewConfiguration()
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "reversal")
@@ -65,6 +68,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
             web.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             web.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
         ])
+        loading.cover(view)
     }
 
     private var started = false
@@ -156,6 +160,20 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         webView.reload()
     }
 
+    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: Error) {
+        pageFailed(error)
+    }
+
+    func webView(_: WKWebView, didFail _: WKNavigation!, withError error: Error) {
+        pageFailed(error)
+    }
+
+    /// A page that failed to load never says it's ready. One that was stopped for the next
+    /// to load isn't a failure: that one will say so.
+    private func pageFailed(_ error: Error) {
+        if (error as? URLError)?.code != .cancelled { loading.lift() }
+    }
+
     func rememberEdits(then proceed: @escaping () -> Void = {}) {
         guard folder != nil else { return proceed() }
         var finished = false
@@ -221,6 +239,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         case "capabilities": return replyHandler(Self.capabilities, nil)
         case "chooseFolder": showHome()
         case "busy": busy = body["busy"] as? Bool ?? false
+        case "ready": loading.lift()
         case "reveal":
             buttonPlace = Self.place(body["from"])
             savedDngs { [weak self] dngs in self?.showExport(dngs) }
@@ -260,6 +279,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         home.modalPresentationStyle = .formSheet
         home.isModalInPresentation = folder == nil
         self.home = home
+        loading.lift()
         top.present(home, animated: true, completion: then)
     }
 
