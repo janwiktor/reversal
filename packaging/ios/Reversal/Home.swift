@@ -27,6 +27,13 @@ struct HomeActions {
 /// Where the app points outside itself.
 enum Links {
     static let repository = URL(string: "https://github.com/janwiktor/reversal")!
+
+    /// The App Store's page for the app, open at writing a review. It needs the app's number
+    /// there, `APP_STORE_ID` in `Reversal.xcconfig`: without one there's nothing to offer.
+    static var review: URL? {
+        guard let id = Bundle.main.object(forInfoDictionaryKey: "AppStoreID") as? String, !id.isEmpty else { return nil }
+        return URL(string: "https://apps.apple.com/app/id\(id)?action=write-review")
+    }
 }
 
 struct HomeView: View {
@@ -121,6 +128,9 @@ struct HomeView: View {
                 Section {
                     Link(destination: Links.repository) {
                         Label("Send Feedback on GitHub", systemImage: "bubble.left.and.bubble.right")
+                    }
+                    if let review = Links.review {
+                        Link(destination: review) { Label("Write a Review on the App Store", systemImage: "star") }
                     }
                 } header: {
                     Text("Feedback")
