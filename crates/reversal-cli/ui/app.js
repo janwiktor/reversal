@@ -50,6 +50,9 @@ let renderAgain = false;
 //   export: it hands saved DNGs to other apps, where there's no file manager to show them in
 //   rolls: chooseFolder opens its start screen, with the rolls it keeps, so the way there
 //     stays in the bar
+//   sharesSaves: when a save ends with no problems, the page asks for reveal itself, saying
+//     unasked, and the shell shows where the DNGs can go. Export… stays for later
+// A shell whose answer has changed says so with a shellchange event, and the page asks again.
 // reveal and export say where their button is, as { from: [x, y, width, height] }, for a shell
 // that shows its choices next to it.
 const shell = window.webkit?.messageHandlers?.reversal;
@@ -57,12 +60,14 @@ const shell = window.webkit?.messageHandlers?.reversal;
 const toShell = (action, more) => shell?.postMessage({ action, ...more });
 let shellCan = {};
 // A shell that doesn't answer returns nothing here, and one that does returns a promise.
-toShell("capabilities")?.then?.((can) => {
+const askShell = () => toShell("capabilities")?.then?.((can) => {
   shellCan = can ?? {};
   if (shellCan.export) $("reveal").textContent = "Export…";
   $("start-open").hidden = !shellCan.rolls;
   updateExportButton();
 });
+askShell();
+addEventListener("shellchange", askShell);
 // An iPhone's number pads have no minus key, so its value fields that take one get the full
 // keyboard, where numbers and the minus are a tap away. An iPad's number pad has one.
 if (/iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 600) {
@@ -1517,6 +1522,7 @@ async function followBatch() {
   // Like any message, a save's result fades unless it has problems to read. Where its button
   // is the way out for the DNG, it waits to be used or put away.
   status(batchSummary(finished), { reveal, stay: reveal && !!shellCan.export });
+  if (reveal && shellCan.sharesSaves && !finished.canceled && !finished.issues.length) toShell("reveal", { path: lastPath, from: placeOf($("export")), unasked: true });
 }
 
 // The open frame's base and measurements changed on disk: read them back, and keep the slider

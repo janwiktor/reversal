@@ -104,6 +104,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         guard !started else { return }
         started = true
         watchHeat()
+        watchUnlock()
         backgroundWork.onExpired = { [weak self] stopped in
             guard let self else { return stopped() }
             self.stopForNow(then: stopped)
@@ -114,8 +115,9 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
             self.ready = true
             self.importWaitingScans()
         }
-        // A card that's gone by now is no news: just ask what to open.
-        guard let last = Library.lastFolder() else { return showHome(then: then) }
+        // A card that's gone by now is no news: just ask what to open. Nor is a folder
+        // outside the app that the free version doesn't work on.
+        guard let last = Library.lastFolder(), Store.shared.allows(folder: last) else { return showHome(then: then) }
         show(folder: last) { [weak self] opened in
             opened ? then() : self?.showHome(then: then)
         }
@@ -226,7 +228,9 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
 
     /// What the page learns when it asks what this shell does differently: see `shell` in the
     /// page's `app.js`. The page stays the same everywhere, and adapts itself to this.
-    private static let capabilities: [String: Any] = ["export": true, "rolls": true]
+    private var capabilities: [String: Any] {
+        ["export": true, "rolls": true, "sharesSaves": !Store.shared.unlocked]
+    }
 
     /// Requests from the page, which is served by our own engine, in this process. Every one
     /// gets an answer, since the page holds a promise for it.
@@ -236,13 +240,19 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     ) {
         let body = message.body as? [String: Any] ?? [:]
         switch body["action"] as? String {
-        case "capabilities": return replyHandler(Self.capabilities, nil)
+        case "capabilities": return replyHandler(capabilities, nil)
         case "chooseFolder": showHome()
         case "busy": busy = body["busy"] as? Bool ?? false
         case "ready": loading.lift()
         case "reveal":
             buttonPlace = Self.place(body["from"])
-            savedDngs { [weak self] dngs in self?.showExport(dngs) }
+            // A save that ends shares by itself only with the page in view: not over the start
+            // screen or a question. Its message keeps Export… for when they're put away.
+            let unasked = body["unasked"] as? Bool ?? false
+            savedDngs { [weak self] dngs in
+                guard let self, !unasked || self.presentedViewController == nil else { return }
+                self.showExport(dngs)
+            }
         case "export":
             buttonPlace = Self.place(body["from"])
             positives(of: body["files"] as? [String] ?? []) { [weak self] dngs in self?.showExport(dngs) }
@@ -273,6 +283,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
             },
             rename: { [weak self] roll, name, done in self?.rename(roll, to: name, then: done) },
             delete: { [weak self] roll, done in self?.delete(roll, then: done) },
+            unlock: { [weak self] in self?.showUnlock() },
             hasOpenFolder: { [weak self] in self?.folder != nil },
             isOpen: { [weak self] roll in self?.isOpen(roll) == true })
         let home = UIHostingController(rootView: HomeView(lastFolder: Library.lastFolder(), actions: actions))
@@ -342,6 +353,10 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     }
 
     private func choose(_ what: Pick, _ types: [UTType], many: Bool = false) {
+        // Folders, in place or copied in with all that a card holds, come with the full version.
+        if what != .importFiles, !Store.shared.unlocked {
+            return showUnlock(what == .openFolder ? .folderInPlace : .folderImport)
+        }
         pick = what
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
         picker.allowsMultipleSelection = many
@@ -395,7 +410,8 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         // Without a library to read, the picker runs on its own and asks for no access.
         var choice = PHPickerConfiguration()
         choice.filter = .images
-        choice.selectionLimit = 0
+        // The picker itself says so when the free version's count is reached.
+        choice.selectionLimit = Store.shared.unlocked ? 0 : Store.freeImportLimit
         // As they are: a raw photo must not arrive as a JPEG made from it.
         choice.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: choice)
@@ -411,6 +427,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     }
 
     private func runPhotosImport(_ photos: [NSItemProvider], rollName: String) {
+        guard Store.shared.unlocked || photos.count <= Store.freeImportLimit else { return showUnlock(.manyScans) }
         let importer = PhotosImporter()
         importPanel("Getting photos…", stop: importer.cancel) { [weak self] panel, progress in
             importer.run(photos: photos, rollName: rollName, progress: progress) { result, notRaw in
@@ -420,6 +437,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     }
 
     private func switchTo(_ url: URL) {
+        guard Store.shared.allows(folder: url) else { return showUnlock(.folderInPlace) }
         leaveFolder { [weak self] in
             guard let self else { return }
             self.dismissAll {
@@ -445,6 +463,12 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     }
 
     private func runImport(_ sources: [URL], rollName: String) {
+        if let locked = Store.shared.refusal(importing: sources) {
+            Library.clearFromInbox(sources)
+            // Scans that came separately aren't refused with these: they go on once the sheet
+            // has been read.
+            return showUnlock(locked) { [weak self] in self?.importWaitingScans() }
+        }
         let importer = Importer()
         importPanel("Finding scans…", stop: importer.cancel) { [weak self] panel, progress in
             importer.run(sources: sources, rollName: rollName, progress: progress) { result in
@@ -508,6 +532,30 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
                 moveOn(true)
             }
         }
+    }
+
+    // MARK: The full version
+
+    /// Offers the full version, over whatever is on top: from the start screen's own button, or
+    /// with a word on what was chosen that the free version leaves out. `then` runs once the
+    /// sheet is gone.
+    private func showUnlock(_ locked: Locked? = nil, then: @escaping () -> Void = {}) {
+        let sheet = UIHostingController(rootView: UnlockView(note: locked?.note).onDisappear(perform: then))
+        sheet.modalPresentationStyle = .formSheet
+        top.present(sheet, animated: true)
+    }
+
+    private var unlockWatch: NSObjectProtocol?
+
+    /// Asks the App Store what's owned. When that changes, the page hears that its shell does
+    /// things differently now, and asks what, as it did when it loaded.
+    private func watchUnlock() {
+        unlockWatch = NotificationCenter.default.addObserver(
+            forName: .unlockChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.web.evaluateJavaScript("dispatchEvent(new Event('shellchange'))")
+        }
+        Store.shared.start()
     }
 
     // MARK: Getting DNGs out

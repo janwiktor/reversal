@@ -121,9 +121,21 @@ enum Library {
     /// Whether something picked outside the app is known to be a file, read with the access
     /// the pick gave.
     static func isFile(_ url: URL) -> Bool {
+        values(of: url, [.isDirectoryKey])?.isDirectory == false
+    }
+
+    /// What the system says of something picked outside the app, read with the access the
+    /// pick gave. Nil if it can't be read.
+    static func values(of url: URL, _ keys: Set<URLResourceKey>) -> URLResourceValues? {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        return (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == false
+        return try? url.resourceValues(forKeys: keys)
+    }
+
+    /// A copy another app sent is ours to clear away, whether or not it reached a roll:
+    /// nothing lists the inbox, so what stayed there would take room unseen.
+    static func clearFromInbox(_ sources: [URL]) {
+        for source in sources where isInInbox(source) { try? FileManager.default.removeItem(at: source) }
     }
 
     /// Whether a file or folder lies somewhere in a folder, which itself doesn't count.
@@ -191,13 +203,7 @@ final class Importer {
                 Library.rollName(from: rollName), isDirectory: true)
             var (copied, skipped) = (0, 0)
             var failed: [String] = []
-            // A copy another app sent is ours to clear away, whether or not it reached a roll:
-            // nothing lists the inbox, so what stayed there would take room unseen.
-            defer {
-                for source in sources where Library.isInInbox(source) {
-                    try? FileManager.default.removeItem(at: source)
-                }
-            }
+            defer { Library.clearFromInbox(sources) }
             do {
                 let files = sources.flatMap(Self.scans)
                 // No roll for nothing to put in it.
