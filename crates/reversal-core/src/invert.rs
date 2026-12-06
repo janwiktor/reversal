@@ -1032,8 +1032,9 @@ fn fit_black(density: &[[f32; 3]], gray: &[GrayCurve; 2], anchor: f32) -> f32 {
 }
 
 /// Light `l` with the black point `black` taken off. From twice `black`, which is the frame's
-/// darkest picture while [`BLACK_SHARE`] is a half, it is `l - black`; below, a parabola through 0 that meets that line with the same
-/// slope, so light darker than the picture, like bare film, keeps its order and stays above 0.
+/// darkest picture while [`BLACK_SHARE`] is a half, it is `l - black`; below, a parabola through
+/// 0 that meets that line with the same slope, so light darker than the picture, like bare film,
+/// keeps its order and stays above 0.
 /// Clipped to 0 instead, it couldn't be lifted: the tone curve keeps stored 0 at black.
 #[inline]
 fn minus_black(l: f32, black: f32) -> f32 {
