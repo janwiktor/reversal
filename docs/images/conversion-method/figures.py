@@ -5,7 +5,7 @@
     python3 docs/images/conversion-method/figures.py
 
 Standard library only. Every curve is computed from the engine's own formulas and constants,
-copied below from crates/reversal-core/src (engine 0.6.0, conversion model 6). When the engine
+copied below from crates/reversal-core/src (engine 0.7.0, conversion model 7). When the engine
 changes, update the constants here and run the script again.
 
 Each SVG carries its own styles and a white background, so it reads the same wherever it is shown
