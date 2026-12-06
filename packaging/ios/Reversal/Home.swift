@@ -24,6 +24,11 @@ struct HomeActions {
     let isOpen: (Roll) -> Bool
 }
 
+/// Where the app points outside itself.
+enum Links {
+    static let repository = URL(string: "https://github.com/janwiktor/reversal")!
+}
+
 struct HomeView: View {
     let lastFolder: URL?
     let actions: HomeActions
@@ -112,6 +117,15 @@ struct HomeView: View {
                     } footer: {
                         Text("The free version imports from Files and Photos, up to \(Store.freeRollSize) scans a roll")
                     }
+                }
+                Section {
+                    Link(destination: Links.repository) {
+                        Label("Send Feedback on GitHub", systemImage: "bubble.left.and.bubble.right")
+                    }
+                } header: {
+                    Text("Feedback")
+                } footer: {
+                    Text("Reversal is open source. Report a problem or suggest a change on GitHub")
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .rollsChanged)) { _ in refresh() }
