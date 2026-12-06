@@ -31,11 +31,30 @@ struct HomeView: View {
     @State private var renaming: Roll?
     @State private var newName = ""
     @State private var deleting: Roll?
+    /// What Reversal is for, in place of the start screen: see `Welcome`.
+    @State private var welcoming: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(lastFolder: URL?, actions: HomeActions) {
         self.lastFolder = lastFolder
         self.actions = actions
         _canClose = State(initialValue: actions.hasOpenFolder())
+        _welcoming = State(initialValue: Welcome.isDue(lastFolder: lastFolder))
+    }
+
+    private func welcome(_ on: Bool) {
+        if !on { Welcome.seen = true }
+        withAnimation(reduceMotion ? nil : .default) { welcoming = on }
+        // The screen under VoiceOver changed whole: it starts again from the top.
+        DispatchQueue.main.async { UIAccessibility.post(notification: .screenChanged, argument: nil) }
+    }
+
+    var body: some View {
+        if welcoming {
+            WelcomeView { welcome(false) }.transition(.opacity)
+        } else {
+            home.transition(.opacity)
+        }
     }
 
     /// After a roll changed: what's there now, and whether one is still open.
@@ -44,7 +63,7 @@ struct HomeView: View {
         canClose = actions.hasOpenFolder()
     }
 
-    var body: some View {
+    private var home: some View {
         NavigationStack {
             List {
                 // What's already here comes first: after the first roll, that's why the app is opened.
@@ -90,6 +109,10 @@ struct HomeView: View {
             .toolbar {
                 if canClose {
                     ToolbarItem(placement: .cancellationAction) { Button("Close", action: actions.close) }
+                }
+                // The welcome again, for whoever wants it: the start screen is always in reach.
+                ToolbarItem(placement: .primaryAction) {
+                    Button { welcome(true) } label: { Label("What Reversal Does", systemImage: "questionmark.circle") }
                 }
             }
             .alert("Rename Roll", isPresented: shown($renaming), presenting: renaming) { roll in

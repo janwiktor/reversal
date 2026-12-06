@@ -87,6 +87,8 @@ enum Library {
         let bookmark = try? folder.bookmarkData(
             options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
         UserDefaults.standard.set(bookmark, forKey: lastFolderKey)
+        // Scans have been opened, however they got here: see `Welcome`.
+        Welcome.seen = true
     }
 
     static func lastFolder() -> URL? {

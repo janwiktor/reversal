@@ -12,6 +12,7 @@ What Reversal keeps, all on your device:
   photo library, and raw files another app opens in Reversal, become a roll in the app's own
   folder. A roll stays until you delete it in Reversal, or delete the app.
 - **The last folder** you opened, so it can open again next time.
+- **Whether the welcome was shown,** on iPhone and iPad, so it shows once.
 
 On iPhone and iPad, raw photos reach the app through the system's photo picker, which hands over
 only what you chose. Reversal asks to add to your photo library only to save DNGs there, when
