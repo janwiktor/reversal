@@ -333,7 +333,7 @@ impl Folder {
                 "picked",
             ));
         }
-        let detected = invert::detect_base(&small);
+        let detected = invert::read_base(&small, &settings.hints);
         let source = if detected.found { "detected" } else { "unsure" };
         Ok(reading(detected.rgb, source))
     }

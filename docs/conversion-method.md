@@ -1,6 +1,6 @@
 # Reversal: Conversion Method
 
-*Technical whitepaper · engine 0.5.0, conversion model 5 · November 2026*
+*Technical whitepaper · engine 0.6.0, conversion model 6 · December 2026*
 
 *Author note: this is a working draft that documents current conversion model Reversal uses, and the testing done to validate its performance. As of November 2026, the sample size of scans, film stocks, cameras and light sources used, is very limited. My intention is to expand the scope of tests and publish the dataset alongside the paper as I gain confidence in the method. - Jan*
 
@@ -98,7 +98,7 @@ measured exactly as drawn.
 
 | Value | How it is measured |
 | --- | --- |
-| Film base | The scan is split into small cells. Cells whose levels vary by less than 5% and lie within 7% of the brightest even cells count as clear film, and the base is the median of the largest rectangle of them. Rectangles at the film's edges are tried first, then a strip across the scan. Base detection skips cells near clipped light. Light through sprocket holes that the scan didn't clip is brighter than film and as even: when the brightest patches are too short for a film edge, stand 0.1 in density clear of the rest and have even film around them, the search goes on below them. On grainy film, where no cell is even pixel by pixel, a patch counts as even when its grain averages out over it. When nothing looks like clear film, the app says so and asks users to draw the area manually or match from other frames in the roll. Roll analysis uses the median of the bases of selected frames, which the app also uses to flag a frame whose own base is over 6% off in any channel. |
+| Film base | The scan is split into small cells. Cells whose levels vary by less than 5% and lie within 7% of the brightest even cells count as clear film, and the base is the median of the largest rectangle of them. Rectangles at the film's edges are tried first, then a strip across the scan. Base detection skips cells near clipped light. Light through sprocket holes that the scan didn't clip is brighter than film and as even: when the brightest patches are too short for a film edge, stand 0.1 in density clear of the rest and have even film around them, the search goes on below them. On grainy film, where no cell is even pixel by pixel, a patch counts as even when its grain averages out over it. Nothing on film is thinner than its base, so no channel of the base may be more than 0.05 in density darker than the 99th percentile of light in the measured area, holder and light near clipping left out; a base below that was a patch of picture or falloff at the scan's edge, and is raised to it and reported as no clear film. A base found around unclipped holes is left as found. When nothing looks like clear film, the app says so and asks users to draw the area manually or match from other frames in the roll. Roll analysis uses the median of the bases of selected frames, which the app also uses to flag a frame whose own base is over 6% off in any channel. |
 | Measured area | The centered 85% of each side, adjustable, or an area the user draws. Holder pixels are left out (below). |
 | Film type | Color or black and white, from how the three densities rise together (section 5). |
 | Gray curves, exposure anchor and black point | Fitted to the measured area (steps 4 and 7). |
@@ -109,6 +109,13 @@ method drew its sample through holes and markings, and landed on picture content
 showed. On the main test set it costs nothing in score: color error 7.55 against 7.63, brightness
 error 8.67 against 8.69, measured with slightly different scripts. The patch method reported no
 clear film on 5 of the 25 frames: 4 of them barely showed a film edge and 1 was a real miss.
+
+**Floor under the base.** The floor changes no base on the main test set. On 63 raws shared online it
+raised bases read on picture or on edge falloff, at 0.26–0.77 of the picture's thinnest light, and
+took mean ΔE against reference positives converted at standard settings from 20.6 to 19.3, with 5 frames better and 1
+worse. On frames cropped to picture only, as a tight holder shows them, it took median ΔE against
+the base from the whole scan from 8.2 to 5.9, and the worst from 45.5 to 15.6. A higher percentile
+or no margin raised bases read right, by light through gaps or by clear film's grain.
 
 **Measured area.** The whole scan was rejected because the holder's black edge set the white point.
 Centered areas from 95% down to 70% of each side took color error from 7.83 to 7.47. At 95% the area
@@ -456,7 +463,7 @@ No source found gives the specific curve shapes or constants of steps 4 to 7 for
 - **Holder detection** needs an opaque holder that reaches the scan's edge. A picture with dense areas touching the edge, as on a scan filled edge to edge, can lose them from the measuring; a drawn area replaces the mask.
 - **The black point clips.** Light under a color frame's black point is stored as black, and no slider brings it back. That is bare film, and picture more than a stop darker than the frame's darkest half percent. A frame with little density range, such as fog, gets a high black point and so more contrast.
 - **Multi-frame film strips** need a drawn measured area and a crop.
-- **Film base detection** reports no clear film on scans that show little of the film's edge.
+- **Film base detection** reports no clear film on scans that show little of the film's edge. A frame from a holder cut tight to the picture then falls back on its thinnest film, which is too dark where the frame has no deep shadows.
 - **Camera EXIF** is not copied to the DNG.
 - **Apple Photos** clips bright highlights sooner than Camera Raw when Exposure is raised. Editing a raw in Photos rebuilds the tone curve from the main profile's curve at stored values 0.2, 0.5 and 0.8, where Neutral reads 0.68, 0.94 and 0.99 against about 0.43, 0.80 and 0.96 for a camera raw. On a frame with sun patches, Exposure +0.15 clipped 7.0% of the picture, against 3.3% without that rebuild. A camera's own raw file with a heavy highlight shows the same artifact, so the cause is Photos' raw editing, but Neutral's high curve makes it stronger. Storing frame white higher to match a camera raw clipped the headroom in every editor, so it was rejected.
 
@@ -465,7 +472,7 @@ Further detail on the product and on each test is in the [Product Spec](spec.md)
 ## Appendix A. Formulas
 
 Everything below is per pixel, on linear camera RGB `T` and the frame's film base `T_base`, with the
-constants of engine 0.5.0.
+constants of engine 0.6.0.
 
 **Equivalent density (step 4).** With `D` the red or blue density above base and that channel's
 curve `f(g) = bend·g² + slope·g`, the equivalent green density is
