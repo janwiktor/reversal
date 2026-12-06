@@ -15,6 +15,9 @@
 # Manager role, saved once with: asc auth login --name reversal --key-id … --issuer-id …
 # --private-key AuthKey_….p8
 #
+# The review notes say SAMPLE_LINK where the sample files' address goes. The address stays out of
+# git, in packaging/ios/Local.samples, and only goes to App Review.
+#
 # The listing's files go to App Store Connect as they are, so they carry no license notice.
 # What's managed elsewhere, in App Store Connect itself: the age rating, App Privacy, price and
 # availability, the review contact, and the in-app purchase.
@@ -33,10 +36,11 @@ app="$(sed -n 's/^APP_STORE_ID *= *//p' "$here/Reversal.xcconfig")"
 # Checks the fields and writes them as asc reads them, into dist/app-store/metadata.
 assemble() {
   rm -rf "$out/metadata"
-  python3 - "$store" "$out/metadata" "$version" <<'PY'
+  python3 - "$store" "$out/metadata" "$version" "$here/Local.samples" <<'PY'
 import json, pathlib, sys
 
 store, dest, version = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+samples = pathlib.Path(sys.argv[4])
 problems = []
 
 def read(path, required=True):
@@ -97,7 +101,10 @@ notes = read(store / "review_notes.txt")
 if notes:
     limit("review notes", notes, 4000, 0, "bytes")
     if "SAMPLE_LINK" in notes:
-        problems.append("review notes still have SAMPLE_LINK: put the sample files' address there")
+        link = samples.read_text(encoding="utf-8").strip() if samples.exists() else ""
+        if not link.startswith("https://"):
+            problems.append(f"{samples.name} needs the sample files' address, starting with https://")
+        notes = notes.replace("SAMPLE_LINK", link)
     write(dest / "review-information.json", {"demoAccountRequired": False, "notes": notes})
 
 if problems:
@@ -138,7 +145,7 @@ case "${1:-}" in
     done
     ;;
   *)
-    sed -n '4,15p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,19p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

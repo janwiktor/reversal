@@ -184,7 +184,8 @@ packaging/ios/screenshots.sh path/to/roll   # App Store screenshots in the simul
   (`brew install asc`), with an App Store Connect API key of the App Manager role. Update the
   listing when a change makes it untrue, as with the spec. `packaging/ios/screenshots.sh` takes
   the screenshots in the simulators from a roll of your own, into `dist/app-store/screenshots`;
-  they stay out of git. Age rating, App Privacy, price, availability, the review contact and the
+  they stay out of git. So does the address of the sample files for App Review: the review notes
+  say `SAMPLE_LINK`, and `store.sh` fills it from `packaging/ios/Local.samples`. Age rating, App Privacy, price, availability, the review contact and the
   in-app purchase's text are set in App Store Connect itself; keep the purchase's text the same
   as in `Reversal.storekit`.
 
