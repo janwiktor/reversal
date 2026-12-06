@@ -1,6 +1,6 @@
 Reversal turns camera scans of film negatives into positive raw images, entirely on your iPhone or iPad. Shoot your negatives in raw, open them in Reversal, and save positive DNGs to finish in your favorite raw editor, Photos included.
 
-The whole conversion runs on your device. No computer, no upload, no account.
+The whole conversion runs on your device. No need to go back to desktop, no cloud upload, no account required.
 
 HOW IT CONVERTS
 • Reads the film base from the clear edge of the film and removes the orange mask
