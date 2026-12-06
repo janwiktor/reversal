@@ -110,7 +110,7 @@ struct HomeView: View {
                     Section {
                         Button(action: actions.unlock) { Label("Unlock Reversal Pro…", systemImage: "lock.open") }
                     } footer: {
-                        Text("The free version imports from Files and Photos, up to \(Store.freeImportLimit) scans at once")
+                        Text("The free version imports from Files and Photos, up to \(Store.freeRollSize) scans a roll")
                     }
                 }
             }

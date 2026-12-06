@@ -69,13 +69,12 @@ enum Library {
             // Not the system's own: its inbox for files other apps send, and what Files hides.
             .filter { canName(roll: $0.lastPathComponent) }
             .map { folder in
-                let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
                 var bytes: Int64 = 0
                 for case let file as URL in fm.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey]) ?? .init() {
                     bytes += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
                 }
                 return Roll(
-                    url: folder, frames: names.filter(isScan).count,
+                    url: folder, frames: scans(in: folder).count,
                     dngs: Roll.dngFiles(in: folder).count, bytes: bytes)
             }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -114,6 +113,30 @@ enum Library {
     /// to take.
     static func rollName(from folder: String) -> String {
         canName(roll: folder) ? folder : "Imported \(today())"
+    }
+
+    /// The folder of the roll an import of that name goes into, whether or not it's there yet.
+    static func roll(named name: String) -> URL {
+        documents.appendingPathComponent(rollName(from: name), isDirectory: true)
+    }
+
+    /// Whether a roll has a file of that name and size, also under the numbered name an import
+    /// gives another frame of the same name: see `Importer.copyCoordinated`.
+    static func holds(_ roll: URL, name: String, size: Int) -> Bool {
+        var target = roll.appendingPathComponent(name)
+        var number = 1
+        while FileManager.default.fileExists(atPath: target.path) {
+            if (try? target.resourceValues(forKeys: [.fileSizeKey]))?.fileSize == size { return true }
+            number += 1
+            target = roll.appendingPathComponent(Importer.numbered(name, number))
+        }
+        return false
+    }
+
+    /// The names of the scans in a roll; none if it isn't there yet.
+    static func scans(in roll: URL) -> Set<String> {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: roll.path)) ?? []
+        return Set(names.filter(isScan))
     }
 
     static func isInInbox(_ url: URL) -> Bool { isInside(url, inbox) }
@@ -193,14 +216,12 @@ final class Importer {
 
     /// `progress` gets (files finished, files in all); both closures run on the main queue.
     func run(
-        sources: [URL], rollName: String,
+        sources: [URL], into roll: URL,
         progress: @escaping (Int, Int) -> Void, done: @escaping (Result) -> Void
     ) {
         DispatchQueue.global(qos: .userInitiated).async {
             let scoped = sources.filter { $0.startAccessingSecurityScopedResource() }
             defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-            let roll = Library.documents.appendingPathComponent(
-                Library.rollName(from: rollName), isDirectory: true)
             var (copied, skipped) = (0, 0)
             var failed: [String] = []
             defer { Library.clearFromInbox(sources) }
@@ -263,6 +284,13 @@ final class Importer {
         return try outcome.get()
     }
 
+    /// The name another frame of that name takes: "_DSC1234-2.NEF".
+    static func numbered(_ name: String, _ number: Int) -> String {
+        let stem = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        return "\(stem)-\(number).\(ext)"
+    }
+
     static func copyCoordinated(_ file: URL, named name: String, into roll: URL) throws -> Bool {
         let fm = FileManager.default
         let size = { (url: URL) in try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize }
@@ -274,9 +302,7 @@ final class Importer {
         while fm.fileExists(atPath: target.path) {
             if size(target) == size(file), fm.contentsEqual(atPath: target.path, andPath: file.path) { return false }
             number += 1
-            let stem = (name as NSString).deletingPathExtension
-            let ext = (name as NSString).pathExtension
-            target = roll.appendingPathComponent("\(stem)-\(number).\(ext)")
+            target = roll.appendingPathComponent(numbered(name, number))
         }
         // An interrupted copy mustn't look like a scan.
         let partial = roll.appendingPathComponent(".\(target.lastPathComponent).partial")
@@ -322,10 +348,9 @@ final class PhotosImporter {
     /// `progress` gets (photos finished, photos in all); both closures run on the main queue.
     /// `notRaw` in the result counts the photos left out.
     func run(
-        photos: [NSItemProvider], rollName: String,
+        photos: [NSItemProvider], into roll: URL,
         progress: @escaping (Int, Int) -> Void, done: @escaping (Importer.Result, _ notRaw: Int) -> Void
     ) {
-        let roll = Library.documents.appendingPathComponent(rollName, isDirectory: true)
         let raws = photos.compactMap { photo in Self.rawType(of: photo).map { (photo, $0) } }
         let notRaw = photos.count - raws.count
         var (copied, skipped) = (0, 0)
