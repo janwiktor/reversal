@@ -6,10 +6,11 @@
 //!   D  = -log10(T / T_base)                      density above base
 //!   E  = equivalent green density of D           per-frame gray curve for red and blue
 //!   E' = crosstalk and toe corrections of E      fixed, in density
-//!   L  = (10^((E' - anchor) / gamma) - k) / (1 - k) · 2^offsets    scene-linear positive
+//!   L  = minus_black(10^((E' - anchor) / gamma), k) / (1 - k) · 2^offsets    scene-linear positive
 //! A neutral scene patch lands on the gray curve, so its three E are equal and it stays
 //! neutral at every density. `anchor` sets exposure from the frame's highlights and
-//! average density; `k` is a color frame's black point, a share of its darkest light;
+//! average density; `k` is a color frame's black point, a share of its darkest light, which
+//! `minus_black` subtracts, rolling off what lies darker instead of clipping it;
 //! `offsets` hold the exposure and color balance sliders. A small
 //! saturation step follows.
 //!
@@ -29,7 +30,7 @@ use crate::render::{Look, Tone};
 pub const GAMMA_REF: f32 = 0.7;
 /// Version of the conversion model. Bump when the inversion, `BASE_SATURATION`, the
 /// DNG's stored scale or the tone curve change, since old settings then render differently.
-pub const MODEL_VERSION: u32 = 6;
+pub const MODEL_VERSION: u32 = 7;
 /// Built-in saturation (linear, around Rec.2020 luminance). Matched the chroma of
 /// reference scans (22 frames, 6 rolls) with the black point subtracted.
 pub const BASE_SATURATION: f32 = 1.12;
@@ -152,7 +153,8 @@ const FILM_BW_RED_SLOPE: f32 = 0.05;
 const ANCHOR_OFFSET_COLOR: f32 = 0.0777;
 const ANCHOR_OFFSET_BW: f32 = 0.1027;
 /// Black point of a color frame: this share of its darkest light is subtracted from every
-/// channel, in linear light. Film base is black only for a frame with deep shadows, so counting
+/// channel, in linear light, and light darker than the frame's darkest picture rolls off toward
+/// 0 (see [`minus_black`]). Film base is black only for a frame with deep shadows, so counting
 /// from it leaves most frames without black. The whole of the darkest light matched reference
 /// scans worse in brightness (22 frames, 6 rolls).
 const BLACK_SHARE: f32 = 0.5;
@@ -1029,6 +1031,21 @@ fn fit_black(density: &[[f32; 3]], gray: &[GrayCurve; 2], anchor: f32) -> f32 {
     light(percentile(&mut e, BLACK_PERCENTILE), anchor).min(1.0)
 }
 
+/// Light `l` with the black point `black` taken off. From twice `black`, which is the frame's
+/// darkest picture while [`BLACK_SHARE`] is a half, it is `l - black`; below, a parabola through
+/// 0 that meets that line with the same slope, so light darker than the picture, like bare film,
+/// keeps its order and stays above 0.
+/// Clipped to 0 instead, it couldn't be lifted: the tone curve keeps stored 0 at black.
+#[inline]
+fn minus_black(l: f32, black: f32) -> f32 {
+    if l >= 2.0 * black {
+        l - black
+    } else {
+        // f(l) = a·l², with f(2b) = b and f'(2b) = 1: a = 1 / 4b.
+        l * l / (4.0 * black)
+    }
+}
+
 /// Scene-linear light of a density `E`, with the anchor's at 1: the toe, then the film gamma.
 #[inline]
 fn light(level: f32, anchor: f32) -> f32 {
@@ -1400,7 +1417,7 @@ fn positive_with(rgb: [f32; 3], e: &Estimate, gains_ev: [f32; 3], weights: [f32;
     // anchor's light stays at 1.
     let black = BLACK_SHARE * e.black;
     let linear = |level: f32, gain_ev: f32| {
-        (light(level, e.anchor) - black).max(0.0) / (1.0 - black) * 2f32.powf(gain_ev)
+        minus_black(light(level, e.anchor), black) / (1.0 - black) * 2f32.powf(gain_ev)
     };
     match e.film {
         Film::Color => {
@@ -1921,13 +1938,20 @@ mod tests {
         let kept = at(dark_g, &e, &none)[1] / e.black;
         let want = (1.0 - BLACK_SHARE) / (1.0 - BLACK_SHARE * e.black);
         assert!((kept - want).abs() < 2e-2, "{kept} {want}");
-        // Darker than the black point is black, not negative, whatever the sliders say.
+        // Darker than the black point rolls off toward black, never negative or 0, and keeps
+        // its order, whatever the sliders say.
         let warm = Adjust {
             exposure: 50.0,
             temperature: 100.0,
             ..Adjust::default()
         };
-        assert_eq!(at(-0.2, &e, &warm), [0.0; 3]);
+        let deep = [-0.2, -0.1, 0.0, 0.05].map(|g| at(g, &e, &warm));
+        for pair in deep.windows(2) {
+            assert!(
+                (0..3).all(|c| 0.0 < pair[0][c] && pair[0][c] < pair[1][c]),
+                "{deep:?}"
+            );
+        }
         // A stop of exposure still doubles the light, shadows included.
         let stop = Adjust {
             exposure: 100.0 / EXPOSURE_EV_RANGE,
@@ -1942,6 +1966,32 @@ mod tests {
             assert!((p[0] / p[1] - 1.0).abs() < 5e-3, "{p:?}");
             assert!((p[2] / p[1] - 1.0).abs() < 5e-3, "{p:?}");
         }
+    }
+
+    #[test]
+    fn light_darker_than_the_picture_rolls_off_to_black_without_clipping() {
+        let black = 0.06;
+        // From the darkest picture up, the plain subtraction.
+        for l in [2.0 * black, 0.3, 1.0] {
+            assert!((minus_black(l, black) - (l - black)).abs() < 1e-6);
+        }
+        // Below, it meets that line smoothly, keeps its order and reaches 0 only with no light.
+        let d = 1e-3;
+        let slope = (minus_black(2.0 * black, black) - minus_black(2.0 * black - d, black)) / d;
+        assert!((slope - 1.0).abs() < 1e-2, "{slope}");
+        let rolled = [0.0, 0.01, 0.03, black, 0.1].map(|l| minus_black(l, black));
+        assert_eq!(rolled[0], 0.0);
+        assert!(rolled.windows(2).all(|w| w[0] < w[1]), "{rolled:?}");
+        // No black point: light as it is.
+        assert_eq!(minus_black(0.02, 0.0), 0.02);
+        // Bare film under a frame whose darkest picture sits well above it, as on a thin
+        // negative of a scene without shadows, stays above 0.
+        let e = Estimate {
+            black: 0.12,
+            ..est()
+        };
+        let film = positive(e.base_rgb, &e, &Adjust::default());
+        assert!(film.iter().all(|&v| v > 1e-3), "{film:?}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Reversal: Conversion Method
 
-*Technical whitepaper · engine 0.6.0, conversion model 6 · December 2026*
+*Technical whitepaper · engine 0.7.0, conversion model 7 · December 2026*
 
 *Author note: this is a working draft that documents current conversion model Reversal uses, and the testing done to validate its performance. As of November 2026, the sample size of scans, film stocks, cameras and light sources used, is very limited. My intention is to expand the scope of tests and publish the dataset alongside the paper as I gain confidence in the method. - Jan*
 
@@ -269,7 +269,8 @@ E' = E - 0.3\, e^{-\max(E,\,-0.3)/0.35}
 ```
 
 ```math
-L_c = \frac{\max\left(10^{\,(E'_c - A)/\gamma} - k,\ 0\right)}{1 - k}\; 2^{\,o_c}, \qquad \gamma = 0.7
+L_c = \frac{f_k\left(10^{\,(E'_c - A)/\gamma}\right)}{1 - k}\; 2^{\,o_c}, \qquad \gamma = 0.7, \qquad
+f_k(l) = \begin{cases} l - k & l \ge 2k \\ l^2 / 4k & l < 2k \end{cases}
 ```
 
 `A` is the exposure anchor, `k` the frame's black point and `o` the slider offsets in stops. *Frame
@@ -291,13 +292,17 @@ average and was dropped.
 content sits well above the base would otherwise never reach black, and looks flat and desaturated.
 So a color frame sets its own black point: `k` is half the light of the frame's darkest picture,
 taken at the 0.5th percentile of green equivalent density over the measured area, bare film left
-out, and it is subtracted from every channel alike, in linear light. Anything darker, such as bare
-film beside the picture, becomes black. Dividing by 1 − k keeps frame white where it is, and the
+out, and it is subtracted from every channel alike, in linear light. Below the darkest picture's
+light, 2k, a parabola takes over that meets the subtraction with the same slope and reaches 0 only
+with no light. Anything darker, such as bare film beside the picture, rolls off toward black
+instead of clipping to it, so the Blacks slider can still lift it; in the picture this touches only
+its darkest half percent. Dividing by 1 − k keeps frame white where it is, and the
 sliders' gains apply after the subtraction, so they don't move black. On the main test set, with
 the anchor's offset and the saturation gain set again for it, color error fell from 7.60 to 7.34
 and brightness error from 8.78 to 8.52, and under the Neutral curve from 7.21 to 7.00 and
 from 8.84 to 8.38. Color improved on 19 of the 22 frames. The conversions' 1st percentile of L\*
-sat 4.5 above the references', from 10.7. Subtracting three quarters or all of the darkest light scored better in color and
+sat 4.5 above the references', from 10.7; rolling off what lies darker instead of clipping it, from
+model 7, kept both errors level and raised that to 4.8. Subtracting three quarters or all of the darkest light scored better in color and
 worse in brightness, and percentiles from 0.1 to 2 scored alike. A film gamma set per frame from the
 frame's density range, and a lower gamma for every frame, both scored worse. The share, the offset
 and the gain were chosen on the same frames they are scored on.
@@ -470,7 +475,7 @@ No source found gives the specific curve shapes or constants of steps 4 to 7 for
 - **One camera, one light for crosstalk.** The matrix was fitted to a Nikon D5100 and one light source, so other setups may drift in hue, greens most of all.
 - **Scores rest on one reference look.** The reference scans are based on subjective evaluation and converted using standard image processing software, and the 14 original frames were used both to fit the model and to score it.
 - **Holder detection** needs an opaque holder that reaches the scan's edge. A picture with dense areas touching the edge, as on a scan filled edge to edge, can lose them from the measuring; a drawn area replaces the mask.
-- **The black point clips.** Light under a color frame's black point is stored as black, and no slider brings it back. That is bare film, and picture more than a stop darker than the frame's darkest half percent. A frame with little density range, such as fog, gets a high black point and so more contrast.
+- **A high black point.** A frame with little density range, such as fog, gets a high black point and so more contrast. Bare film beside it lands close to black.
 - **Multi-frame film strips** need a drawn measured area and a crop.
 - **Film base detection** reports no clear film on scans that show little of the film's edge. A frame from a holder cut tight to the picture then falls back on its thinnest film, which is too dark where the frame has no deep shadows. Matching the roll takes the thinnest film across its frames instead, which still leaves a roll without deep shadows too dark: 0.22 in green on the worst roll tested.
 - **A roll's base follows the exposure the files record.** Light that changed between frames, or an aperture a manual lens didn't record, makes frames differ, and the review flags them. Where a frame records no shutter time or ISO, the base is shared at one level.
@@ -482,7 +487,7 @@ Further detail on the product and on each test is in the [Product Spec](spec.md)
 ## Appendix A. Formulas
 
 Everything below is per pixel, on linear camera RGB `T` and the frame's film base `T_base`, with the
-constants of engine 0.6.0.
+constants of engine 0.7.0.
 
 **Equivalent density (step 4).** With `D` the red or blue density above base and that channel's
 curve `f(g) = bend·g² + slope·g`, the equivalent green density is

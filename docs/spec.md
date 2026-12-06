@@ -92,7 +92,7 @@ Conversion happens in density and writes a scene-linear positive. Film records l
 Steps 3 to 7 per channel c:
 
 ```latex
-L_c = \frac{\max(10^{\,(E'_c - A)/\gamma} - k,\ 0)}{1 - k}\, 2^{\,o_c}, \qquad E'_c = \mathrm{toe}(\mathrm{crosstalk}(g_c(D_c))), \qquad D_c = -\log_{10}(T_c / T_{\mathrm{base},c})
+L_c = \frac{f_k(10^{\,(E'_c - A)/\gamma})}{1 - k}\, 2^{\,o_c}, \qquad f_k(l) = \begin{cases} l - k & l \ge 2k \\ l^2 / 4k & l < 2k \end{cases}, \qquad E'_c = \mathrm{toe}(\mathrm{crosstalk}(g_c(D_c))), \qquad D_c = -\log_{10}(T_c / T_{\mathrm{base},c})
 ```
 
 Here T is the signal, T\_base the film base, g\_c the frame's gray curve (identity for green), A the exposure anchor, k the black point, γ = 0.7 and o\_c the sliders in stops.
@@ -116,7 +116,7 @@ Toe and γ are the same as for color, and the exposure anchor is measured the sa
 | Measured area | The centered 85% of each side, leaving out the film holder: cells far denser than film (green density above 1.2) connected to the scan's edge, plus a small margin for the holder's soft edge. Dense cells that reach the middle of the scan are picture, and nothing is left out on that frame, so a custom area is the fix when dense picture joins the holder. This only affects measuring, not how the holder renders | Size from 50 to 100%, or drawn by hand. A drawn area is measured exactly as drawn, holder included |
 | Gray curves | Fitted to the frame's own near-neutral pixels, with no reference. The band narrows from ±0.15 to ±0.04 density, bins count equally, and the fit is pulled lightly toward an average across rolls | None; there are no RGB or CMY controls |
 | Exposure anchor | The mean of the 99th percentile and the average of equivalent green density | The Exposure slider |
-| Black point | Color only. Half the light of the frame's darkest picture: the 0.5th percentile of equivalent green density in the measured area, bare film left out. Light under it is stored as black | None |
+| Black point | Color only. Half the light of the frame's darkest picture: the 0.5th percentile of equivalent green density in the measured area, bare film left out. Light under the darkest picture rolls off toward black instead of clipping, so Blacks can still lift it | None |
 
 Measurement runs on the scan downsampled by 4. Pixels of light through holes and gaps are left out.
 
