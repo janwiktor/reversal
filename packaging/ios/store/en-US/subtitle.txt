@@ -1,0 +1,1 @@
+Convert negative scans to DNG
