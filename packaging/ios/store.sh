@@ -33,14 +33,15 @@ export DO_NOT_TRACK=1
 version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$root/Cargo.toml")"
 app="$(sed -n 's/^APP_STORE_ID *= *//p' "$here/Reversal.xcconfig")"
 
-# Checks the fields and writes them as asc reads them, into dist/app-store/metadata.
+# Checks the fields and writes them as asc reads them, into dist/app-store/metadata. With send,
+# the sample files' address must be there too; check only says it's missing, as it's kept apart.
 assemble() {
   rm -rf "$out/metadata"
-  python3 - "$store" "$out/metadata" "$version" "$here/Local.samples" <<'PY'
+  python3 - "$store" "$out/metadata" "$version" "$here/Local.samples" "$1" <<'PY'
 import json, pathlib, sys
 
 store, dest, version = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
-samples = pathlib.Path(sys.argv[4])
+samples, sending = pathlib.Path(sys.argv[4]), sys.argv[5] == "send"
 problems = []
 
 def read(path, required=True):
@@ -99,12 +100,16 @@ if category:
     write(dest / "categories.json", {"primaryCategory": category})
 notes = read(store / "review_notes.txt")
 if notes:
-    limit("review notes", notes, 4000, 0, "bytes")
     if "SAMPLE_LINK" in notes:
         link = samples.read_text(encoding="utf-8").strip() if samples.exists() else ""
-        if not link.startswith("https://"):
+        if link.startswith("https://"):
+            notes = notes.replace("SAMPLE_LINK", link)
+        elif sending:
             problems.append(f"{samples.name} needs the sample files' address, starting with https://")
-        notes = notes.replace("SAMPLE_LINK", link)
+        else:
+            print(f"{samples.name} has no sample files' address yet: push needs one", file=sys.stderr)
+    # Measured with the address in, as App Store Connect gets them.
+    limit("review notes", notes, 4000, 0, "bytes")
     write(dest / "review-information.json", {"demoAccountRequired": False, "notes": notes})
 
 if problems:
@@ -119,14 +124,14 @@ need_asc() {
 
 metadata() {
   need_asc
-  assemble
+  assemble send
   asc metadata apply --app "$app" --version "$version" --platform IOS --dir "$out/metadata" \
     --include localizations,categories,review-information "$@"
 }
 
 case "${1:-}" in
   check)
-    assemble
+    assemble check
     echo "Listing for $version is within the limits: $out/metadata"
     ;;
   diff) metadata --dry-run ;;
@@ -137,9 +142,14 @@ case "${1:-}" in
     dry=("$@")
     # The display types the screenshots are for: iPhone 6.9" and iPad 13", which the store
     # scales down for smaller screens.
-    for pair in "iphone-6.9:IPHONE_69" "ipad-13:IPAD_PRO_3GEN_129"; do
+    pairs=("iphone-6.9:IPHONE_69" "ipad-13:IPAD_PRO_3GEN_129")
+    # Both sets must be there before either replaces what the store has.
+    for pair in "${pairs[@]}"; do
       dir="$out/screenshots/${pair%%:*}"
       [ -d "$dir" ] || { echo "No screenshots in $dir: run screenshots.sh" >&2; exit 1; }
+    done
+    for pair in "${pairs[@]}"; do
+      dir="$out/screenshots/${pair%%:*}"
       asc screenshots upload --app "$app" --version "$version" --locale en-US --path "$dir" \
         --device-type "${pair#*:}" --replace --confirm ${dry[@]+"${dry[@]}"}
     done

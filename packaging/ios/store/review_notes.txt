@@ -1,5 +1,5 @@
 Reversal converts camera scans of film negatives (raw files) into positive DNGs, on the device. It needs no account and no network, except to ask the App Store about Reversal Pro.
 
-To try it, save the sample raw files from SAMPLE_LINK to Files, then open Reversal, tap Continue, and choose Import Files… on the start screen. The roll opens on its first frame, converted. Tap Save DNG, then the share button to send the DNG to Photos or Files.
+To try it, save the sample raw files from SAMPLE_LINK to Files, then open Reversal, tap Continue, and choose Import Files… on the start screen. The roll opens on its first frame, converted. Tap Save DNG: the share sheet opens to send the DNG to Photos or Files, and Export… sends it again later.
 
 The free version converts without limits, for rolls of up to 10 scans. Reversal Pro, a one-time in-app purchase, adds importing folders and cards, working on folders in place, and larger rolls. To find it, open the start screen (the first button in the top bar) and tap Unlock Reversal Pro…, or any item with a lock. Restore Purchases is on the same sheet.
