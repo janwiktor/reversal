@@ -6,6 +6,9 @@
 
 PRODUCT_NAME = Reversal
 PRODUCT_BUNDLE_IDENTIFIER = io.github.janwiktor.reversal
+// The app's Apple ID in App Store Connect, under App Information: the start screen's review
+// button opens the App Store with it, and stays away while it's empty.
+APP_STORE_ID = 6833421903
 INFOPLIST_FILE = Info.plist
 SWIFT_OBJC_BRIDGING_HEADER = Engine.h
 SWIFT_VERSION = 5.0
