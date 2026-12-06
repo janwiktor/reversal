@@ -100,8 +100,11 @@ struct UnlockView: View {
                     Text("One time purchase")
                         .font(.title3.bold())
                         .padding(.bottom, 2)
-                    Text("At the price of a single roll of film\nNo subscription")
+                    Text("Perpetual license, no subscription, at the price of a roll of film")
                         .foregroundStyle(.secondary)
+                    // The author's own word, apart from the terms: it's one person asking.
+                    Text("I would love your support!")
+                        .padding(.top, 6)
                 }
                 .font(.callout)
                 .multilineTextAlignment(.center)
