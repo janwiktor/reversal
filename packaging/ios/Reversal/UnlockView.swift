@@ -21,39 +21,107 @@ struct UnlockView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if let note, !store.unlocked {
-                    Section { Label(note, systemImage: "lock.fill") }
-                }
-                Section {
-                    Label("Batch and external media import", systemImage: "sdcard")
-                    Label("Work in place, with settings metadata saved next to DNGs", systemImage: "folder")
-                    Label("Unlimited import volume", systemImage: "square.stack")
-                } header: {
-                    Text("Reversal Pro includes")
-                } footer: {
-                    Text("One time purchase, at a price of a single roll of film. No subscription")
-                }
-                Section {
-                    if store.unlocked {
-                        Label("Reversal Pro unlocked", systemImage: "checkmark.circle.fill")
-                    } else {
-                        offer
-                        Button("Restore Purchases") { restore() }.disabled(working)
+            ScrollView {
+                VStack(spacing: 28) {
+                    header
+                    VStack(spacing: 28) {
+                        includes
+                        buying
                     }
-                } footer: {
-                    if let message, !store.unlocked { Text(message) }
+                    .frame(maxWidth: Self.column)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 24)
                 }
             }
-            .navigationTitle("Reversal Pro")
-            .navigationBarTitleDisplayMode(.inline)
+            .background(SheetHeader<EmptyView>.surface)
+            .ignoresSafeArea(edges: .top)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(store.unlocked ? "Done" : "Close") { dismiss() }
                 }
             }
+            .toolbarBackground(.hidden, for: .navigationBar)
             .task { await store.loadOffer() }
         }
+    }
+
+    /// The widest the text gets: a sheet on an iPad is wider than reads well.
+    private static let column: CGFloat = 440
+    /// Why the sheet is up, when a locked choice brought it: with the name, not the list.
+    private var header: some View {
+        SheetHeader(title: "Reversal Pro", top: 76) {
+            if let note, !store.unlocked {
+                Label(note, systemImage: "lock.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.primary.opacity(0.8))
+            }
+        }
+    }
+
+    /// The feature symbols' column, which grows with them at larger text sizes.
+    @ScaledMetric(relativeTo: .body) private var symbolWidth = 26.0
+
+    private var includes: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Reversal Pro includes")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+            feature("sdcard", "Batch and external media import")
+            feature("folder", "Work in place, with settings metadata saved next to DNGs")
+            feature("square.stack", "Unlimited import volume")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func feature(_ symbol: String, _ text: String) -> some View {
+        // The symbols differ in width: one column for them keeps the words in line.
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: symbol)
+                .foregroundStyle(.tint)
+                .frame(width: symbolWidth)
+                .accessibilityHidden(true)
+            Text(text)
+        }
+    }
+
+    /// What it costs and how it's paid for, with the button: the part to read before buying,
+    /// so it's the one that stands out.
+    private var buying: some View {
+        VStack(spacing: 16) {
+            if store.unlocked {
+                Label {
+                    Text("Reversal Pro unlocked")
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                .font(.headline)
+            } else {
+                VStack(spacing: 4) {
+                    Text("One time purchase")
+                        .font(.title3.bold())
+                        .padding(.bottom, 2)
+                    Text("At the price of a single roll of film\nNo subscription")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .accessibilityElement(children: .combine)
+                offer
+                if let message {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                Button("Restore Purchases") { restore() }
+                    .font(.footnote)
+                    .frame(minHeight: 30)
+                    .disabled(working)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     @ViewBuilder private var offer: some View {
@@ -63,16 +131,17 @@ struct UnlockView: View {
                 ProgressView()
                 Text("Getting the price…").foregroundStyle(.secondary)
             }
+            .frame(minHeight: 50)
         case .ready(let product):
             Button { buy(product) } label: {
-                HStack {
-                    Text("Buy for \(product.displayPrice)").fontWeight(.semibold)
-                    if working {
-                        Spacer()
-                        ProgressView()
-                    }
+                HStack(spacing: 8) {
+                    if working { ProgressView() }
+                    Text("Buy for \(product.displayPrice)").font(.headline)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
             }
+            .buttonStyle(.borderedProminent)
             .disabled(working)
         case .unreachable: noOffer(Self.unreachable)
         case .unavailable: noOffer("Reversal Pro isn't available right now")
