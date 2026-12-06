@@ -75,7 +75,8 @@ LibRaw (LibRaw LLC, n.d.) reads camera raw and DNG files (NEF, CR2, CR3, ARW, RA
 others) into linear camera RGB at 16 bits, with AHD demosaicing and gamma 1. Nothing that renders
 color is applied: no camera matrix, no automatic brightness, and all channel multipliers are 1. The
 camera's color profile describes scenes, not dye layers, so it is not used. The decoder's scaling
-is fixed, so every frame of a roll is decoded to the same levels and frames stay comparable.
+is fixed, so every frame of a roll is decoded to the same levels and frames stay comparable. Each
+frame's shutter time, ISO and aperture are read too, for sharing a film base across a roll.
 
 The camera's own channel sensitivities therefore define density here. Film work otherwise measures
 density through standardized spectral responses, such as Status M (International Organization for
@@ -98,7 +99,7 @@ measured exactly as drawn.
 
 | Value | How it is measured |
 | --- | --- |
-| Film base | The scan is split into small cells. Cells whose levels vary by less than 5% and lie within 7% of the brightest even cells count as clear film, and the base is the median of the largest rectangle of them. Rectangles at the film's edges are tried first, then a strip across the scan. Base detection skips cells near clipped light. Light through sprocket holes that the scan didn't clip is brighter than film and as even: when the brightest patches are too short for a film edge, stand 0.1 in density clear of the rest and have even film around them, the search goes on below them. On grainy film, where no cell is even pixel by pixel, a patch counts as even when its grain averages out over it. Nothing on film is thinner than its base, so no channel of the base may be more than 0.05 in density darker than the 99th percentile of light in the measured area, holder and light near clipping left out; a base below that was a patch of picture or falloff at the scan's edge, and is raised to it and reported as no clear film. A base found around unclipped holes is left as found. When nothing looks like clear film, the app says so and asks users to draw the area manually or match from other frames in the roll. Roll analysis uses the median of the bases of selected frames, which the app also uses to flag a frame whose own base is over 6% off in any channel. |
+| Film base | The scan is split into small cells. Cells whose levels vary by less than 5% and lie within 7% of the brightest even cells count as clear film, and the base is the median of the largest rectangle of them. Rectangles at the film's edges are tried first, then a strip across the scan. Base detection skips cells near clipped light. Light through sprocket holes that the scan didn't clip is brighter than film and as even: when the brightest patches are too short for a film edge, stand 0.1 in density clear of the rest and have even film around them, the search goes on below them. On grainy film, where no cell is even pixel by pixel, a patch counts as even when its grain averages out over it. Nothing on film is thinner than its base, so no channel of the base may be more than 0.05 in density darker than the 99th percentile of light in the measured area, holder and light near clipping left out; a base below that was a patch of picture or falloff at the scan's edge, and is raised to it and reported as no clear film. A base found around unclipped holes is left as found. When nothing looks like clear film, the app says so and asks users to draw the area manually or match from other frames in the roll. Roll analysis divides each selected frame's base by its capture exposure, shutter time × ISO / f-number² (aperture only when every frame records one, since manual lenses record none), takes the median, and gives each frame that median at its own exposure. When frames with clear film set the base, a frame whose own base is over 6% off its share in any channel is flagged. When no selected frame shows clear film, the roll's base is no darker, in any channel, than the thinnest film across them: the brightest of the frames' 99th percentiles above, each divided by its frame's capture exposure. |
 | Measured area | The centered 85% of each side, adjustable, or an area the user draws. Holder pixels are left out (below). |
 | Film type | Color or black and white, from how the three densities rise together (section 5). |
 | Gray curves, exposure anchor and black point | Fitted to the measured area (steps 4 and 7). |
@@ -116,6 +117,14 @@ took mean ΔE against reference positives converted at standard settings from 20
 worse. On frames cropped to picture only, as a tight holder shows them, it took median ΔE against
 the base from the whole scan from 8.2 to 5.9, and the worst from 45.5 to 15.6. A higher percentile
 or no margin raised bases read right, by light through gaps or by clear film's grain.
+
+**Roll base.** Divided by capture exposure, the bases of six rolls shot at different exposures
+spread 0.2–16% instead of 15–133%, and those of a roll shared online, shot from 1/50 to 1/30 s, 7.4%
+instead of 71%. Rolls shot at one exposure don't change. On that online roll the median at one level
+had made three conversions worse by 1.3–3.5 ΔE against reference positives; at each frame's
+exposure all six score within 0.4 of their own base. On 53 frames of 11 rolls cropped to picture
+only, the roll's base left 3 frames more than 0.1 off in green, against 10 alone, and the worst 0.22
+off against 0.38. As the roll's floor, the 99.9th percentile raised one roll by 0.47.
 
 **Measured area.** The whole scan was rejected because the holder's black edge set the white point.
 Centered areas from 95% down to 70% of each side took color error from 7.83 to 7.47. At 95% the area
@@ -463,7 +472,8 @@ No source found gives the specific curve shapes or constants of steps 4 to 7 for
 - **Holder detection** needs an opaque holder that reaches the scan's edge. A picture with dense areas touching the edge, as on a scan filled edge to edge, can lose them from the measuring; a drawn area replaces the mask.
 - **The black point clips.** Light under a color frame's black point is stored as black, and no slider brings it back. That is bare film, and picture more than a stop darker than the frame's darkest half percent. A frame with little density range, such as fog, gets a high black point and so more contrast.
 - **Multi-frame film strips** need a drawn measured area and a crop.
-- **Film base detection** reports no clear film on scans that show little of the film's edge. A frame from a holder cut tight to the picture then falls back on its thinnest film, which is too dark where the frame has no deep shadows.
+- **Film base detection** reports no clear film on scans that show little of the film's edge. A frame from a holder cut tight to the picture then falls back on its thinnest film, which is too dark where the frame has no deep shadows. Matching the roll takes the thinnest film across its frames instead, which still leaves a roll without deep shadows too dark: 0.22 in green on the worst roll tested.
+- **A roll's base follows the exposure the files record.** Light that changed between frames, or an aperture a manual lens didn't record, makes frames differ, and the review flags them. Where a frame records no shutter time or ISO, the base is shared at one level.
 - **Camera EXIF** is not copied to the DNG.
 - **Apple Photos** clips bright highlights sooner than Camera Raw when Exposure is raised. Editing a raw in Photos rebuilds the tone curve from the main profile's curve at stored values 0.2, 0.5 and 0.8, where Neutral reads 0.68, 0.94 and 0.99 against about 0.43, 0.80 and 0.96 for a camera raw. On a frame with sun patches, Exposure +0.15 clipped 7.0% of the picture, against 3.3% without that rebuild. A camera's own raw file with a heavy highlight shows the same artifact, so the cause is Photos' raw editing, but Neutral's high curve makes it stronger. Storing frame white higher to match a camera raw clipped the headroom in every editor, so it was rejected.
 

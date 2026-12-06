@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::image::Rgb32;
+use crate::invert::Capture;
 
 /// `LIBRAW_IMAGE_BITMAP`: pixels, not a JPEG thumbnail.
 const IMAGE_BITMAP: c_int = 2;
@@ -24,6 +25,14 @@ struct ProcessedImage {
     bits: c_ushort,
     data_size: c_uint,
     data: [u8; 1],
+}
+
+/// The start of `libraw_imgother_t`; nothing after these is read.
+#[repr(C)]
+struct ImgOther {
+    iso_speed: c_float,
+    shutter: c_float,
+    aperture: c_float,
 }
 
 #[link(name = "raw")]
@@ -44,6 +53,7 @@ extern "C" {
     fn libraw_set_highlight(lr: *mut c_void, value: c_int);
     fn libraw_set_demosaic(lr: *mut c_void, value: c_int);
     fn libraw_set_adjust_maximum_thr(lr: *mut c_void, value: c_float);
+    fn libraw_get_imgother(lr: *mut c_void) -> *const ImgOther;
 }
 
 #[derive(Debug)]
@@ -90,6 +100,11 @@ static DECODING: Mutex<()> = Mutex::new(());
 
 /// Decode a camera raw or DNG to linear camera RGB in [0, 1].
 pub fn decode(path: &Path) -> Result<Rgb32, DecodeError> {
+    decode_with_capture(path).map(|(scan, _)| scan)
+}
+
+/// [`decode`], and how the camera exposed the scan, as the file records it.
+pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError> {
     let _one_at_a_time = DECODING.lock().unwrap_or_else(|e| e.into_inner());
     let c_path = CString::new(path_bytes(path))
         .map_err(|_| DecodeError("path contains a NUL byte".into()))?;
@@ -111,6 +126,17 @@ pub fn decode(path: &Path) -> Result<Rgb32, DecodeError> {
             libraw_set_user_mul(lr, i, 1.0);
         }
         check(libraw_open_file(lr, c_path.as_ptr()), "open")?;
+        let other = libraw_get_imgother(lr);
+        // Unrecorded, or nonsense, reads as 0: unknown.
+        let known = |v: c_float| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+        let capture = match other.as_ref() {
+            Some(o) => Capture {
+                shutter_s: known(o.shutter),
+                iso: known(o.iso_speed),
+                f_number: known(o.aperture),
+            },
+            None => Capture::default(),
+        };
         check(libraw_unpack(lr), "unpack")?;
         check(libraw_dcraw_process(lr), "process")?;
         let mut err = 0;
@@ -138,11 +164,14 @@ pub fn decode(path: &Path) -> Result<Rgb32, DecodeError> {
         } else {
             let samples = std::slice::from_raw_parts((*img).data.as_ptr() as *const u16, w * h * 3);
             let data = samples.iter().map(|&v| v as f32 / 65535.0).collect();
-            Ok(Rgb32 {
-                width: w,
-                height: h,
-                data,
-            })
+            Ok((
+                Rgb32 {
+                    width: w,
+                    height: h,
+                    data,
+                },
+                capture,
+            ))
         };
         libraw_dcraw_clear_mem(img);
         result

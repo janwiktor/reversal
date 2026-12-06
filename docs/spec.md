@@ -153,7 +153,7 @@ Setup decides how the scan is read. It stays pinned above the development contro
 | Control | Choices |
 | --- | --- |
 | Negative | Color or B&W, the film type the frame converts as. Choosing the type it doesn't read as marks Negative with a dot, and choosing the detected one again goes back to detecting; the tooltip says which. B&W leaves only Tone under Develop |
-| Film base | Detect, or Custom to drag over clear film by hand. Match film base… shares one across frames |
+| Film base | Detect, or Custom to drag over clear film by hand. Match film base… shares one across frames, each at its own shutter time, ISO and aperture, because a camera on automatic exposure changes them from frame to frame. When no selected frame shows clear film, the thinnest film across them sets the base, since across a roll some frame likely holds film near it. Then no frame is flagged as differing from the roll, because each frame's own base is only a guess |
 | Measured | Center (size 50–100%, default 85%, without the holder), or Custom to drag over the picture by hand, which is the fix when the holder is misjudged. Sets where color and exposure are measured, never the crop |
 | Show areas | Draws the film base, measured area and crop on the entire scan, and its message names each one with a dot in its color; the dots pace the list, so it has no commas. With Center, the detected holder is hatched in red and named in the message too, as auto-ignored in measurement. A custom area leaves nothing out, so neither the hatching nor the name shows. When the scan shows no clear film, the film base is only a guess with no area worth showing, so it's neither drawn nor named. Nor is a base taken from the roll, whose value didn't come from where this frame's was found |
 

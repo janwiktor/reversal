@@ -561,6 +561,10 @@ pub struct BaseReading {
     /// False when no patch looked like clear film, or [`read_base`] found the patch darker than
     /// the picture, so the value is only a best guess.
     pub found: bool,
+    /// The light through the thinnest film in the measured area, per channel, that [`read_base`]
+    /// checks the base against. `None` when too little film was measured, and from
+    /// [`detect_base`], which measures no picture.
+    pub picture: Option<[f32; 3]>,
     /// Whether it was read around light through holes that didn't clip, and the film beside the
     /// holes was at its level.
     around_holes: bool,
@@ -806,6 +810,7 @@ fn detect_base_near(small: &Rgb32, near: &[bool]) -> BaseReading {
             rgb: channel_medians(small),
             area: NRect::FULL,
             found: false,
+            picture: None,
             around_holes: false,
         };
     };
@@ -819,6 +824,7 @@ fn detect_base_near(small: &Rgb32, near: &[bool]) -> BaseReading {
         rgb: channel_medians(&small.crop(pixels)),
         area: NRect::from_pixels(pixels, w, h),
         found,
+        picture: None,
         around_holes,
     }
 }
@@ -875,14 +881,15 @@ fn read_base_with_holder(small: &Rgb32, hints: &Hints) -> (BaseReading, Option<V
         None => holder_pixels(small, base_rgb),
     };
     let near = near_clipped(small);
-    let detected = detect_base_near(small, &near);
+    let mut detected = detect_base_near(small, &near);
     let holder = holder_for(detected.rgb);
+    detected.picture = picture_floor(small, measured_area(hints), &near, holder.as_deref());
     // Clear film found around holes was checked against the film beside them already, and the
     // light through them, brighter than any film, would raise it.
     if detected.found && detected.around_holes {
         return (detected, holder);
     }
-    let Some(floor) = picture_floor(small, measured_area(hints), &near, holder.as_deref()) else {
+    let Some(floor) = detected.picture else {
         return (detected, holder);
     };
     let limit = 10f32.powf(BASE_FLOOR_MARGIN);
@@ -1284,11 +1291,84 @@ pub fn estimate_on(small: &Rgb32, hints: &Hints) -> Estimate {
     measure_frame(small, hints, None).0
 }
 
-/// One film base for a roll from its frames' bases: stock and processing don't change from
-/// frame to frame, and the median outvotes a frame whose base was misread. Gray curves stay
-/// per frame, which matched finished scans better than curves pooled over a roll.
-pub fn roll_base(frame_bases: &[[f32; 3]]) -> [f32; 3] {
+/// How the camera exposed a scan, as its raw file records it: 0 where it doesn't.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Capture {
+    pub shutter_s: f32,
+    pub iso: f32,
+    pub f_number: f32,
+}
+
+/// Each frame's capture exposure, relative to the others: shutter time × ISO / f-number². A raw
+/// value is the light through the film times this, so one film base under one light reads in
+/// proportion to it. Aperture counts only when every frame records one, as manual lenses record
+/// none; all frames get 1 when any lacks shutter time or ISO.
+pub fn capture_gains(captures: &[Capture]) -> Vec<f32> {
+    if captures.iter().any(|c| c.shutter_s <= 0.0 || c.iso <= 0.0) {
+        return vec![1.0; captures.len()];
+    }
+    let apertures = captures.iter().all(|c| c.f_number > 0.0);
+    captures
+        .iter()
+        .map(|c| {
+            let aperture = if apertures {
+                c.f_number * c.f_number
+            } else {
+                1.0
+            };
+            c.shutter_s * c.iso / aperture
+        })
+        .collect()
+}
+
+/// What one frame says about its roll's film base.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameBase {
+    /// The frame's own film base, as [`BaseReading::rgb`] or picked by hand.
+    pub base_rgb: [f32; 3],
+    /// Read on clear film, or picked by hand: not a guess.
+    pub found: bool,
+    /// [`BaseReading::picture`].
+    pub picture: Option<[f32; 3]>,
+    pub capture: Capture,
+}
+
+/// The median of bases, per channel: it outvotes a frame whose base was misread.
+fn roll_base(frame_bases: &[[f32; 3]]) -> [f32; 3] {
     [0, 1, 2].map(|c| median(&mut frame_bases.iter().map(|b| b[c]).collect::<Vec<_>>()))
+}
+
+/// The roll's film base for each of its frames, from the frames in `voters`: stock and
+/// processing don't change from frame to frame, but the camera's exposure may, so the median is
+/// taken with [`capture_gains`] divided out and each frame gets it multiplied back. When no voter
+/// shows clear film, as from a holder cut to the frame, the thinnest film across them sets a
+/// floor under it: across a roll, some frame's film is likely close to the base. Gray curves
+/// stay per frame, which matched finished scans better than curves pooled over a roll. `None`
+/// when no frame votes.
+pub fn roll_bases(frames: &[FrameBase], voters: &[bool]) -> Option<Vec<[f32; 3]>> {
+    let captures: Vec<_> = frames.iter().map(|f| f.capture).collect();
+    let gains = capture_gains(&captures);
+    let counted: Vec<usize> = (0..frames.len())
+        .filter(|&i| voters.get(i) == Some(&true))
+        .collect();
+    let per_gain = |i: usize, rgb: [f32; 3]| rgb.map(|v| v / gains[i]);
+    let bases: Vec<_> = counted
+        .iter()
+        .map(|&i| per_gain(i, frames[i].base_rgb))
+        .collect();
+    if bases.is_empty() {
+        return None;
+    }
+    let mut base = roll_base(&bases);
+    if !counted.iter().any(|&i| frames[i].found) {
+        for &i in &counted {
+            if let Some(picture) = frames[i].picture {
+                let picture = per_gain(i, picture);
+                base = [0, 1, 2].map(|c| base[c].max(picture[c]));
+            }
+        }
+    }
+    Some(gains.iter().map(|g| base.map(|v| v * g)).collect())
 }
 
 /// Whether a frame's own base is further from its roll's than one roll's frames should be.
@@ -1680,11 +1760,8 @@ mod tests {
     }
 
     #[test]
-    fn roll_base_outvotes_a_misread_frame_and_a_picked_base_still_wins() {
+    fn a_picked_base_wins_over_a_roll_base() {
         let base = [0.3, 0.4, 0.25];
-        let misread = [0.9, 0.9, 0.9];
-        assert_eq!(roll_base(&[base, misread, base]), base);
-
         let mut scan = Rgb32::new(64, 48);
         for (i, v) in scan.data.iter_mut().enumerate() {
             *v = 0.05 + (i % 89) as f32 / 100.0;
@@ -2176,6 +2253,8 @@ mod tests {
         let read = read_base(&picture_only(), &Hints::default());
         assert!(!read.found);
         assert_near(read.rgb, pixel([0.2; 3]));
+        // The thinnest film is kept, for a roll to set its floor.
+        assert_near(read.picture.unwrap(), pixel([0.2; 3]));
     }
 
     #[test]
@@ -2196,17 +2275,25 @@ mod tests {
         assert!(!read_frame(&scan, &Hints::default()).base_found);
     }
 
+    /// [`read_base`] without the picture it measured, as [`detect_base`] gives it.
+    fn base_only(scan: &Rgb32, hints: &Hints) -> BaseReading {
+        BaseReading {
+            picture: None,
+            ..read_base(scan, hints)
+        }
+    }
+
     #[test]
     fn the_floor_leaves_a_base_read_right_where_it_is() {
         let scan = synthetic_scan();
-        assert_eq!(read_base(&scan, &Hints::default()), detect_base(&scan));
+        assert_eq!(base_only(&scan, &Hints::default()), detect_base(&scan));
         let (scan, _) = film_strip();
-        assert_eq!(read_base(&scan, &Hints::default()), detect_base(&scan));
+        assert_eq!(base_only(&scan, &Hints::default()), detect_base(&scan));
         // Clear film in the measured area, its grain reaching past the base's median.
         let scan = with_grain(scan, 0.04);
         let read = detect_base(&scan);
         assert!(read.found);
-        assert_eq!(read_base(&scan, &Hints::default()), read);
+        assert_eq!(base_only(&scan, &Hints::default()), read);
     }
 
     #[test]
@@ -2266,12 +2353,12 @@ mod tests {
         }
         // The light through the holes is brighter than any film, but it doesn't raise the base,
         // even with all of them measured.
-        assert_eq!(read_base(&scan, &Hints::default()), read);
+        assert_eq!(base_only(&scan, &Hints::default()), read);
         let whole = Hints {
             area_percent: Some(100.0),
             ..Hints::default()
         };
-        assert_eq!(read_base(&scan, &whole), read);
+        assert_eq!(base_only(&scan, &whole), read);
     }
 
     #[test]
@@ -2512,6 +2599,84 @@ mod tests {
         let whole = convert(&scan, &s);
         let small = part_with(&kept, &s, None, NRect::FULL, whole.width / 2, false);
         assert_eq!(small.width, whole.width / 2);
+    }
+
+    #[test]
+    fn capture_gains_count_aperture_only_where_every_frame_records_one() {
+        let c = |shutter_s, iso, f_number| Capture {
+            shutter_s,
+            iso,
+            f_number,
+        };
+        let gains = capture_gains(&[c(0.25, 100.0, 8.0), c(0.5, 200.0, 4.0)]);
+        assert_eq!(gains, [0.25 * 100.0 / 64.0, 0.5 * 200.0 / 16.0]);
+        // A manual lens records no aperture.
+        let gains = capture_gains(&[c(0.25, 100.0, 8.0), c(0.5, 100.0, 0.0)]);
+        assert_eq!(gains, [25.0, 50.0]);
+        // Without a shutter time and ISO on every frame, no frame's exposure can be compared.
+        let gains = capture_gains(&[c(0.25, 100.0, 8.0), c(0.0, 100.0, 8.0)]);
+        assert_eq!(gains, [1.0, 1.0]);
+        let gains = capture_gains(&[c(0.25, 0.0, 8.0), c(0.5, 100.0, 8.0)]);
+        assert_eq!(gains, [1.0, 1.0]);
+    }
+
+    fn roll_frame(
+        base_rgb: [f32; 3],
+        shutter_s: f32,
+        found: bool,
+        picture: Option<[f32; 3]>,
+    ) -> FrameBase {
+        FrameBase {
+            base_rgb,
+            found,
+            picture,
+            capture: Capture {
+                shutter_s,
+                iso: 100.0,
+                f_number: 8.0,
+            },
+        }
+    }
+
+    #[test]
+    fn a_roll_base_follows_each_frames_exposure() {
+        // Twice the shutter time, twice the light from the same film base.
+        let base = [0.25, 0.375, 0.125];
+        let twice = base.map(|v| v * 2.0);
+        let frames = [
+            roll_frame(base, 0.25, true, None),
+            roll_frame(twice, 0.5, true, None),
+            roll_frame([0.9; 3], 0.25, true, None),
+        ];
+        let bases = roll_bases(&frames, &[true; 3]).unwrap();
+        for (got, want) in bases.iter().zip([base, twice, base]) {
+            assert_near(*got, want);
+        }
+        assert!(!differs_from_roll(frames[1].base_rgb, bases[1]));
+        assert!(differs_from_roll(frames[2].base_rgb, bases[2]));
+        // Only the frames chosen count.
+        let bases = roll_bases(&frames, &[false, false, true]).unwrap();
+        assert_near(bases[1], [1.8; 3]);
+        assert_eq!(roll_bases(&frames, &[false; 3]), None);
+    }
+
+    #[test]
+    fn without_clear_film_a_roll_base_is_no_darker_than_its_thinnest_film() {
+        // A holder cut to the frame: each base is a guess, darker than film elsewhere on the roll.
+        let guess = [0.1, 0.15, 0.05];
+        let mut frames = [
+            roll_frame(guess, 0.25, false, Some([0.2, 0.3, 0.1])),
+            roll_frame(guess.map(|v| v * 2.0), 0.5, false, Some([0.5, 0.5, 0.25])),
+            // Film from elsewhere, left out of the vote.
+            roll_frame(guess, 0.25, false, Some([0.9; 3])),
+        ];
+        let bases = roll_bases(&frames, &[true, true, false]).unwrap();
+        assert_near(bases[0], [0.25, 0.3, 0.125]);
+        assert_near(bases[1], [0.5, 0.6, 0.25]);
+        // Clear film on one frame sets the base, whatever lets more light through elsewhere.
+        frames[1] = roll_frame([0.4, 0.5, 0.2], 0.5, true, Some([0.6, 0.6, 0.3]));
+        let bases = roll_bases(&frames, &[false, true, false]).unwrap();
+        assert_near(bases[0], [0.2, 0.25, 0.1]);
     }
 
     #[test]

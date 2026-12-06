@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use reversal_core::dng::Compression;
 use reversal_core::image::{NRect, Rgb32};
 use reversal_core::invert::{self, Adjust, Film, Hints, Settings, MODEL_VERSION};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::pipeline;
 
@@ -46,16 +46,41 @@ const SAVING_LIST: &str = ".reversal-saving.json";
 pub struct RollFrame {
     file: String,
     small: Rgb32,
+    base_rgb: [f32; 3],
+}
+
+/// Where a frame's film base came from.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BaseSource {
+    /// Picked by hand.
+    Picked,
+    /// Detected on clear film.
+    Detected,
+    /// No clear film was found.
+    Unsure,
 }
 
 /// What one frame's film base reads, for the user to review before a roll uses it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RollReading {
     pub file: String,
     pub base_rgb: [f32; 3],
-    /// Where it came from: "picked" by hand, "detected" on clear film, or "unsure" if no clear
-    /// film was found.
-    pub source: &'static str,
+    pub source: BaseSource,
+    /// [`invert::BaseReading::picture`].
+    pub picture: Option<[f32; 3]>,
+    pub capture: invert::Capture,
+}
+
+impl RollReading {
+    pub fn frame_base(&self) -> invert::FrameBase {
+        invert::FrameBase {
+            base_rgb: self.base_rgb,
+            found: self.source != BaseSource::Unsure,
+            picture: self.picture,
+            capture: self.capture,
+        }
+    }
 }
 
 pub struct FrameState {
@@ -305,23 +330,26 @@ impl Folder {
         reversal_core::write_atomic(&self.sidecar(file), &settings_json(settings))
     }
 
-    fn roll_image(&self, file: &str) -> Result<Rgb32, String> {
+    fn roll_image(&self, file: &str) -> Result<(Rgb32, invert::Capture), String> {
         let input = self.resolve(file).map_err(|(_, message)| message)?;
-        let scan = reversal_core::decode::decode(&input).map_err(|e| e.to_string())?;
-        Ok(invert::analysis_image(&scan))
+        let (scan, capture) =
+            reversal_core::decode::decode_with_capture(&input).map_err(|e| e.to_string())?;
+        Ok((invert::analysis_image(&scan), capture))
     }
 
     /// The film base a frame gives on its own: the one picked on it, or the one detected.
     /// Any earlier roll base is left out. Changes nothing.
     pub fn read_roll_base(&self, file: &str) -> Result<RollReading, String> {
-        let small = self.roll_image(file)?;
+        let (small, capture) = self.roll_image(file)?;
         let sidecar = std::fs::read(self.sidecar(file)).ok();
         let (settings, _) = settings_from(sidecar.as_deref(), &small);
         let small = small.straighten(settings.adjust.straighten);
-        let reading = |base_rgb, source| RollReading {
+        let reading = |base_rgb, source, picture| RollReading {
             file: file.to_string(),
             base_rgb,
             source,
+            picture,
+            capture,
         };
         if settings.hints.base.is_some() {
             let hints = Hints {
@@ -330,30 +358,35 @@ impl Folder {
             };
             return Ok(reading(
                 invert::estimate_on(&small, &hints).base_rgb,
-                "picked",
+                BaseSource::Picked,
+                None,
             ));
         }
         let detected = invert::read_base(&small, &settings.hints);
-        let source = if detected.found { "detected" } else { "unsure" };
-        Ok(reading(detected.rgb, source))
+        let source = match detected.found {
+            true => BaseSource::Detected,
+            false => BaseSource::Unsure,
+        };
+        Ok(reading(detected.rgb, source, detected.picture))
     }
 
-    /// What applying a roll base to a frame needs, read before anything is written.
-    pub fn prepare_roll_frame(&self, file: &str) -> Result<RollFrame, String> {
+    /// What giving a frame its roll's film base needs, read before anything is written.
+    pub fn prepare_roll_frame(&self, file: &str, base_rgb: [f32; 3]) -> Result<RollFrame, String> {
         Ok(RollFrame {
             file: file.to_string(),
-            small: self.roll_image(file)?,
+            small: self.roll_image(file)?.0,
+            base_rgb,
         })
     }
 
-    /// Give frames one film base, keeping everything else the user chose, also what changed
-    /// while preparing. A base picked by hand on a frame stays.
-    pub fn apply_roll_base(&self, frames: &[RollFrame], base_rgb: [f32; 3]) -> Result<(), String> {
+    /// Give frames their roll's film base, keeping everything else the user chose, also what
+    /// changed while preparing. A base picked by hand on a frame stays.
+    pub fn apply_roll_base(&self, frames: &[RollFrame]) -> Result<(), String> {
         for frame in frames {
             let _changing = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
             let sidecar = std::fs::read(self.sidecar(&frame.file)).ok();
             let (mut settings, _) = settings_from(sidecar.as_deref(), &frame.small);
-            settings.hints.base_rgb = Some(base_rgb);
+            settings.hints.base_rgb = Some(frame.base_rgb);
             let straight = frame.small.straighten(settings.adjust.straighten);
             let film = Some(settings.estimate.film);
             settings.estimate = invert::measure_frame(&straight, &settings.hints, film).0;
@@ -494,6 +527,20 @@ mod tests {
         assert!(folder.frame_state("a.NEF").edited);
         folder.save_settings("a.NEF", &changed).unwrap();
         assert!(!folder.frame_state("a.NEF").edited);
+    }
+
+    #[test]
+    fn a_picked_or_detected_base_is_clear_film_to_a_roll() {
+        let reading = |source| RollReading {
+            file: "a.NEF".to_string(),
+            base_rgb: [0.3, 0.4, 0.25],
+            source,
+            picture: None,
+            capture: invert::Capture::default(),
+        };
+        assert!(reading(BaseSource::Picked).frame_base().found);
+        assert!(reading(BaseSource::Detected).frame_base().found);
+        assert!(!reading(BaseSource::Unsure).frame_base().found);
     }
 
     #[test]
