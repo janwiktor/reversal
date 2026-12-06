@@ -25,7 +25,7 @@ struct HomeActions {
 }
 
 /// Where the app points outside itself.
-enum About {
+enum Links {
     static let repository = URL(string: "https://github.com/janwiktor/reversal")!
 
     /// The App Store's page for the app, open at writing a review. It needs the app's number
@@ -126,14 +126,14 @@ struct HomeView: View {
                     }
                 }
                 Section {
-                    Link(destination: About.repository) {
-                        Label("Feedback on GitHub", systemImage: "bubble.left.and.bubble.right")
+                    Link(destination: Links.repository) {
+                        Label("Send Feedback on GitHub", systemImage: "bubble.left.and.bubble.right")
                     }
-                    if let review = About.review {
-                        Link(destination: review) { Label("Review on the App Store", systemImage: "star") }
+                    if let review = Links.review {
+                        Link(destination: review) { Label("Write a Review on the App Store", systemImage: "star") }
                     }
                 } header: {
-                    Text("About")
+                    Text("Feedback")
                 } footer: {
                     Text("Reversal is open source. Report a problem or suggest a change on GitHub")
                 }

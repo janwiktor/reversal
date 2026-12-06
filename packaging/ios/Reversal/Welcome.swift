@@ -50,9 +50,12 @@ struct WelcomeView: View {
                         "Reversal exports DNGs inverted in density, ready to edit in your preferred raw editor, including Apple Photos"
                     )
                     // Said quietly, after what there is to know: who it's from, and where to say something.
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 0) {
                         Text("Reversal is open source").foregroundStyle(.secondary)
-                        Link("Source and feedback on GitHub", destination: About.repository)
+                        // Small text, with room around it for a finger.
+                        Link("Source and feedback on GitHub", destination: Links.repository)
+                            .frame(minHeight: 30, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .font(.footnote)
                     .padding(.leading, symbolWidth + 16)
