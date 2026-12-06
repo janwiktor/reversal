@@ -25,7 +25,7 @@ struct HomeActions {
 }
 
 /// Where the app points outside itself.
-enum About {
+enum Links {
     static let repository = URL(string: "https://github.com/janwiktor/reversal")!
 }
 
@@ -119,11 +119,11 @@ struct HomeView: View {
                     }
                 }
                 Section {
-                    Link(destination: About.repository) {
-                        Label("Feedback on GitHub", systemImage: "bubble.left.and.bubble.right")
+                    Link(destination: Links.repository) {
+                        Label("Send Feedback on GitHub", systemImage: "bubble.left.and.bubble.right")
                     }
                 } header: {
-                    Text("About")
+                    Text("Feedback")
                 } footer: {
                     Text("Reversal is open source. Report a problem or suggest a change on GitHub")
                 }
