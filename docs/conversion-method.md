@@ -34,8 +34,10 @@ every change. Reversal therefore does its color work in density and writes the r
 
 **Figure 1. The pipeline.** The first row reads the scan; the second shapes the result. Shaded boxes
 use values measured on each frame; plain boxes use fixed constants or slider values. Straighten and
-crop run before inversion, mirror and quarter turns after it. The sections below refer to these
-steps by number, counting from Decode as step 1.
+crop run before inversion, mirror and quarter turns after it. Straightening reads each pixel from
+the 4 by 4 scan pixels around the point it comes from, with a Catmull-Rom cubic held within the
+nearest 2 by 2, so fine detail keeps its contrast and a hard edge can't overshoot. The sections
+below refer to these steps by number, counting from Decode as step 1.
 
 ## 2. How choices were tested
 
