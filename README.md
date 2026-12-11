@@ -16,7 +16,7 @@ Open it in a RAW editor of your choice, on mobile or desktop, with no plugin or 
 
 Reversal is alpha, so expect rough edges and changes. Submit feedback via [GitHub issues](https://github.com/janwiktor/reversal/issues).
 
-- **Platforms:** a Mac app, an iOS app via TestFlight, or self-hosted from source as a command line and local web UI.
+- **Platforms:** a Mac app, an iOS app on the [App Store](https://apps.apple.com/app/id6833421903) (not in the EU yet), or self-hosted from source as a command line and local web UI.
 - **Film:** color and black and white negatives, detected per frame. Slide film is out of scope.
 - **Cameras:** limited testing, on files from two cameras (Nikon NEF, Fujifilm RAF) and one full spectrum light source. Other cameras that LibRaw reads should open, but the color correction was fitted to this setup.
 - **Editors:** DNG rendering is benchmarked against Adobe Camera Raw and Apple Photos only. Other tools and engines may display the output file differently.
@@ -52,6 +52,8 @@ Your source files are never altered. Each DNG stores its conversion settings in 
 
 The Mac app is on the [Releases](https://github.com/janwiktor/reversal/releases) page, for Apple Silicon and macOS 13 or later. It is signed and notarized by Apple; the disk image of an older release that isn't explains how to open it the first time.
 
+The iOS app is on the [App Store](https://apps.apple.com/app/id6833421903), for iOS 17 or later. It isn't available in the EU yet.
+
 Everything else builds from source. On macOS with Homebrew:
 
 ```bash
@@ -80,7 +82,7 @@ This writes a disk image to `dist/`.
 
 ### Building the iOS app
 
-The app for iPhone and iPad is a prototype, for iOS 17 or later. It needs Xcode on an Apple Silicon Mac, and Rust's iOS targets:
+The app for iPhone and iPad is for iOS 17 or later. It needs Xcode on an Apple Silicon Mac, and Rust's iOS targets:
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
@@ -122,7 +124,7 @@ Frames of one roll can share a film base. Choose Match film base… under Setup,
   <img src="docs/images/iphone.webp" width="16%" alt="Reversal on an iPhone: the image above the Color panel, with Crop, Setup, Tone and Color in a bar at the bottom">
 </p>
 
-The prototype shows the same controls, laid out for the screen: on a phone, the image with one panel of tools under it. Scans reach it four ways:
+The app shows the same controls, laid out for the screen: on a phone, the image with one panel of tools under it. Scans reach it four ways:
 
 - **Open a folder** in Files or on a card, and work on it in place.
 - **Copy in** files or a folder, as a roll kept in the app.
