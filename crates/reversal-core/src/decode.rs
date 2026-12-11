@@ -35,6 +35,38 @@ struct ImgOther {
     aperture: c_float,
 }
 
+/// The start of `libraw_iparams_t`, up to the last field read.
+#[repr(C)]
+struct IParams {
+    guard: [c_char; 4],
+    make: [c_char; 64],
+    model: [c_char; 64],
+    software: [c_char; 64],
+    normalized_make: [c_char; 64],
+    normalized_model: [c_char; 64],
+    maker_index: c_uint,
+    raw_count: c_uint,
+    dng_version: c_uint,
+    is_foveon: c_uint,
+    colors: c_int,
+    filters: c_uint,
+}
+
+/// `LIBRAW_XTRANS`: what `filters` holds for a sensor with the 6 by 6 X-Trans mosaic.
+const FILTERS_XTRANS: c_uint = 9;
+
+/// LibRaw's demosaic setting for a mosaic. Its numbers name methods for Bayer sensors: 3 is
+/// AHD. An X-Trans sensor always gets the Markesteijn method, in three passes from 3 up and
+/// in one pass below. One pass decodes a scan in under half the time, and on film the
+/// difference is below the grain, so X-Trans gets 2, which for it only means one pass.
+fn demosaic_setting(filters: c_uint) -> c_int {
+    if filters == FILTERS_XTRANS {
+        2
+    } else {
+        3
+    }
+}
+
 #[link(name = "raw")]
 extern "C" {
     fn libraw_init(flags: c_uint) -> *mut c_void;
@@ -54,6 +86,7 @@ extern "C" {
     fn libraw_set_demosaic(lr: *mut c_void, value: c_int);
     fn libraw_set_adjust_maximum_thr(lr: *mut c_void, value: c_float);
     fn libraw_get_imgother(lr: *mut c_void) -> *const ImgOther;
+    fn libraw_get_iparams(lr: *mut c_void) -> *const IParams;
 }
 
 #[derive(Debug)]
@@ -120,12 +153,14 @@ pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError>
         libraw_set_gamma(lr, 1, 1.0);
         libraw_set_no_auto_bright(lr, 1);
         libraw_set_highlight(lr, 0); // clip
-        libraw_set_demosaic(lr, 3); // AHD
         libraw_set_adjust_maximum_thr(lr, 0.0); // same scale for every frame of a roll
         for i in 0..4 {
             libraw_set_user_mul(lr, i, 1.0);
         }
         check(libraw_open_file(lr, c_path.as_ptr()), "open")?;
+        // The mosaic is known once the file is open, and the method is read when processing.
+        let filters = libraw_get_iparams(lr).as_ref().map_or(0, |p| p.filters);
+        libraw_set_demosaic(lr, demosaic_setting(filters));
         let other = libraw_get_imgother(lr);
         // Unrecorded, or nonsense, reads as 0: unknown.
         let known = |v: c_float| if v.is_finite() && v > 0.0 { v } else { 0.0 };
