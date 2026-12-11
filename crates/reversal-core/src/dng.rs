@@ -15,7 +15,6 @@ use std::path::Path;
 
 use crate::color::{self, ILLUMINANT_D65};
 use crate::image::Rgb32;
-use crate::invert::Shot;
 use crate::ljpeg;
 use crate::render;
 
@@ -51,7 +50,7 @@ pub struct Source<'a> {
     /// Its file's name, without the folder.
     pub name: &'a str,
     /// What its file records about the shot.
-    pub shot: Shot,
+    pub shot: crate::invert::Shot,
 }
 
 pub struct DngOptions<'a> {
@@ -213,7 +212,7 @@ fn shutter_fraction(seconds: f32) -> (u32, u32) {
 
 /// The EXIF tags for what the scan's file records about the shot, or none where it records
 /// nothing.
-fn exif_tags(shot: &Shot) -> Vec<Tag> {
+fn exif_tags(shot: &crate::invert::Shot) -> Vec<Tag> {
     let mut tags = Vec::new();
     let capture = &shot.capture;
     if capture.shutter_s > 0.0 {
@@ -680,7 +679,7 @@ mod tests {
 
     #[test]
     fn the_scan_is_named_and_its_shot_written_as_exif() {
-        use crate::invert::{Capture, Taken};
+        use crate::invert::{Capture, Shot, Taken};
         let shot = Shot {
             capture: Capture {
                 shutter_s: 0.025,
@@ -739,9 +738,9 @@ mod tests {
         let ifd0 = entries(&none, u32_at(&none, 4) as usize);
         assert!(ifd0.iter().all(|e| e.0 != 34665 && e.0 != 50827));
         // What a file doesn't record is left out, tag by tag.
-        let shot = Shot {
+        let shot = crate::invert::Shot {
             focal_length_mm: 50.0,
-            ..Shot::default()
+            ..Default::default()
         };
         let b = encoded_from(&Source { name: "", shot });
         let ifd0 = entries(&b, u32_at(&b, 4) as usize);
