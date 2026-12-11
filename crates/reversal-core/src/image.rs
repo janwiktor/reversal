@@ -389,10 +389,21 @@ impl Rgb32 {
 /// `start` is the index of a part's first element. For work that treats each element on its
 /// own, so the result doesn't depend on the split. Runs in place where threads can't start.
 pub fn for_each_part<T: Send>(data: &mut [T], unit: usize, f: impl Fn(usize, &mut [T]) + Sync) {
-    /// Below this a thread costs more than it saves.
+    /// Below this a thread costs more than it saves: a unit here is a pixel or a sample.
     const MIN_UNITS: usize = 16 * 1024;
+    for_each_part_of(data, unit, MIN_UNITS, f)
+}
+
+/// [`for_each_part`] for units that each take real work, such as a tile to compress: a part
+/// holds at least `min_units` of them, where `for_each_part` assumes a unit is a pixel.
+pub fn for_each_part_of<T: Send>(
+    data: &mut [T],
+    unit: usize,
+    min_units: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let units = (data.len() / unit).div_ceil(cores).max(MIN_UNITS);
+    let units = (data.len() / unit).div_ceil(cores).max(min_units.max(1));
     if units * unit >= data.len() {
         return f(0, data);
     }
@@ -486,6 +497,20 @@ mod tests {
             let mut data = vec![0usize; len];
             for_each_part(&mut data, 3, |start, part| {
                 assert_eq!(part.len() % 3, 0);
+                for (i, v) in part.iter_mut().enumerate() {
+                    *v = start + i + 1;
+                }
+            });
+            assert!(data.iter().enumerate().all(|(i, &v)| v == i + 1));
+        }
+    }
+
+    #[test]
+    fn parts_of_a_few_units_each_get_a_thread_and_keep_their_place() {
+        // As few as one unit a part: a row of tiles, where every unit is real work.
+        for len in [0, 1, 2, 7, 64] {
+            let mut data = vec![0usize; len];
+            for_each_part_of(&mut data, 1, 1, |start, part| {
                 for (i, v) in part.iter_mut().enumerate() {
                     *v = start + i + 1;
                 }
