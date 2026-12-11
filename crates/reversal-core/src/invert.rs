@@ -1316,6 +1316,26 @@ pub struct Capture {
     pub f_number: f32,
 }
 
+/// When a scan was taken, on the camera's clock. Cameras record no time zone with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+/// What a scan's raw file records about the shot, beyond its pixels, for the positive to
+/// carry: a number is 0, and the time `None`, where the file has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shot {
+    pub capture: Capture,
+    pub focal_length_mm: f32,
+    pub taken: Option<Taken>,
+}
+
 /// Each frame's capture exposure, relative to the others: shutter time × ISO / f-number². A raw
 /// value is the light through the film times this, so one film base under one light reads in
 /// proportion to it. Aperture counts only when every frame records one, as manual lenses record

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::image::Rgb32;
-use crate::invert::Capture;
+use crate::invert::{Capture, Shot, Taken};
 
 /// `LIBRAW_IMAGE_BITMAP`: pixels, not a JPEG thumbnail.
 const IMAGE_BITMAP: c_int = 2;
@@ -33,6 +33,66 @@ struct ImgOther {
     iso_speed: c_float,
     shutter: c_float,
     aperture: c_float,
+    focal_len: c_float,
+    /// A `time_t`, which is this wide wherever [`taken`] reads it.
+    timestamp: i64,
+}
+
+/// When the scan was taken, from LibRaw's timestamp. LibRaw makes that from the date and time
+/// in the file with `mktime`, as if the camera's clock were in this computer's time zone, so
+/// `localtime_r` turns it back into what the file says, whatever the zone. The one exception
+/// is an hour that a zone's clocks skip when summer time starts: a scan taken in it, by the
+/// camera's clock, comes back an hour off on a computer in that zone.
+#[cfg(all(unix, target_pointer_width = "64"))]
+fn taken(timestamp: i64) -> Option<Taken> {
+    use std::ffi::c_long;
+
+    /// `struct tm`: the fields every Unix has, in the order they all keep, and room for the
+    /// ones some add after them.
+    #[repr(C)]
+    struct Tm {
+        sec: c_int,
+        min: c_int,
+        hour: c_int,
+        mday: c_int,
+        mon: c_int,
+        year: c_int,
+        wday: c_int,
+        yday: c_int,
+        isdst: c_int,
+        rest: [u64; 4],
+    }
+
+    extern "C" {
+        fn localtime_r(time: *const c_long, tm: *mut Tm) -> *mut Tm;
+    }
+
+    // No time recorded reads as 0, and no camera scanned film before 1970.
+    if timestamp <= 0 {
+        return None;
+    }
+    let mut tm = std::mem::MaybeUninit::<Tm>::zeroed();
+    let tm = unsafe {
+        if localtime_r(&(timestamp as c_long), tm.as_mut_ptr()).is_null() {
+            return None;
+        }
+        tm.assume_init()
+    };
+    Some(Taken {
+        year: u16::try_from(tm.year + 1900).ok().filter(|y| *y <= 9999)?,
+        month: u8::try_from(tm.mon + 1).ok()?,
+        day: u8::try_from(tm.mday).ok()?,
+        hour: u8::try_from(tm.hour).ok()?,
+        minute: u8::try_from(tm.min).ok()?,
+        // A leap second has no place in the date and time a file can hold.
+        second: u8::try_from(tm.sec.min(59)).ok()?,
+    })
+}
+
+/// Elsewhere a `time_t` and the way to read it differ, so the positive goes without a time.
+#[cfg(not(all(unix, target_pointer_width = "64")))]
+fn taken(_timestamp: i64) -> Option<Taken> {
+    None
 }
 
 #[link(name = "raw")]
@@ -105,6 +165,11 @@ pub fn decode(path: &Path) -> Result<Rgb32, DecodeError> {
 
 /// [`decode`], and how the camera exposed the scan, as the file records it.
 pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError> {
+    decode_with_shot(path).map(|(scan, shot)| (scan, shot.capture))
+}
+
+/// [`decode`], and what the file records about the shot.
+pub fn decode_with_shot(path: &Path) -> Result<(Rgb32, Shot), DecodeError> {
     let _one_at_a_time = DECODING.lock().unwrap_or_else(|e| e.into_inner());
     let c_path = CString::new(path_bytes(path))
         .map_err(|_| DecodeError("path contains a NUL byte".into()))?;
@@ -129,13 +194,17 @@ pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError>
         let other = libraw_get_imgother(lr);
         // Unrecorded, or nonsense, reads as 0: unknown.
         let known = |v: c_float| if v.is_finite() && v > 0.0 { v } else { 0.0 };
-        let capture = match other.as_ref() {
-            Some(o) => Capture {
-                shutter_s: known(o.shutter),
-                iso: known(o.iso_speed),
-                f_number: known(o.aperture),
+        let shot = match other.as_ref() {
+            Some(o) => Shot {
+                capture: Capture {
+                    shutter_s: known(o.shutter),
+                    iso: known(o.iso_speed),
+                    f_number: known(o.aperture),
+                },
+                focal_length_mm: known(o.focal_len),
+                taken: taken(o.timestamp),
             },
-            None => Capture::default(),
+            None => Shot::default(),
         };
         check(libraw_unpack(lr), "unpack")?;
         check(libraw_dcraw_process(lr), "process")?;
@@ -170,7 +239,7 @@ pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError>
                     height: h,
                     data,
                 },
-                capture,
+                shot,
             ))
         };
         libraw_dcraw_clear_mem(img);
