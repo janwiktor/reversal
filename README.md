@@ -23,7 +23,7 @@ Reversal is in alpha, so expect rough edges and changes. Feedback is welcome in 
 
 ### What's next
 
-Mostly more testing: more file types and cameras, pixel shift images, narrow band light sources and so on.
+Mostly more testing: more file types and cameras, pixel shift images, narrow band light sources and so on. And more feedback from people using it, on how easy it is to use, how good the conversions look, and how it holds up with large batches of scans.
 
 Feature ideas live in [GitHub issues](https://github.com/janwiktor/reversal/issues).
 
