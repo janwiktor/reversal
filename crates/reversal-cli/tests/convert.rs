@@ -1,0 +1,125 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Runs the `reversal` binary on scans the tests write themselves: small linear DNGs from our
+//! own writer, which LibRaw reads back as it reads a camera's.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use reversal_core::dng::{self, Compression, DngOptions};
+use reversal_core::image::Rgb32;
+use reversal_core::invert::{Film, ANALYSIS_FACTOR};
+use reversal_core::render::{self, Look, Tone};
+
+/// Orange film base, as linear transmittance.
+const FILM_BASE: [f32; 3] = [0.8, 0.5, 0.25];
+/// The size the film base detection sees, after the scan is averaged down for measuring.
+const MEASURED_WIDTH: usize = 400;
+const MEASURED_HEIGHT: usize = 300;
+
+/// A folder of its own for one test, removed when the test ends.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("reversal-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Writes a scan whose density above base, at each pixel the measuring sees, is `density(x, y)`
+/// in all three channels: T = T_base · 10^-D.
+fn write_scan(path: &Path, density: impl Fn(usize, usize) -> f32) {
+    let (w, h) = (
+        MEASURED_WIDTH * ANALYSIS_FACTOR,
+        MEASURED_HEIGHT * ANALYSIS_FACTOR,
+    );
+    let mut scan = Rgb32::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let d = density(x / ANALYSIS_FACTOR, y / ANALYSIS_FACTOR);
+            let i = (y * w + x) * 3;
+            // The writer stores frame white under full scale; undo that, so the file holds the
+            // transmittance itself.
+            let rgb = FILM_BASE.map(|base| base * 10f32.powf(-d) * dng::STORED_MAX);
+            scan.data[i..i + 3].copy_from_slice(&rgb);
+        }
+    }
+    let opts = DngOptions {
+        compression: Compression::None,
+        profile: render::profile(Look::Neutral, Tone::default(), Film::Color),
+        extra_profiles: vec![],
+        xmp: None,
+        software: "test",
+    };
+    std::fs::write(path, dng::encode(&scan, &opts)).unwrap();
+}
+
+/// Clear film around a picture with a gradient, as a holder that shows the film's edge gives.
+fn with_clear_film(x: usize, y: usize) -> f32 {
+    if (40..360).contains(&x) && (30..270).contains(&y) {
+        0.2 + 0.8 * (x - 40) as f32 / 320.0
+    } else {
+        0.0
+    }
+}
+
+/// Picture to every edge, as a holder cut tight to the frame shows it.
+fn picture_only(x: usize, y: usize) -> f32 {
+    0.2 + ((x * 7 + y * 13) % 11) as f32 * 0.08
+}
+
+fn reversal(args: &[&str], inputs: &[&Path]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_reversal"))
+        .arg("convert")
+        .args(args)
+        .args(inputs)
+        .output()
+        .unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn a_guessed_film_base_is_said_and_a_found_one_isnt() {
+    let dir = TempDir::new("guess");
+    let (clear, tight) = (dir.0.join("clear.dng"), dir.0.join("tight.dng"));
+    write_scan(&clear, with_clear_film);
+    write_scan(&tight, picture_only);
+
+    let output = reversal(&[], &[&clear, &tight]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(said.contains("tight.dng: no clear film detected"), "{said}");
+    assert!(!said.contains("clear.dng"), "{said}");
+    // The guess still converts, as in the web UI.
+    assert!(dir.0.join("tight-positive.dng").is_file());
+    assert!(dir.0.join("clear-positive.dng").is_file());
+}
+
+#[test]
+fn a_roll_says_its_own_and_not_each_frames() {
+    let dir = TempDir::new("roll");
+    let (clear, tight) = (dir.0.join("clear.dng"), dir.0.join("tight.dng"));
+    write_scan(&clear, with_clear_film);
+    write_scan(&tight, picture_only);
+
+    // The frame with clear film gives the roll its base, so the other isn't a guess.
+    let output = reversal(&["--roll"], &[&clear, &tight]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        !stderr(&output).contains("no clear film"),
+        "{}",
+        stderr(&output)
+    );
+}

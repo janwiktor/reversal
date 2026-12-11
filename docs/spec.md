@@ -235,7 +235,7 @@ The preview uses a quarter-size scan and the chosen profile's curve in ProPhoto,
 
 ### CLI
 
-`reversal convert` exposes the same adjustments as flags and takes `--roll` for several inputs, leaving out frames with no clear film unless none has any. `reversal ui` opens the web UI on a folder. The README lists every flag.
+`reversal convert` exposes the same adjustments as flags and takes `--roll` for several inputs, leaving out frames with no clear film unless none has any. Without `--roll`, a frame that shows no clear film converts with a guessed film base and a warning that says so, as Setup does in the page. `reversal ui` opens the web UI on a folder. The README lists every flag.
 
 ## Architecture
 
