@@ -25,6 +25,9 @@
 //! POST /api/preview  {file, settings, full} JPEG of the positive; `full` ignores the crop.
 //!                                          Header X-Clipped: share of pixels the DNG can't hold
 //! POST /api/settings {file, settings, adjust_only}  remember a frame's settings (its sidecar)
+//! POST /api/adjust/copy {adjust, color, files}  give those frames the tone of `adjust`, and
+//!                                          its color too if `color`; their crop, straightening
+//!                                          and turns stay, and no scan is decoded
 //! POST /api/export   {files}               save DNGs in the background, each with its own settings
 //! GET  /api/export/status                  progress of that
 //! POST /api/positives {files}              where the DNGs of those frames are, for the ones
@@ -239,6 +242,15 @@ struct SaveSettings {
     /// Only the adjustments count: a roll is rewriting the measurements.
     #[serde(default)]
     adjust_only: bool,
+}
+
+#[derive(Deserialize)]
+struct CopyJob {
+    /// The adjustments of the frame they're copied from.
+    adjust: Adjust,
+    /// Whether that frame's color goes with its tone: not from black and white film.
+    color: bool,
+    files: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -626,6 +638,10 @@ impl State {
                 let job: SaveSettings = read_body(req)?;
                 self.save_settings(&job)
             }
+            (Method::Post, "/api/adjust/copy") => {
+                let job: CopyJob = read_body(req)?;
+                self.copy_adjustments(&job)
+            }
             (Method::Post, "/api/export") => {
                 let job: ExportJob = read_body(req)?;
                 self.export(job.files)
@@ -914,6 +930,22 @@ impl State {
             200,
             &json!({ "saved": state.saved, "edited": state.edited, "manualSetup": state.manual_setup }),
         ))
+    }
+
+    /// Give frames the tone and color of another, see [`Folder::copy_develop`]. Not while a
+    /// save or a roll is at work: they read and write the same sidecars, frame by frame.
+    fn copy_adjustments(&self, job: &CopyJob) -> Handled {
+        let listing = self.folder.listing();
+        for file in &job.files {
+            listing.resolve(file)?;
+        }
+        if self.batch.is_running() {
+            return Err((409, "another task is still running".to_string()));
+        }
+        self.folder
+            .copy_develop(&job.adjust, job.color, &job.files)
+            .map_err(|e| (500, e.to_string()))?;
+        Ok(json_resp(200, &json!({ "copied": job.files.len() })))
     }
 
     fn export(&mut self, files: Vec<String>) -> Handled {
@@ -1426,6 +1458,45 @@ mod tests {
         // It's kept: the scan isn't read again.
         std::fs::write(dir.join("c.dng"), b"raw").unwrap();
         assert_eq!(thumb(&mut engine, "c.dng").body, embedded.body);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn adjustments_are_copied_to_the_frames_named() {
+        let dir = std::env::temp_dir().join(format!("reversal-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.NEF", "b.NEF"] {
+            std::fs::write(dir.join(name), b"raw").unwrap();
+        }
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        let own = [("Content-Type", "application/json")];
+        let mut copy = |files: serde_json::Value| {
+            let body = json!({ "adjust": { "exposure": 25.0, "tint": -10.0 }, "color": true, "files": files });
+            engine.respond(&request(
+                Method::Post,
+                "/api/adjust/copy",
+                &own,
+                &body.to_string(),
+            ))
+        };
+        // Only the folder's frames, and all of them or none.
+        assert_eq!(copy(json!(["b.NEF", "c.NEF"])).status, 404);
+        assert!(!dir.join("positives/b.NEF.reversal.json").exists());
+
+        let copied = copy(json!(["b.NEF"]));
+        assert_eq!(copied.status, 200);
+        let answer: serde_json::Value = serde_json::from_slice(&copied.body).unwrap();
+        assert_eq!(answer, json!({ "copied": 1 }));
+        let sidecar = std::fs::read(dir.join("positives/b.NEF.reversal.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&sidecar).unwrap();
+        assert_eq!(saved["adjust"]["exposure"], json!(25.0));
+        assert_eq!(saved["adjust"]["tint"], json!(-10.0));
+        // The frame it came from isn't touched, and the list shows the other as edited.
+        assert!(!dir.join("positives/a.NEF.reversal.json").exists());
+        let listed = engine.respond(&request(Method::Get, "/api/files", &[], ""));
+        let listed: serde_json::Value = serde_json::from_slice(&listed.body).unwrap();
+        assert_eq!(listed["files"][0]["edited"], json!(false));
+        assert_eq!(listed["files"][1]["edited"], json!(true));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

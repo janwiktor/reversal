@@ -308,6 +308,31 @@ impl Default for Adjust {
 }
 
 impl Adjust {
+    /// These adjustments with the tone of `from`, and its color too if `color`: what the
+    /// Develop sliders and the profile set. Straightening, the crop, the flip and the turns
+    /// stay: they belong to the frame, not to how it's developed. Black and white film has
+    /// no color to give, so its frames pass `color` as false and the others keep theirs.
+    pub fn with_develop_of(&self, from: &Adjust, color: bool) -> Adjust {
+        let colored = if color { from } else { self };
+        // Every field is named, so a new one has to be given a side here.
+        Adjust {
+            exposure: from.exposure,
+            contrast: from.contrast,
+            blacks: from.blacks,
+            shadows: from.shadows,
+            highlights: from.highlights,
+            whites: from.whites,
+            look: from.look,
+            temperature: colored.temperature,
+            tint: colored.tint,
+            saturation: colored.saturation,
+            straighten: self.straighten,
+            crop: self.crop,
+            flip_h: self.flip_h,
+            rotate: self.rotate,
+        }
+    }
+
     /// Exposure as a log2 gain.
     fn exposure_ev(&self) -> f32 {
         self.exposure / 100.0 * EXPOSURE_EV_RANGE
@@ -1626,6 +1651,60 @@ mod tests {
             anchor: 0.7,
             black: 0.0,
         }
+    }
+
+    #[test]
+    fn copied_adjustments_bring_tone_and_color_and_leave_the_frame_its_geometry() {
+        let crop = NRect {
+            x0: 0.1,
+            y0: 0.1,
+            x1: 0.9,
+            y1: 0.8,
+        };
+        let from = Adjust {
+            exposure: 10.0,
+            contrast: 20.0,
+            blacks: -5.0,
+            shadows: 6.0,
+            highlights: -7.0,
+            whites: 8.0,
+            look: Look::Hard,
+            temperature: 15.0,
+            tint: -4.0,
+            saturation: 30.0,
+            straighten: 1.5,
+            crop: Some(crop),
+            flip_h: true,
+            rotate: 3,
+        };
+        let own = Adjust {
+            exposure: -50.0,
+            temperature: -9.0,
+            straighten: -0.4,
+            rotate: 1,
+            ..Adjust::default()
+        };
+        // Tone and color come over, and the frame keeps how it's turned and cropped.
+        let both = own.with_develop_of(&from, true);
+        let expected = Adjust {
+            straighten: -0.4,
+            crop: None,
+            flip_h: false,
+            rotate: 1,
+            ..from.clone()
+        };
+        assert_eq!(both, expected);
+        // Without color, the frame keeps its own.
+        let tone = own.with_develop_of(&from, false);
+        let expected = Adjust {
+            temperature: -9.0,
+            tint: 0.0,
+            saturation: 0.0,
+            ..expected
+        };
+        assert_eq!(tone, expected);
+        // Copying a frame's adjustments onto itself changes nothing.
+        assert_eq!(from.with_develop_of(&from, true), from);
     }
 
     #[test]

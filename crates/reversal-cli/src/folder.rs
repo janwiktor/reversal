@@ -132,13 +132,16 @@ pub fn saved_settings(
         Ok(c) => c,
         Err(_) => return unreadable(),
     };
-    if choices.model == MODEL_VERSION {
+    let measured = choices.estimate.is_some();
+    if measured && choices.model == MODEL_VERSION {
         return match serde_json::from_slice(sidecar) {
             Ok(saved) => (saved, None),
             Err(_) => unreadable(),
         };
     }
-    // An older model's measurements mean nothing now: measure again, keep the user's choices.
+    // An older model's measurements mean nothing now, and a sidecar that holds only choices,
+    // as [`Folder::copy_develop`] writes for a frame that was never opened, has none: measure,
+    // and keep the user's choices.
     let straight = small.straighten(choices.adjust.straighten);
     let mut settings = Settings::new(
         invert::estimate_on(&straight, &choices.hints),
@@ -146,9 +149,10 @@ pub fn saved_settings(
     );
     settings.hints = choices.hints;
     settings.custom_crop = choices.custom_crop;
+    // Only measurements that were there and are now replaced are worth a word.
     let warning = "These settings are from an older version, so colors were measured again. \
                    Check your adjustments";
-    (settings, Some(warning.to_string()))
+    (settings, measured.then(|| warning.to_string()))
 }
 
 /// A frame's settings: from its sidecar, or the automatic ones if it has none.
@@ -383,6 +387,42 @@ impl Folder {
             }
             None => self.write_settings(file, settings),
         }
+    }
+
+    /// Give each of `files` the tone of `from`, and its color too if `color`, see
+    /// [`Adjust::with_develop_of`]. Everything else in a frame's sidecar stays as it is. A
+    /// frame with no sidecar gets one that holds only these choices, and is measured when
+    /// it's next opened or saved: see [`saved_settings`]. Nothing is written unless every
+    /// frame's sidecar could be prepared.
+    pub fn copy_develop(
+        &self,
+        from: &Adjust,
+        color: bool,
+        files: &[String],
+    ) -> std::io::Result<()> {
+        use serde_json::Value;
+        let _changing = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sidecars = Vec::with_capacity(files.len());
+        for file in files {
+            let path = self.sidecar(file);
+            // As JSON, not as settings: an older model's sidecar keeps all it holds.
+            let mut saved = std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .filter(Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({ "model": MODEL_VERSION }));
+            let own: Adjust = saved
+                .get("adjust")
+                .and_then(|adjust| serde_json::from_value(adjust.clone()).ok())
+                .unwrap_or_default();
+            saved["adjust"] = serde_json::to_value(own.with_develop_of(from, color))?;
+            sidecars.push((path, serde_json::to_vec_pretty(&saved)?));
+        }
+        std::fs::create_dir_all(&self.out_dir)?;
+        for (path, bytes) in sidecars {
+            reversal_core::write_atomic(&path, &bytes)?;
+        }
+        Ok(())
     }
 
     fn write_settings(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
@@ -720,6 +760,78 @@ mod tests {
         let bytes = std::fs::read(folder.sidecar("a.NEF")).unwrap();
         let saved: Settings = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(saved, edited);
+    }
+
+    #[test]
+    fn copied_adjustments_leave_the_rest_of_a_frame_as_it_is() {
+        let temp = TempFolder::new("copy");
+        let folder = &temp.0;
+        let (auto, small) = (settings(), small_scan());
+        let mut from = Adjust {
+            exposure: 30.0,
+            temperature: 12.0,
+            straighten: 2.0,
+            ..Adjust::default()
+        };
+
+        // A frame with settings of its own keeps its measurements, choices and geometry.
+        let area = NRect {
+            x0: 0.1,
+            y0: 0.2,
+            x1: 0.6,
+            y1: 0.7,
+        };
+        let mut own = auto.clone();
+        own.hints.base = Some(area);
+        own.custom_crop = Some(area);
+        own.adjust.contrast = -15.0;
+        own.adjust.rotate = 1;
+        folder.save_settings("a.NEF", &own).unwrap();
+        // One that was never opened has none.
+        let files = ["a.NEF".to_string(), "b.NEF".to_string()];
+        folder.copy_develop(&from, true, &files).unwrap();
+
+        let sidecar = std::fs::read(folder.sidecar("a.NEF")).unwrap();
+        let (now, warning) = saved_settings(&sidecar, &auto, &small);
+        let mut expected = own.clone();
+        expected.adjust = own.adjust.with_develop_of(&from, true);
+        assert_eq!((now, warning), (expected, None));
+        assert!(folder.frame_state("a.NEF").edited);
+
+        // It gets a sidecar with the adjustments alone, and is measured when it's read, with
+        // nothing to warn of.
+        let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
+        let (now, warning) = saved_settings(&sidecar, &auto, &small);
+        let mut expected = auto.clone();
+        expected.adjust = Adjust::default().with_develop_of(&from, true);
+        assert_eq!((now, warning), (expected, None));
+        assert!(folder.frame_state("b.NEF").edited);
+
+        // From black and white film, only the tone goes over.
+        from.exposure = -5.0;
+        folder.copy_develop(&from, false, &files[1..]).unwrap();
+        let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
+        let (now, _) = saved_settings(&sidecar, &auto, &small);
+        assert_eq!((now.adjust.exposure, now.adjust.temperature), (-5.0, 12.0));
+
+        // An older model's sidecar keeps what it holds, and still says it was measured again.
+        let old =
+            json!({ "model": 1, "estimate": { "log_range": 3 }, "adjust": { "whites": 9.0 } });
+        std::fs::write(folder.sidecar("b.NEF"), old.to_string()).unwrap();
+        folder.copy_develop(&from, true, &files[1..]).unwrap();
+        let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
+        let kept: serde_json::Value = serde_json::from_slice(&sidecar).unwrap();
+        assert_eq!(kept["estimate"], old["estimate"]);
+        let (now, warning) = saved_settings(&sidecar, &auto, &small);
+        assert_eq!(now.adjust.exposure, -5.0);
+        assert!(warning.is_some());
+
+        // A sidecar that can't be read is replaced: it held nothing that could be kept.
+        std::fs::write(folder.sidecar("b.NEF"), b"not json").unwrap();
+        folder.copy_develop(&from, true, &files[1..]).unwrap();
+        let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
+        let (now, warning) = saved_settings(&sidecar, &auto, &small);
+        assert_eq!((now.adjust.exposure, warning), (-5.0, None));
     }
 
     fn small_scan() -> Rgb32 {
