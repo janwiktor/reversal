@@ -7,13 +7,16 @@
 
 use std::ffi::{c_char, c_float, c_int, c_uint, c_ushort, c_void, CStr, CString};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
 
+use crate::embedded::{self, Rgb8};
 use crate::image::Rgb32;
 use crate::invert::Capture;
 
 /// `LIBRAW_IMAGE_BITMAP`: pixels, not a JPEG thumbnail.
 const IMAGE_BITMAP: c_int = 2;
+/// `LIBRAW_IMAGE_JPEG`: a JPEG file's bytes.
+const IMAGE_JPEG: c_int = 1;
 
 /// `libraw_processed_image_t`.
 #[repr(C)]
@@ -40,6 +43,8 @@ extern "C" {
     fn libraw_init(flags: c_uint) -> *mut c_void;
     fn libraw_open_file(lr: *mut c_void, path: *const c_char) -> c_int;
     fn libraw_unpack(lr: *mut c_void) -> c_int;
+    fn libraw_unpack_thumb(lr: *mut c_void) -> c_int;
+    fn libraw_dcraw_make_mem_thumb(lr: *mut c_void, errc: *mut c_int) -> *mut ProcessedImage;
     fn libraw_dcraw_process(lr: *mut c_void) -> c_int;
     fn libraw_dcraw_make_mem_image(lr: *mut c_void, errc: *mut c_int) -> *mut ProcessedImage;
     fn libraw_dcraw_clear_mem(img: *mut ProcessedImage);
@@ -97,6 +102,55 @@ fn path_bytes(path: &Path) -> Vec<u8> {
 /// One decode at a time. We link plain `libraw`, not its thread-safe `libraw_r`, and a build
 /// with OpenMP slows to a crawl when several decodes each start a thread for every core.
 static DECODING: Mutex<()> = Mutex::new(());
+
+/// Why a raw file gave no preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoPreview {
+    /// A scan is being decoded, and LibRaw does one thing at a time. Worth asking again.
+    Busy,
+    /// The file embeds none, or none that can be shown.
+    Missing,
+}
+
+/// The preview a camera embedded in a raw file, with its long side at most `long_side`
+/// pixels: the scan as the camera rendered it, so a negative. It never waits for a decode to
+/// end, which can take seconds: it says it's busy.
+pub fn embedded_preview(path: &Path, long_side: usize) -> Result<Rgb8, NoPreview> {
+    let _one_at_a_time = match DECODING.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => return Err(NoPreview::Busy),
+    };
+    let c_path = CString::new(path_bytes(path)).map_err(|_| NoPreview::Missing)?;
+    unsafe {
+        let lr = libraw_init(0);
+        if lr.is_null() {
+            return Err(NoPreview::Missing);
+        }
+        let _handle = Handle(lr);
+        if libraw_open_file(lr, c_path.as_ptr()) != 0 || libraw_unpack_thumb(lr) != 0 {
+            return Err(NoPreview::Missing);
+        }
+        let mut err = 0;
+        let img = libraw_dcraw_make_mem_thumb(lr, &mut err);
+        if img.is_null() {
+            return Err(NoPreview::Missing);
+        }
+        let (width, height) = ((*img).width as usize, (*img).height as usize);
+        let (kind, colors, bits) = ((*img).kind, (*img).colors, (*img).bits);
+        let data = std::slice::from_raw_parts((*img).data.as_ptr(), (*img).data_size as usize);
+        let preview = match kind {
+            IMAGE_JPEG => embedded::from_jpeg(data, long_side),
+            // A few cameras embed plain pixels. Their size is checked where they're read.
+            IMAGE_BITMAP if colors == 3 && bits == 8 => {
+                embedded::from_rgb8(width, height, data, long_side)
+            }
+            _ => None,
+        };
+        libraw_dcraw_clear_mem(img);
+        preview.ok_or(NoPreview::Missing)
+    }
+}
 
 /// Decode a camera raw or DNG to linear camera RGB in [0, 1].
 pub fn decode(path: &Path) -> Result<Rgb32, DecodeError> {
@@ -175,5 +229,18 @@ pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError>
         };
         libraw_dcraw_clear_mem(img);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_says_its_busy_while_a_scan_decodes() {
+        // What a decode holds from start to end.
+        let _decoding = DECODING.lock().unwrap_or_else(|e| e.into_inner());
+        let preview = embedded_preview(Path::new("scan.NEF"), 256);
+        assert_eq!(preview, Err(NoPreview::Busy));
     }
 }
