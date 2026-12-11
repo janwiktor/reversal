@@ -282,6 +282,7 @@ What the free version leaves out stays on the start screen, each with a lock, an
 | Raw decoding | LibRaw over its C API, under the CDDL 1.0 in every build | System library in development; in the Mac app, 0.22.3 built in statically, without OpenMP, lcms or libjpeg |
 | DNG writing | Our own minimal writer, including lossless JPEG | No Adobe SDK in the product |
 | JPEG previews | `jpeg-encoder` | Always without chroma subsampling |
+| Embedded previews | LibRaw finds the one a camera stored, `jpeg-decoder` reads it | Decoded at a fraction of its size, in Rust with no further dependencies |
 | Web server | `tiny_http` | One small dependency, no framework |
 | Settings and arguments | `serde`, `serde_json`, `clap` |  |
 | Web UI | Plain HTML, CSS and JS | No frontend build step |
