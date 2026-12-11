@@ -143,7 +143,6 @@ mod tests {
             extra_profiles: vec![],
             xmp: None,
             software: SOFTWARE,
-            source: dng::Source::default(),
         };
         std::fs::write(&out, dng::encode(&Rgb32::new(4, 4), &opts)).unwrap();
         assert!(output_paths(&input, Some(&out)).is_ok());

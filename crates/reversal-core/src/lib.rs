@@ -79,9 +79,8 @@ pub fn write_positive(
         extra_profiles,
         xmp: Some(&xmp),
         software,
-        source: *source,
     };
-    dng::write(out, &positive, &opts)?;
+    dng::write_from(out, &positive, &opts, source)?;
     Ok(std::fs::metadata(out)?.len())
 }
 

@@ -63,7 +63,6 @@ pub struct DngOptions<'a> {
     /// XMP packet (UTF-8), e.g. Reversal settings and `crs:WhiteBalance`.
     pub xmp: Option<&'a str>,
     pub software: &'a str,
-    pub source: Source<'a>,
 }
 
 enum Val {
@@ -360,6 +359,12 @@ fn write_pixels(buf: &mut Buf, img: &Rgb32, compression: Compression) -> Vec<Tag
 
 /// Encode a positive (scene-linear Rec.2020, frame white ≈ 1, geometry applied) as DNG bytes.
 pub fn encode(img: &Rgb32, opts: &DngOptions) -> Vec<u8> {
+    encode_from(img, opts, &Source::default())
+}
+
+/// [`encode`], for a positive that names the scan it came from and says what that scan's file
+/// records about the shot.
+pub fn encode_from(img: &Rgb32, opts: &DngOptions, source: &Source) -> Vec<u8> {
     // Room for the pixels uncompressed, asked for once: growing by doubling would copy the file
     // several times over, and memory that's never written to costs nothing.
     let mut data = Vec::with_capacity(img.data.len() * 2 + (1 << 20));
@@ -411,7 +416,7 @@ pub fn encode(img: &Rgb32, opts: &DngOptions) -> Vec<u8> {
         .map(|p| buf.blob(&profile_blob(p)))
         .collect();
 
-    let exif = exif_tags(&opts.source.shot);
+    let exif = exif_tags(&source.shot);
     let exif_ifd = (!exif.is_empty()).then(|| buf.ifd(exif));
 
     let mut tags = profile_tags(&opts.profile);
@@ -446,9 +451,9 @@ pub fn encode(img: &Rgb32, opts: &DngOptions) -> Vec<u8> {
     if let Some(exif_ifd) = exif_ifd {
         tags.push(Tag(34665, Val::Long(vec![exif_ifd]))); // ExifIFD
     }
-    if !opts.source.name.is_empty() {
+    if !source.name.is_empty() {
         // As bytes, which may hold any UTF-8 name, and end with a NUL.
-        let name = [opts.source.name.as_bytes(), &[0]].concat();
+        let name = [source.name.as_bytes(), &[0]].concat();
         tags.push(Tag(50827, Val::Byte(name))); // OriginalRawFileName
     }
     let ifd0 = buf.ifd(tags);
@@ -458,6 +463,11 @@ pub fn encode(img: &Rgb32, opts: &DngOptions) -> Vec<u8> {
 
 pub fn write(path: &Path, img: &Rgb32, opts: &DngOptions) -> io::Result<()> {
     crate::write_atomic(path, &encode(img, opts))
+}
+
+/// [`write`], for a positive that names its scan: see [`encode_from`].
+pub fn write_from(path: &Path, img: &Rgb32, opts: &DngOptions, source: &Source) -> io::Result<()> {
+    crate::write_atomic(path, &encode_from(img, opts, source))
 }
 
 /// Whether the file at `path` is a positive this writer produced: a little-endian TIFF whose
@@ -553,7 +563,6 @@ mod tests {
                 extra_profiles: vec![render::profile(render::Look::Flat, tone, Film::Color)],
                 xmp: None,
                 software: "t",
-                source: Source::default(),
             },
         );
         let entry = |ifd: usize, tag: u16| {
@@ -585,7 +594,6 @@ mod tests {
                     extra_profiles: vec![],
                     xmp: None,
                     software: "t",
-                    source: Source::default(),
                 },
             );
             let ifd = u32_at(&bytes, 4) as usize;
@@ -622,7 +630,6 @@ mod tests {
             )],
             xmp: Some("<x/>"),
             software: "test",
-            source: Source::default(),
         };
         let b = encode(&img, &opts);
         assert_eq!(&b[0..4], b"II*\0");
@@ -659,15 +666,16 @@ mod tests {
             .collect()
     }
 
-    fn options(source: Source) -> DngOptions {
-        DngOptions {
+    /// A small positive that names `source` as its scan.
+    fn encoded_from(source: &Source) -> Vec<u8> {
+        let opts = DngOptions {
             compression: Compression::None,
             profile: render::profile(render::Look::Neutral, render::Tone::default(), Film::Color),
             extra_profiles: vec![],
             xmp: None,
             software: "test",
-            source,
-        }
+        };
+        encode_from(&Rgb32::new(8, 8), &opts, source)
     }
 
     #[test]
@@ -690,7 +698,7 @@ mod tests {
             }),
         };
         let name = "_DSC5384.NEF";
-        let b = encode(&Rgb32::new(8, 8), &options(Source { name, shot }));
+        let b = encoded_from(&Source { name, shot });
         let ifd0 = entries(&b, u32_at(&b, 4) as usize);
         let find = |ifd: &[(u16, u16, usize, usize)], tag: u16| {
             *ifd.iter()
@@ -727,7 +735,7 @@ mod tests {
 
     #[test]
     fn a_scan_that_records_nothing_leaves_no_exif() {
-        let none = encode(&Rgb32::new(8, 8), &options(Source::default()));
+        let none = encoded_from(&Source::default());
         let ifd0 = entries(&none, u32_at(&none, 4) as usize);
         assert!(ifd0.iter().all(|e| e.0 != 34665 && e.0 != 50827));
         // What a file doesn't record is left out, tag by tag.
@@ -735,8 +743,7 @@ mod tests {
             focal_length_mm: 50.0,
             ..Shot::default()
         };
-        let source = Source { name: "", shot };
-        let b = encode(&Rgb32::new(8, 8), &options(source));
+        let b = encoded_from(&Source { name: "", shot });
         let ifd0 = entries(&b, u32_at(&b, 4) as usize);
         let at = ifd0.iter().find(|e| e.0 == 34665).expect("an EXIF IFD").3;
         let tags: Vec<u16> = entries(&b, u32_at(&b, at) as usize)
@@ -766,7 +773,6 @@ mod tests {
             extra_profiles: vec![],
             xmp: None,
             software: "test",
-            source: Source::default(),
         };
         let b = encode(&Rgb32::new(64, 48), &opts);
         let entry = |ifd: usize, tag: u16| {
@@ -830,7 +836,6 @@ mod tests {
             extra_profiles: vec![],
             xmp: None,
             software: "t",
-            source: Source::default(),
         };
         assert!(check("ours.dng", &encode(&Rgb32::new(8, 8), &opts)));
         // A TIFF from another camera, with the same tag and another name of the same length.
