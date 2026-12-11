@@ -9,7 +9,7 @@ One shared engine serves every front end:
 
 1. **CLI and local web UI** — the `reversal` binary.
 2. **Mac app** — a small window around the web UI, with the same binary as its engine.
-3. **iOS app (prototype)** — for iPhone and iPad: the same page around the same engine, linked into the app.
+3. **iOS app** — for iPhone and iPad, on the App Store: the same page around the same engine, linked into the app.
 
 Key design decisions: input is camera raw or
 DNG via LibRaw; output is a **positive, scene-linear LinearRaw DNG** (16-bit, linear
@@ -29,7 +29,7 @@ crates/reversal-cli/    `reversal` binary: `convert` command + `ui` (local web U
 crates/reversal-cli/ui/ Web UI assets (plain HTML/JS, embedded in the binary)
 crates/reversal-ios/    The engine as a static library with a C interface, for the iOS app
 packaging/macos/        Mac app: a small Swift window around the UI, with the binary as its engine
-packaging/ios/          iOS app prototype: Xcode project, Swift shell, engine build script
+packaging/ios/          iOS app: Xcode project, Swift shell, engine build script
 Samples/              Local sample scans (git-ignored)
 ```
 
