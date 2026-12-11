@@ -163,13 +163,42 @@ pub fn decode(path: &Path) -> Result<Rgb32, DecodeError> {
     decode_with_capture(path).map(|(scan, _)| scan)
 }
 
-/// [`decode`], and how the camera exposed the scan, as the file records it.
-pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError> {
-    decode_with_shot(path).map(|(scan, shot)| (scan, shot.capture))
+/// What an open file records about the shot.
+fn shot_of(other: Option<&ImgOther>) -> Shot {
+    // Unrecorded, or nonsense, reads as 0: unknown.
+    let known = |v: c_float| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    match other {
+        Some(o) => Shot {
+            capture: Capture {
+                shutter_s: known(o.shutter),
+                iso: known(o.iso_speed),
+                f_number: known(o.aperture),
+            },
+            focal_length_mm: known(o.focal_len),
+            taken: taken(o.timestamp),
+        },
+        None => Shot::default(),
+    }
 }
 
-/// [`decode`], and what the file records about the shot.
-pub fn decode_with_shot(path: &Path) -> Result<(Rgb32, Shot), DecodeError> {
+/// What a raw file records about the shot, read without decoding its pixels.
+pub fn shot(path: &Path) -> Result<Shot, DecodeError> {
+    let _one_at_a_time = DECODING.lock().unwrap_or_else(|e| e.into_inner());
+    let c_path = CString::new(path_bytes(path))
+        .map_err(|_| DecodeError("path contains a NUL byte".into()))?;
+    unsafe {
+        let lr = libraw_init(0);
+        if lr.is_null() {
+            return Err(DecodeError("libraw_init failed".into()));
+        }
+        let _handle = Handle(lr);
+        check(libraw_open_file(lr, c_path.as_ptr()), "open")?;
+        Ok(shot_of(libraw_get_imgother(lr).as_ref()))
+    }
+}
+
+/// [`decode`], and how the camera exposed the scan, as the file records it.
+pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError> {
     let _one_at_a_time = DECODING.lock().unwrap_or_else(|e| e.into_inner());
     let c_path = CString::new(path_bytes(path))
         .map_err(|_| DecodeError("path contains a NUL byte".into()))?;
@@ -192,20 +221,7 @@ pub fn decode_with_shot(path: &Path) -> Result<(Rgb32, Shot), DecodeError> {
         }
         check(libraw_open_file(lr, c_path.as_ptr()), "open")?;
         let other = libraw_get_imgother(lr);
-        // Unrecorded, or nonsense, reads as 0: unknown.
-        let known = |v: c_float| if v.is_finite() && v > 0.0 { v } else { 0.0 };
-        let shot = match other.as_ref() {
-            Some(o) => Shot {
-                capture: Capture {
-                    shutter_s: known(o.shutter),
-                    iso: known(o.iso_speed),
-                    f_number: known(o.aperture),
-                },
-                focal_length_mm: known(o.focal_len),
-                taken: taken(o.timestamp),
-            },
-            None => Shot::default(),
-        };
+        let capture = shot_of(other.as_ref()).capture;
         check(libraw_unpack(lr), "unpack")?;
         check(libraw_dcraw_process(lr), "process")?;
         let mut err = 0;
@@ -239,7 +255,7 @@ pub fn decode_with_shot(path: &Path) -> Result<(Rgb32, Shot), DecodeError> {
                     height: h,
                     data,
                 },
-                shot,
+                capture,
             ))
         };
         libraw_dcraw_clear_mem(img);

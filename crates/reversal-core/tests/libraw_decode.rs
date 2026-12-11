@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use reversal_core::decode::{decode, decode_with_capture, decode_with_shot};
+use reversal_core::decode::{self, decode, decode_with_capture};
 use reversal_core::dng::{self, Compression};
 use reversal_core::image::{NRect, Rgb32};
 use reversal_core::invert::{self, Adjust, Capture, Hints, Settings, Shot, Taken};
@@ -289,8 +289,6 @@ fn the_capture_is_read_with_the_scan() {
 fn the_shot_is_read_as_the_file_records_it() {
     let dir = TempDir::new("decode-shot");
     let path = dir.write("scene.dng", &raw_dng(gray_scale));
-    let (scan, shot) = decode_with_shot(&path).unwrap();
-    assert_eq!(scan.data, decode(&path).unwrap().data);
     let expected = Shot {
         capture: Capture {
             shutter_s: 0.25,
@@ -308,7 +306,17 @@ fn the_shot_is_read_as_the_file_records_it() {
             second: 5,
         }),
     };
-    assert_eq!(shot, expected);
+    assert_eq!(decode::shot(&path).unwrap(), expected);
+    // The exposure is the one that comes with the scan.
+    assert_eq!(decode_with_capture(&path).unwrap().1, expected.capture);
+}
+
+#[test]
+fn the_shot_of_a_file_that_is_not_a_raw_is_an_error() {
+    let dir = TempDir::new("shot-not-raw");
+    let path = dir.write("notes.txt", b"not a raw file");
+    assert!(decode::shot(&path).is_err());
+    assert!(decode::shot(&dir.0.join("missing.NEF")).is_err());
 }
 
 #[test]
