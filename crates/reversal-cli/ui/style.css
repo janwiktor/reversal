@@ -53,6 +53,7 @@
   --text-small: 11px;    /* a note beside what it's about */
   --leading: 16px;
   --hit: 24px;
+  --frame-row: 40px;     /* a frame in the list, tall enough for its picture */
   --control-h: 24px;
   --seg: 22px;
   --field-h: 20px;
@@ -88,8 +89,8 @@
 }
 @media (prefers-reduced-motion: reduce) { :root { --slide: 0s; --slide-long: 0s; --fade: 0s; } }
 /* Fingers need 44px targets. A mouse doesn't, and at 44px the desktop's Develop panel would
-   scroll and the frame list would show half as many frames, so this is for touch only. Any
-   touch screen counts, also a laptop's next to its trackpad. */
+   scroll, so this is for touch only. Any touch screen counts, also a laptop's next to its
+   trackpad. */
 @media (any-pointer: coarse) {
   :root {
     --left: 240px;
@@ -99,6 +100,7 @@
     --text: 13px;
     --leading: 18px;
     --hit: 44px;
+    --frame-row: 44px;
     --control-h: 34px;
     --seg: 32px;
     --field-h: 34px;
@@ -290,15 +292,21 @@ body[data-frames="closed"] { grid-template-columns: 0 minmax(0, 1fr) var(--right
 #select-all { display: flex; align-items: center; gap: 8px; align-self: stretch; }
 #files { list-style: none; margin: 0; padding: 0; flex: 1 1 0; min-height: 96px; overflow-y: auto; }
 /* The checkbox answers to --check-hit around it, so the row starts that much further left. */
-#files li { display: flex; align-items: center; gap: 8px; height: var(--hit); padding-left: max(0px, calc(10px - (var(--check-hit) - var(--check)) / 2)); }
+#files li { display: flex; align-items: center; gap: 8px; height: var(--frame-row); padding-left: max(0px, calc(10px - (var(--check-hit) - var(--check)) / 2)); }
 #files .pick { flex: none; display: grid; place-items: center; width: var(--check-hit); align-self: stretch; }
 #roll-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: var(--head-h); padding: 0 4px; border-top: 1px solid var(--line); }
 #about-open { color: var(--ink-quiet); font-size: var(--text-small); text-decoration-color: transparent; }
 @media (hover: hover) { #files li:hover { background: var(--row-hover); } }
 #files li:has(button[aria-current="true"]) { background: var(--row-on); }
-#files button { flex: 1; min-width: 0; height: 100%; text-align: left; background: none; border: 0; padding: 0 10px 0 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#files button { flex: 1; min-width: 0; height: 100%; text-align: left; background: none; border: 0; padding: 0 10px 0 0; display: flex; align-items: center; gap: 8px; }
 #files button:focus-visible { outline-offset: -2px; }
 #files .name, .roll-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#files .words { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+#files .state:empty { display: none; }
+/* A frame's picture, in a place the shape of a frame of film on its side: an upright one
+   stands inside it. The place is there before the picture, so names don't move when it comes. */
+#files .thumb { flex: none; height: calc(var(--frame-row) - 8px); aspect-ratio: 3 / 2; border-radius: 2px; background: var(--field); overflow: hidden; }
+#files .thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
 #files .state { color: var(--ink-quiet); font-size: var(--text-small); white-space: nowrap; }
 #files .state.edited { color: var(--ink); }
 /* Dots: in front of a frame's state in the list, after a label once its choice departs from
