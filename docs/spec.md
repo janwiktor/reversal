@@ -26,7 +26,7 @@ A negative scan is not a scene: it is three dye layers measured through a backli
 | Parameter | Decision |
 | --- | --- |
 | Formats | NEF, NRW, CR2, CR3, ARW, RAF, RW2, ORF, PEF, SRW, DNG |
-| Decoding | Linear camera RGB, 16-bit, AHD demosaic, gamma 1 |
+| Decoding | Linear camera RGB, 16-bit, AHD demosaic (one pass of the Markesteijn method for X-Trans sensors), gamma 1 |
 | Applied by the decoder | Nothing that renders color: no camera matrix, no auto brightness, unit channel multipliers, highlights clipped |
 | Levels | The same scale for every frame of a roll, so frames stay comparable |
 | Unsupported camera | The user converts to DNG first with Adobe DNG Converter |

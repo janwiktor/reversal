@@ -1,7 +1,8 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Runs real files through LibRaw, so a change in its behavior or a mistake in our bindings
-//! fails here. The raw file is written by the test: a small Bayer DNG with known pixels.
+//! fails here. The raw files are written by the tests: small DNGs with known pixels, from a
+//! Bayer sensor and an X-Trans one.
 #![cfg(feature = "libraw")]
 
 use std::path::{Path, PathBuf};
@@ -38,6 +39,10 @@ const TOLERANCE: f32 = 0.002;
 /// Mean error of AHD on the ripples, and how far a build of LibRaw may differ from it.
 const AHD_MEAN_ERROR: f32 = 0.0123;
 const AHD_ERROR_TOLERANCE: f32 = 0.001;
+/// Mean error of one pass of the X-Trans method on the ripples, and how far a build of LibRaw
+/// may differ from it. Three passes come to 0.0413.
+const XTRANS_ONE_PASS_MEAN_ERROR: f32 = 0.0419;
+const XTRANS_ERROR_TOLERANCE: f32 = 0.0003;
 /// Green samples at white in the bright ripples with clipping, and how far that may differ.
 const GREEN_AT_WHITE: i64 = 4874;
 const GREEN_AT_WHITE_TOLERANCE: i64 = 100;
@@ -85,14 +90,44 @@ fn gray_scale(x: usize, y: usize) -> [f32; 3] {
     patch_rgb(patch_at(x, y))
 }
 
-/// RGGB mosaic of a scene, as the sensor's 16-bit little-endian samples. Scene value 1 is the
+/// A sensor to write a raw file for. Its mosaic says which channel each pixel records: rows of
+/// 0 for red, 1 for green and 2 for blue, repeated across it.
+struct Sensor {
+    width: usize,
+    height: usize,
+    mosaic: &'static [&'static [u8]],
+}
+
+const BAYER: Sensor = Sensor {
+    width: WIDTH,
+    height: HEIGHT,
+    mosaic: &[&[0, 1], &[1, 2]], // RGGB
+};
+
+/// The 6 by 6 X-Trans mosaic, on a sensor of the 512 pixels a side that LibRaw's method for
+/// it needs at least.
+const XTRANS: Sensor = Sensor {
+    width: 576,
+    height: 512,
+    mosaic: &[
+        &[1, 2, 1, 1, 0, 1],
+        &[0, 1, 0, 2, 1, 2],
+        &[1, 2, 1, 1, 0, 1],
+        &[1, 0, 1, 1, 2, 1],
+        &[2, 1, 2, 0, 1, 0],
+        &[1, 0, 1, 1, 2, 1],
+    ],
+};
+
+/// A scene as a sensor records it, in 16-bit little-endian samples. Scene value 1 is the
 /// white level; a sensor can read somewhat above it.
-fn mosaic_bytes(scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
+fn mosaic_bytes(sensor: &Sensor, scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
     let range = (WHITE_LEVEL - BLACK_LEVEL) as f32;
-    let mut bytes = Vec::with_capacity(WIDTH * HEIGHT * 2);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let channel = [[0, 1], [1, 2]][y % 2][x % 2];
+    let mut bytes = Vec::with_capacity(sensor.width * sensor.height * 2);
+    for y in 0..sensor.height {
+        let row = sensor.mosaic[y % sensor.mosaic.len()];
+        for x in 0..sensor.width {
+            let channel = row[x % row.len()] as usize;
             let level = scene(x, y)[channel] * range + BLACK_LEVEL as f32;
             bytes.extend_from_slice(&(level.round() as u16).to_le_bytes());
         }
@@ -131,12 +166,20 @@ fn thousandths(id: u16, kind: u16, values: &[i32]) -> (u16, u16, u32, Vec<u8>) {
 /// A minimal Bayer DNG. It carries a color matrix and an as-shot white balance like a camera's,
 /// so a decode that applied either would come out with different values.
 fn raw_dng(scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
+    raw_dng_of(&BAYER, scene)
+}
+
+/// [`raw_dng`] for any sensor.
+fn raw_dng_of(sensor: &Sensor, scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
     const HEADER_LEN: usize = 8;
-    let pixels = mosaic_bytes(scene);
+    let pixels = mosaic_bytes(sensor, scene);
+    let pattern = sensor.mosaic.concat();
+    let repeat = [sensor.mosaic.len() as u16, sensor.mosaic[0].len() as u16];
+    let (width, height, count) = (sensor.width, sensor.height, pattern.len() as u32);
     let mut tags = vec![
         long(254, 0), // NewSubfileType: main image
-        shorts(256, &[WIDTH as u16]),
-        shorts(257, &[HEIGHT as u16]),
+        shorts(256, &[width as u16]),
+        shorts(257, &[height as u16]),
         shorts(258, &[16]),    // BitsPerSample
         shorts(259, &[1]),     // Compression: none
         shorts(262, &[32803]), // PhotometricInterpretation: CFA
@@ -145,11 +188,11 @@ fn raw_dng(scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
         long(273, HEADER_LEN as u32), // StripOffsets: pixels follow the header
         shorts(274, &[1]),            // Orientation: as stored
         shorts(277, &[1]),            // SamplesPerPixel
-        long(278, HEIGHT as u32),     // RowsPerStrip
+        long(278, height as u32),     // RowsPerStrip
         long(279, pixels.len() as u32),
         shorts(284, &[1]),                    // PlanarConfiguration
-        shorts(33421, &[2, 2]),               // CFARepeatPatternDim
-        tag(33422, 1, 4, vec![0, 1, 1, 2]),   // CFAPattern: RGGB
+        shorts(33421, &repeat),               // CFARepeatPatternDim
+        tag(33422, 1, count, pattern),        // CFAPattern
         tag(50706, 1, 4, vec![1, 4, 0, 0]),   // DNGVersion
         tag(50707, 1, 4, vec![1, 1, 0, 0]),   // DNGBackwardVersion
         ascii(50708, "Reversal Test Sensor"), // UniqueCameraModel
@@ -300,11 +343,31 @@ fn clipped_sensor_values_stop_at_white_and_leave_the_other_channels_alone() {
 
 /// Fine detail: concentric ripples in [0.05, 0.95], tightening toward the corners.
 fn ripples(x: usize, y: usize) -> f32 {
+    ripples_on(WIDTH, HEIGHT, x, y)
+}
+
+/// [`ripples`] about the center of a sensor of any size.
+fn ripples_on(width: usize, height: usize, x: usize, y: usize) -> f32 {
     let (dx, dy) = (
-        x as f32 - WIDTH as f32 / 2.0,
-        y as f32 - HEIGHT as f32 / 2.0,
+        x as f32 - width as f32 / 2.0,
+        y as f32 - height as f32 / 2.0,
     );
     0.5 + 0.45 * ((dx * dx + dy * dy) / 120.0).sin()
+}
+
+/// The mean difference of a decoded scan from the ripples its sensor recorded.
+fn ripples_mean_error(scan: &Rgb32) -> f32 {
+    let (w, h) = (scan.width, scan.height);
+    let (mut error, mut samples) = (0.0, 0);
+    for y in PATCH_MARGIN..h - PATCH_MARGIN {
+        for x in PATCH_MARGIN..w - PATCH_MARGIN {
+            for value in scan.get(x, y) {
+                error += (value - ripples_on(w, h, x, y)).abs();
+                samples += 1;
+            }
+        }
+    }
+    error / samples as f32
 }
 
 /// Pins the demosaic method by how closely it recovers fine detail. AHD's error is measured;
@@ -313,19 +376,38 @@ fn ripples(x: usize, y: usize) -> f32 {
 fn fine_detail_comes_out_as_ahd_demosaics_it() {
     let dir = TempDir::new("decode-detail");
     let path = dir.write("detail.dng", &raw_dng(|x, y| [ripples(x, y); 3]));
-    let scan = decode(&path).unwrap();
-    let (mut error, mut samples) = (0.0, 0);
-    for y in PATCH_MARGIN..HEIGHT - PATCH_MARGIN {
-        for x in PATCH_MARGIN..WIDTH - PATCH_MARGIN {
-            for value in scan.get(x, y) {
-                error += (value - ripples(x, y)).abs();
-                samples += 1;
-            }
-        }
-    }
-    let mean_error = error / samples as f32;
+    let mean_error = ripples_mean_error(&decode(&path).unwrap());
     assert!(
         (mean_error - AHD_MEAN_ERROR).abs() < AHD_ERROR_TOLERANCE,
+        "mean error {mean_error}"
+    );
+}
+
+/// An X-Trans sensor's scan comes back in the same terms: linear, with no white balance.
+#[test]
+fn an_xtrans_scan_decodes_to_linear_camera_rgb_too() {
+    let dir = TempDir::new("decode-xtrans-values");
+    let flat: [f32; 3] = [0.7, 0.45, 0.2];
+    let path = dir.write("xtrans.dng", &raw_dng_of(&XTRANS, |_, _| flat));
+    let scan = decode(&path).unwrap();
+    assert_eq!((scan.width, scan.height), (XTRANS.width, XTRANS.height));
+    for y in (PATCH_MARGIN..XTRANS.height - PATCH_MARGIN).step_by(5) {
+        for x in (PATCH_MARGIN..XTRANS.width - PATCH_MARGIN).step_by(7) {
+            assert_close(scan.get(x, y), flat, TOLERANCE, &format!("at ({x}, {y})"));
+        }
+    }
+}
+
+/// Pins the passes of the X-Trans method the way AHD is pinned for Bayer sensors: three
+/// passes come closer to the ripples than one, by more than the tolerance.
+#[test]
+fn fine_detail_from_an_xtrans_sensor_comes_out_as_one_pass_demosaics_it() {
+    let dir = TempDir::new("decode-xtrans-detail");
+    let scene = |x, y| [ripples_on(XTRANS.width, XTRANS.height, x, y); 3];
+    let path = dir.write("detail.dng", &raw_dng_of(&XTRANS, scene));
+    let mean_error = ripples_mean_error(&decode(&path).unwrap());
+    assert!(
+        (mean_error - XTRANS_ONE_PASS_MEAN_ERROR).abs() < XTRANS_ERROR_TOLERANCE,
         "mean error {mean_error}"
     );
 }
