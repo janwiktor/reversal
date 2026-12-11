@@ -86,7 +86,11 @@ pub fn export(
     compression: Compression,
     out: &Path,
 ) -> std::io::Result<u64> {
-    let source = input.file_name().unwrap_or_default().to_string_lossy();
+    let name = input.file_name().unwrap_or_default().to_string_lossy();
+    // The positive carries what the scan's file records about the shot. The file has just been
+    // decoded, so it opens again; if it can't be, the positive goes without.
+    let shot = reversal_core::decode::shot(input).unwrap_or_default();
+    let source = dng::Source { name: &name, shot };
     reversal_core::write_positive(out, &source, scan, settings, compression, SOFTWARE)
 }
 
@@ -139,6 +143,7 @@ mod tests {
             extra_profiles: vec![],
             xmp: None,
             software: SOFTWARE,
+            source: dng::Source::default(),
         };
         std::fs::write(&out, dng::encode(&Rgb32::new(4, 4), &opts)).unwrap();
         assert!(output_paths(&input, Some(&out)).is_ok());

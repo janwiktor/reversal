@@ -64,7 +64,7 @@ pub fn profiles(settings: &Settings) -> (dng::Profile, Vec<dng::Profile>) {
 /// to convert it in place: a second full image is what a phone has no memory for.
 pub fn write_positive(
     out: &Path,
-    source_name: &str,
+    source: &dng::Source,
     scan: Rgb32,
     settings: &Settings,
     compression: dng::Compression,
@@ -72,13 +72,14 @@ pub fn write_positive(
 ) -> io::Result<u64> {
     let positive = invert::convert_owned(scan, settings);
     let (profile, extra_profiles) = profiles(settings);
-    let xmp = xmp_packet(source_name, settings);
+    let xmp = xmp_packet(source.name, settings);
     let opts = dng::DngOptions {
         compression,
         profile,
         extra_profiles,
         xmp: Some(&xmp),
         software,
+        source: *source,
     };
     dng::write(out, &positive, &opts)?;
     Ok(std::fs::metadata(out)?.len())
@@ -189,8 +190,12 @@ mod tests {
             invert::estimate(&scan, &invert::Hints::default()),
             invert::Adjust::default(),
         );
-        let n =
-            write_positive(&path, "s.NEF", scan, &settings, dng::Compression::None, "t").unwrap();
+        let source = dng::Source {
+            name: "s.NEF",
+            ..dng::Source::default()
+        };
+        let none = dng::Compression::None;
+        let n = write_positive(&path, &source, scan, &settings, none, "t").unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(bytes.len() as u64, n);
         assert_eq!(&bytes[0..4], b"II*\0");

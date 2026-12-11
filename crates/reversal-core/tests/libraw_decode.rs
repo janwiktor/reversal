@@ -471,7 +471,8 @@ fn decoded_negative_converts_to_a_positive_dng_that_reads_back() {
     );
 }
 
-/// Writes the positive and checks that LibRaw returns its stored values at every pixel.
+/// Writes the positive and checks that LibRaw returns its stored values at every pixel, and
+/// what the scan's file records about the shot.
 fn assert_reads_back(
     dir: &TempDir,
     name: &str,
@@ -481,15 +482,15 @@ fn assert_reads_back(
     positive: &Rgb32,
 ) {
     let out = dir.0.join(name);
-    write_positive(
-        &out,
-        "scene.dng",
-        scan.clone(),
-        settings,
-        compression,
-        "test",
-    )
-    .unwrap();
+    let shot = decode::shot(&dir.0.join("scene.dng")).unwrap();
+    let source = dng::Source {
+        name: "scene.dng",
+        shot,
+    };
+    write_positive(&out, &source, scan.clone(), settings, compression, "test").unwrap();
+    // The positive says about the shot what the scan's file says, read the same way.
+    assert!(shot.taken.is_some() && shot.focal_length_mm > 0.0);
+    assert_eq!(decode::shot(&out).unwrap(), shot, "{name}");
     let back = decode(&out).unwrap();
     assert_eq!(
         (back.width, back.height),
