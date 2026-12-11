@@ -96,34 +96,41 @@ impl Rgb32 {
         if degrees.abs() < 1e-3 {
             return self.clone();
         }
-        let (w, h) = (self.width, self.height);
-        let (s, c) = degrees.to_radians().sin_cos();
-        let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
-        let mut out = Rgb32::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
-                // Inverse rotation: where does this output pixel come from?
-                let (dx, dy) = (x as f32 - cx, y as f32 - cy);
-                let sx = (c * dx + s * dy + cx).clamp(0.0, (w - 1) as f32);
-                let sy = (-s * dx + c * dy + cy).clamp(0.0, (h - 1) as f32);
-                let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
-                let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-                let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
-                let (a, b, cc, d) = (
-                    self.get(x0, y0),
-                    self.get(x1, y0),
-                    self.get(x0, y1),
-                    self.get(x1, y1),
-                );
-                let o = (y * w + x) * 3;
-                for k in 0..3 {
-                    let top = a[k] + (b[k] - a[k]) * fx;
-                    let bot = cc[k] + (d[k] - cc[k]) * fx;
-                    out.data[o + k] = top + (bot - top) * fy;
-                }
+        let w = self.width;
+        let turn = degrees.to_radians().sin_cos();
+        let mut out = Rgb32::new(w, self.height);
+        // Each pixel reads only the scan, so the parts don't depend on each other.
+        for_each_part(&mut out.data, 3, |start, part| {
+            for (i, px) in part.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                let at = start / 3 + i;
+                *px = self.turned(at % w, at / w, turn);
             }
-        }
+        });
         out
+    }
+
+    /// One pixel of this image turned about its center, for the sine and cosine of the angle.
+    fn turned(&self, x: usize, y: usize, (s, c): (f32, f32)) -> [f32; 3] {
+        let (w, h) = (self.width, self.height);
+        let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+        // Inverse rotation: where does this output pixel come from?
+        let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+        let sx = (c * dx + s * dy + cx).clamp(0.0, (w - 1) as f32);
+        let sy = (-s * dx + c * dy + cy).clamp(0.0, (h - 1) as f32);
+        let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
+        let (a, b, cc, d) = (
+            self.get(x0, y0),
+            self.get(x1, y0),
+            self.get(x0, y1),
+            self.get(x1, y1),
+        );
+        [0, 1, 2].map(|k| {
+            let top = a[k] + (b[k] - a[k]) * fx;
+            let bot = cc[k] + (d[k] - cc[k]) * fx;
+            top + (bot - top) * fy
+        })
     }
 }
 
@@ -595,6 +602,24 @@ mod tests {
         let r = img.straighten(3.0);
         assert_eq!((r.width, r.height), (9, 7));
         assert!((r.get(4, 3)[0] - img.get(4, 3)[0]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn straightening_on_all_cores_gives_each_pixel_what_one_core_would() {
+        // Large enough to be split into parts, and not a whole number of them.
+        let (w, h) = (301, 233);
+        let mut img = numbered(w, h);
+        for v in &mut img.data {
+            *v = (*v * 0.37).sin();
+        }
+        let turn = (-2.3f32).to_radians().sin_cos();
+        let straight = img.straighten(-2.3);
+        assert_eq!((straight.width, straight.height), (w, h));
+        for y in 0..h {
+            for x in 0..w {
+                assert_eq!(straight.get(x, y), img.turned(x, y, turn), "at {x}, {y}");
+            }
+        }
     }
 
     #[test]
