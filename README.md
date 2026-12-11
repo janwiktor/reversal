@@ -28,20 +28,16 @@ Mostly more testing: more file types and cameras, pixel shift images, narrow ban
 Feature ideas live in [GitHub issues](https://github.com/janwiktor/reversal/issues).
 
 ## Principles
+Why in the overabundance of vibe-coded software I decided to create this.
 
-There's a lot of vibe-coded software around, so here's why I made this one and what it tries to be.
+### 🎯 Solve one problem well
+Make editing film scans in RAW editors feel like any other photo. Color-accurate film negative reversal. Camera RAW scan files to positive lossless DNG. This app is not going to be an all-in-one end-to-end studio for image processing (try [NegPy!](https://github.com/marcinz606/NegPy))
 
-### Do one thing well
+### 🧩 Modular and portable
+Color conversion core can drive a web, desktop, or mobile app, with device-appropriate GUIs each. Plug it into your mobile or desktop workflow, and continue editing in your preferred RAW editing tool.
 
-The goal is for a film scan to edit in a RAW editor like any other photo. Reversal turns a RAW scan of a negative into a positive, lossless DNG with accurate color, and that's it. It isn't meant to be a full editing studio.
-
-### Fit into your workflow
-
-The same conversion engine runs the web, Mac and iOS apps, each with a layout that suits the device. Convert your scans, then keep editing in whatever RAW editor you like.
-
-### Stay small and quick
-
-Just enough software for the job, with a small, careful UI. Convert a batch of scans, then move on to editing.
+### 💨 Lightweight and fast
+The right amount of software to do the job, with minimal but quality UI. Process a batch of scans quickly, then hand over.
 
 ## How it works
 
