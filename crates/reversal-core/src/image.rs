@@ -90,8 +90,8 @@ impl NRect {
 }
 
 impl Rgb32 {
-    /// Rotate by `degrees` (clockwise positive) about the center, same canvas size,
-    /// bilinear sampling; corners outside the source are filled from the nearest edge.
+    /// Rotate by `degrees` (clockwise positive) about the center, same canvas size, sampled
+    /// as [`turned_pixel`] says; corners outside the source are filled from the nearest edge.
     pub fn straighten(&self, degrees: f32) -> Rgb32 {
         if degrees.abs() < 1e-3 {
             return self.clone();
@@ -110,28 +110,82 @@ impl Rgb32 {
     }
 
     /// One pixel of this image turned about its center, for the sine and cosine of the angle.
-    fn turned(&self, x: usize, y: usize, (s, c): (f32, f32)) -> [f32; 3] {
-        let (w, h) = (self.width, self.height);
-        let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
-        // Inverse rotation: where does this output pixel come from?
-        let (dx, dy) = (x as f32 - cx, y as f32 - cy);
-        let sx = (c * dx + s * dy + cx).clamp(0.0, (w - 1) as f32);
-        let sy = (-s * dx + c * dy + cy).clamp(0.0, (h - 1) as f32);
-        let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
-        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-        let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
-        let (a, b, cc, d) = (
-            self.get(x0, y0),
-            self.get(x1, y0),
-            self.get(x0, y1),
-            self.get(x1, y1),
-        );
-        [0, 1, 2].map(|k| {
-            let top = a[k] + (b[k] - a[k]) * fx;
-            let bot = cc[k] + (d[k] - cc[k]) * fx;
-            top + (bot - top) * fy
-        })
+    fn turned(&self, x: usize, y: usize, turn: (f32, f32)) -> [f32; 3] {
+        turned_pixel(self.width, self.height, |x, y| self.get(x, y), x, y, turn)
     }
+}
+
+/// Weights of the four samples around a point `t` of the way from the second to the third,
+/// for the Catmull-Rom cubic: the curve passes through every sample, so a point on a sample
+/// keeps its value, and between samples it follows their slope where a straight line would
+/// flatten it.
+fn catmull_rom(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    ]
+}
+
+/// One pixel of a `w` by `h` image turned about its center, for the sine and cosine of the
+/// angle; `get` reads a pixel of the image.
+///
+/// The point it comes from lies between pixels, so it's read from the 4 by 4 around it with a
+/// Catmull-Rom cubic. A blend of the nearest 2 by 2 would soften fine detail, and by an amount
+/// that changes across the image with how far the point is from a pixel. A cubic overshoots at
+/// a hard edge, so the result is held within the nearest 2 by 2: no value appears that the
+/// scan doesn't have there, below zero or above white.
+#[inline]
+fn turned_pixel(
+    w: usize,
+    h: usize,
+    get: impl Fn(usize, usize) -> [f32; 3],
+    x: usize,
+    y: usize,
+    (s, c): (f32, f32),
+) -> [f32; 3] {
+    let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+    // Inverse rotation: where does this output pixel come from?
+    let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+    let sx = (c * dx + s * dy + cx).clamp(0.0, (w - 1) as f32);
+    let sy = (-s * dx + c * dy + cy).clamp(0.0, (h - 1) as f32);
+    let (x1, y1) = (sx.floor() as usize, sy.floor() as usize);
+    let (weights_x, weights_y) = (catmull_rom(sx - x1 as f32), catmull_rom(sy - y1 as f32));
+    // The four columns and rows around the point. Past an edge, the edge pixel again.
+    let columns = [
+        x1.saturating_sub(1),
+        x1,
+        (x1 + 1).min(w - 1),
+        (x1 + 2).min(w - 1),
+    ];
+    let rows = [
+        y1.saturating_sub(1),
+        y1,
+        (y1 + 1).min(h - 1),
+        (y1 + 2).min(h - 1),
+    ];
+    let mut sum = [0.0f32; 3];
+    let (mut low, mut high) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for (j, &row) in rows.iter().enumerate() {
+        let mut along = [0.0f32; 3];
+        for (i, &column) in columns.iter().enumerate() {
+            let px = get(column, row);
+            let nearest = (1..=2).contains(&i) && (1..=2).contains(&j);
+            for k in 0..3 {
+                along[k] += px[k] * weights_x[i];
+                if nearest {
+                    low[k] = low[k].min(px[k]);
+                    high[k] = high[k].max(px[k]);
+                }
+            }
+        }
+        for k in 0..3 {
+            sum[k] += along[k] * weights_y[j];
+        }
+    }
+    [0, 1, 2].map(|k| sum[k].max(low[k]).min(high[k]))
 }
 
 /// A full scan kept for looking at closely: 16 bits a channel, which holds what a sensor
@@ -184,31 +238,14 @@ impl Scan16 {
         let (out_w, out_h) = ((part_w / factor).max(1), (part_h / factor).max(1));
         let mut out = Rgb32::new(out_w, out_h);
         let turned = degrees.abs() >= 1e-3;
-        let (s, c) = degrees.to_radians().sin_cos();
-        let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+        let turn = degrees.to_radians().sin_cos();
         // One pixel of the straightened scan.
         let straight = |x: usize, y: usize| {
             if !turned {
                 return self.get(x, y);
             }
-            // Inverse rotation, as in `Rgb32::straighten`.
-            let (dx, dy) = (x as f32 - cx, y as f32 - cy);
-            let sx = (c * dx + s * dy + cx).clamp(0.0, (w - 1) as f32);
-            let sy = (-s * dx + c * dy + cy).clamp(0.0, (h - 1) as f32);
-            let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
-            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-            let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
-            let (a, b, cc, d) = (
-                self.get(x0, y0),
-                self.get(x1, y0),
-                self.get(x0, y1),
-                self.get(x1, y1),
-            );
-            [0, 1, 2].map(|k| {
-                let top = a[k] + (b[k] - a[k]) * fx;
-                let bot = cc[k] + (d[k] - cc[k]) * fx;
-                top + (bot - top) * fy
-            })
+            // Sampled as `Rgb32::straighten` samples it.
+            turned_pixel(w, h, |x, y| self.get(x, y), x, y, turn)
         };
         let norm = 1.0 / (factor * factor) as f32;
         for_each_part(&mut out.data, 3, |start, part| {
@@ -620,6 +657,97 @@ mod tests {
                 assert_eq!(straight.get(x, y), img.turned(x, y, turn), "at {x}, {y}");
             }
         }
+    }
+
+    #[test]
+    fn cubic_weights_add_up_to_one_and_keep_a_sample_as_it_is() {
+        assert_eq!(catmull_rom(0.0), [0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(catmull_rom(1.0), [0.0, 0.0, 1.0, 0.0]);
+        for t in [0.1, 0.25, 0.5, 0.9] {
+            let weights = catmull_rom(t);
+            assert!((weights.iter().sum::<f32>() - 1.0).abs() < 1e-6, "{t}");
+            // The outer samples pull against the inner ones: that's what keeps the slope.
+            assert!(weights[0] < 0.0 && weights[3] < 0.0, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_straightened_ramp_is_the_ramp_at_the_point_each_pixel_comes_from() {
+        // A value that rises evenly across the image: the cubic passes through it exactly, so
+        // any mistake in the weights or in which pixels they go to would show.
+        let (w, h) = (60, 40);
+        let mut img = Rgb32::new(w, h);
+        let ramp = |x: f32, y: f32| 0.2 + 0.01 * x + 0.004 * y;
+        for y in 0..h {
+            for x in 0..w {
+                let v = ramp(x as f32, y as f32);
+                img.data[(y * w + x) * 3..][..3].copy_from_slice(&[v, v * 0.5, v * 0.25]);
+            }
+        }
+        let degrees = 4.0f32;
+        let (s, c) = degrees.to_radians().sin_cos();
+        let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+        let straight = img.straighten(degrees);
+        // Away from the border, where the image's own edge pixels stand in for what's past it.
+        for y in 8..h - 8 {
+            for x in 8..w - 8 {
+                let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+                let v = ramp(c * dx + s * dy + cx, -s * dx + c * dy + cy);
+                let px = straight.get(x, y);
+                for (got, want) in px.iter().zip([v, v * 0.5, v * 0.25]) {
+                    assert!((got - want).abs() < 1e-5, "at {x}, {y}: {px:?}, {v}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn straightening_a_hard_edge_adds_no_value_beyond_its_two_sides() {
+        // Film base against a holder: a cubic alone would dip under the dark side and rise
+        // over the bright one.
+        let (w, h) = (50, 50);
+        let mut img = Rgb32::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let v = if x < w / 2 { 0.0 } else { 1.0 };
+                img.data[(y * w + x) * 3..][..3].copy_from_slice(&[v; 3]);
+            }
+        }
+        let straight = img.straighten(7.0);
+        assert!(straight.data.iter().all(|v| (0.0..=1.0).contains(v)));
+        // The edge is still there, and still sharp: few pixels lie between the two sides.
+        let between = straight.pixels().filter(|px| px[0] > 0.02 && px[0] < 0.98);
+        assert!(between.count() < 3 * h);
+    }
+
+    /// Ripples a few pixels long, the finest detail a scan holds.
+    fn fine_ripples(w: usize, h: usize) -> Rgb32 {
+        let mut img = Rgb32::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let v = 0.5 + 0.2 * (x as f32 * 1.1).sin() * (y as f32 * 0.9).cos();
+                img.data[(y * w + x) * 3..][..3].copy_from_slice(&[v; 3]);
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn straightening_there_and_back_keeps_fine_detail() {
+        let (w, h) = (160, 120);
+        let img = fine_ripples(w, h);
+        let back = img.straighten(1.5).straighten(-1.5);
+        let (mut error, mut count) = (0.0f64, 0);
+        for y in 20..h - 20 {
+            for x in 20..w - 20 {
+                error += f64::from(back.get(x, y)[0] - img.get(x, y)[0]).powi(2);
+                count += 1;
+            }
+        }
+        let rms = (error / f64::from(count)).sqrt();
+        // The ripples are 0.1 in rms. The cubic leaves 0.007 of error, where a blend of the
+        // nearest 2 by 2 pixels would leave 0.029.
+        assert!(rms < 0.012, "rms error {rms}");
     }
 
     #[test]
