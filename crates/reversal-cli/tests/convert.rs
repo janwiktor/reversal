@@ -59,6 +59,7 @@ fn write_scan(path: &Path, density: impl Fn(usize, usize) -> f32) {
         extra_profiles: vec![],
         xmp: None,
         software: "test",
+        source: dng::Source::default(),
     };
     std::fs::write(path, dng::encode(&scan, &opts)).unwrap();
 }
