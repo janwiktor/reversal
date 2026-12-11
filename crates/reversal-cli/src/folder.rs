@@ -104,8 +104,9 @@ struct SavedChoices {
     adjust: Adjust,
     #[serde(default)]
     custom_crop: Option<NRect>,
+    /// None in a frame that has no sidecar, and so nothing measured yet.
     #[serde(default)]
-    estimate: SavedEstimate,
+    estimate: Option<SavedEstimate>,
 }
 
 /// The film type a sidecar converts as: it can change with no choice in the hints, when a frame
@@ -226,11 +227,13 @@ impl Listing<'_> {
         } else {
             SavedChoices::default()
         };
+        // A frame saved without ever being opened has no sidecar: it converts as whatever
+        // it's detected as, which is what its DNG holds.
+        let film = |choices: &SavedChoices| choices.estimate.as_ref().map(|e| e.film);
+        let another_film = saved && film(&now).is_some_and(|now| Some(now) != film(&before));
         FrameState {
             saved,
-            edited: now.hints != before.hints
-                || now.adjust != before.adjust
-                || (saved && now.estimate.film != before.estimate.film),
+            edited: now.hints != before.hints || now.adjust != before.adjust || another_film,
             manual_setup: now.hints.film.is_some()
                 || now.hints.base.is_some()
                 || now.hints.analysis.is_some()
@@ -560,6 +563,15 @@ mod tests {
         folder.save_settings("a.NEF", &settings).unwrap();
         let state = folder.frame_state("a.NEF");
         assert!(state.edited && !state.manual_setup);
+
+        // Saved without ever being opened, a frame has no settings of its own that could
+        // differ from its DNG's, whatever film it was detected as.
+        let mut detected = self::settings();
+        detected.estimate.film = invert::Film::Bw;
+        std::fs::write(folder.output_path("b.NEF"), b"dng").unwrap();
+        std::fs::write(folder.in_dng("b.NEF"), settings_json(&detected)).unwrap();
+        let state = folder.frame_state("b.NEF");
+        assert!(state.saved && !state.edited && !state.manual_setup);
     }
 
     #[test]
