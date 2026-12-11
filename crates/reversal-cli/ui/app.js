@@ -620,6 +620,7 @@ function updateSaveButton() {
   $("save-progress").textContent = "";
   button.textContent = selected.size ? `Save ${plural(selected.size, "DNG")}` : "Save DNG";
   button.disabled = !!batch || (!selected.size && !current);
+  $("copy-adjust").disabled = !!batch || !current || !copyTargets().length;
   const box = $("select-all-box");
   box.checked = frames.length > 0 && selected.size === frames.length;
   box.indeterminate = selected.size > 0 && selected.size < frames.length;
@@ -1358,6 +1359,34 @@ $("reset").addEventListener("click", () => {
   changed(0);
   status(bw ? "Tone reset" : "Tone and color reset");
 });
+
+// ---------- Copying adjustments ----------
+// The open frame's tone and color go to the selected frames: a roll's frames often want the same
+// profile and balance. What belongs to each frame stays with it: its crop, straightening and
+// turns, and its setup, for which Match film base is the tool. It replaces what those frames had
+// and can't be taken back, so it asks first.
+function copyTargets() {
+  return selectedNames().filter((name) => name !== current?.file);
+}
+$("copy-adjust").addEventListener("click", () => {
+  const files = copyTargets();
+  if (!current || batch || !files.length) return;
+  // Black and white film has no color to give: its color sliders are hidden.
+  const color = filmNow() !== "bw";
+  const what = color ? "tone and color" : "tone";
+  const adjust = structuredClone(adj());
+  status(`Copy this frame's ${what} to ${plural(files.length, "selected frame")}? It replaces theirs`, {
+    stay: true,
+    action: { label: "Copy", run: () => copyAdjustments(adjust, color, files).catch((e) => couldNot("copy adjustments", e)) },
+  });
+});
+
+async function copyAdjustments(adjust, color, files) {
+  await ask("/api/adjust/copy", { adjust, color, files });
+  await loadFiles();
+  for (const name of files) refreshThumb(name);
+  status(`${color ? "Tone and color" : "Tone"} copied to ${plural(files.length, "frame")}`);
+}
 
 $("export").addEventListener("click", async () => {
   if (batch) {
