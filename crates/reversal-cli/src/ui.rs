@@ -636,13 +636,14 @@ impl State {
             (Method::Post, "/api/positives") => {
                 let job: ExportJob = read_body(req)?;
                 let mut paths = Vec::new();
+                let listing = self.folder.listing();
                 for file in &job.files {
                     // A frame that left the folder since the page listed it has no DNG to
                     // offer, and mustn't keep the others from being found.
-                    if self.folder.resolve(file).is_err() {
+                    if listing.resolve(file).is_err() {
                         continue;
                     }
-                    let dng = self.folder.output_path(file);
+                    let dng = listing.output_path(file);
                     if dng.is_file() {
                         paths.push(dng.display().to_string());
                     }
@@ -684,12 +685,13 @@ impl State {
     }
 
     fn files(&self) -> Handled {
-        let files: Vec<_> = self
-            .folder
-            .raw_files()
-            .into_iter()
+        // The folder is read once for the whole list, however many frames it has.
+        let listing = self.folder.listing();
+        let files: Vec<_> = listing
+            .files()
+            .iter()
             .map(|name| {
-                let state = self.folder.frame_state(&name);
+                let state = listing.frame_state(name);
                 json!({
                     "name": name,
                     "saved": state.saved,
@@ -703,7 +705,7 @@ impl State {
         let unfinished = if self.batch.is_running() {
             Vec::new()
         } else {
-            self.folder.unfinished_save()
+            listing.unfinished_save()
         };
         Ok(json_resp(
             200,
@@ -831,8 +833,9 @@ impl State {
     }
 
     fn export(&mut self, files: Vec<String>) -> Handled {
+        let listing = self.folder.listing();
         for file in &files {
-            self.folder.resolve(file)?;
+            listing.resolve(file)?;
         }
         if self.batch.is_running() {
             return Err((409, "another task is still running".to_string()));
@@ -869,8 +872,9 @@ impl State {
         if files.len() < 2 {
             return Err((400, "a roll needs at least two frames".to_string()));
         }
+        let listing = self.folder.listing();
         for file in &files {
-            self.folder.resolve(file)?;
+            listing.resolve(file)?;
         }
         if self.batch.is_running() {
             return Err((409, "another task is still running".to_string()));
@@ -899,8 +903,9 @@ impl State {
         self.detail = None;
         let bases = vote.bases()?;
         let files: Vec<String> = vote.readings.into_iter().map(|r| r.file).collect();
+        let listing = self.folder.listing();
         for file in &files {
-            self.folder.resolve(file)?;
+            listing.resolve(file)?;
         }
         let base_of: HashMap<String, [f32; 3]> = files.iter().cloned().zip(bases).collect();
         let prepared = Arc::new(Mutex::new(Vec::with_capacity(files.len())));

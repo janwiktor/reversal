@@ -2,6 +2,7 @@
 
 //! A folder of scans: which frames it holds, where their results and settings go.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -165,6 +166,87 @@ fn settings_json(settings: &Settings) -> Vec<u8> {
     serde_json::to_vec_pretty(settings).expect("settings serialize")
 }
 
+/// A scan's name without its extension, in lower case: scans that share it would share a
+/// DNG's name.
+fn lowercase_stem(file: &str) -> String {
+    let stem = Path::new(file).file_stem().unwrap_or_default();
+    stem.to_string_lossy().to_ascii_lowercase()
+}
+
+/// The scans in a folder as they were when it was read: see [`Folder::listing`].
+pub struct Listing<'a> {
+    folder: &'a Folder,
+    /// Sorted by name.
+    files: Vec<String>,
+    /// How many scans have each [`lowercase_stem`].
+    sharing_stem: HashMap<String, usize>,
+}
+
+impl Listing<'_> {
+    pub fn files(&self) -> &[String] {
+        &self.files
+    }
+
+    /// Only names listed in the folder are accepted (no path traversal).
+    pub fn resolve(&self, file: &str) -> Result<PathBuf, (u16, String)> {
+        if self
+            .files
+            .binary_search_by(|f| f.as_str().cmp(file))
+            .is_ok()
+        {
+            Ok(self.folder.dir.join(file))
+        } else {
+            Err((404, format!("file not found: {file}")))
+        }
+    }
+
+    /// The usual `<stem>-positive.dng`, or the full file name if another scan shares the stem.
+    pub fn output_path(&self, file: &str) -> PathBuf {
+        let sharing = self.sharing_stem.get(&lowercase_stem(file));
+        self.folder
+            .out_dir
+            .join(if sharing.is_some_and(|&count| count > 1) {
+                format!("{file}-positive.dng")
+            } else {
+                pipeline::output_name(Path::new(file))
+            })
+    }
+
+    pub fn frame_state(&self, file: &str) -> FrameState {
+        let choices = |path: &Path| -> SavedChoices {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
+        };
+        let saved = self.output_path(file).is_file();
+        let now = choices(&self.folder.sidecar(file));
+        let before = if saved {
+            choices(&self.folder.in_dng(file))
+        } else {
+            SavedChoices::default()
+        };
+        FrameState {
+            saved,
+            edited: now.hints != before.hints
+                || now.adjust != before.adjust
+                || (saved && now.estimate.film != before.estimate.film),
+            manual_setup: now.hints.film.is_some()
+                || now.hints.base.is_some()
+                || now.hints.analysis.is_some()
+                || now.hints.area_percent.is_some(),
+        }
+    }
+
+    /// Frames a save was cut short before, that are still in the folder.
+    pub fn unfinished_save(&self) -> Vec<String> {
+        let left = self.folder.read_saving();
+        left.into_iter()
+            .filter(|f| self.resolve(f).is_ok())
+            .collect()
+    }
+}
+
 impl Folder {
     pub fn new(dir: PathBuf) -> Self {
         Folder {
@@ -217,9 +299,7 @@ impl Folder {
 
     /// Frames a save was cut short before, that are still in the folder.
     pub fn unfinished_save(&self) -> Vec<String> {
-        let listed = self.raw_files();
-        let left = self.read_saving();
-        left.into_iter().filter(|f| listed.contains(f)).collect()
+        self.listing().unfinished_save()
     }
 
     pub fn raw_files(&self) -> Vec<String> {
@@ -235,13 +315,25 @@ impl Folder {
         files
     }
 
+    /// The folder's scans, read once. Everything about which frames there are and where their
+    /// DNGs go is answered from it, so a request about many frames reads the folder once and
+    /// not once or twice for each of them.
+    pub fn listing(&self) -> Listing<'_> {
+        let files = self.raw_files();
+        let mut sharing_stem = HashMap::new();
+        for file in &files {
+            *sharing_stem.entry(lowercase_stem(file)).or_insert(0) += 1;
+        }
+        Listing {
+            folder: self,
+            files,
+            sharing_stem,
+        }
+    }
+
     /// Only names listed in the folder are accepted (no path traversal).
     pub fn resolve(&self, file: &str) -> Result<PathBuf, (u16, String)> {
-        if self.raw_files().iter().any(|f| f == file) {
-            Ok(self.dir.join(file))
-        } else {
-            Err((404, format!("file not found: {file}")))
-        }
+        self.listing().resolve(file)
     }
 
     /// Keyed on the full file name: `a.NEF` and `a.DNG` are different frames.
@@ -256,20 +348,7 @@ impl Folder {
 
     /// The usual `<stem>-positive.dng`, or the full file name if another scan shares the stem.
     pub fn output_path(&self, file: &str) -> PathBuf {
-        let stem = |n: &str| {
-            let stem = Path::new(n).file_stem().unwrap_or_default();
-            stem.to_string_lossy().to_ascii_lowercase()
-        };
-        let sharing = self
-            .raw_files()
-            .iter()
-            .filter(|f| stem(f) == stem(file))
-            .count();
-        self.out_dir.join(if sharing > 1 {
-            format!("{file}-positive.dng")
-        } else {
-            pipeline::output_name(Path::new(file))
-        })
+        self.listing().output_path(file)
     }
 
     /// The settings a frame's DNG was written with.
@@ -278,29 +357,7 @@ impl Folder {
     }
 
     pub fn frame_state(&self, file: &str) -> FrameState {
-        let choices = |path: &Path| -> SavedChoices {
-            std::fs::read(path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default()
-        };
-        let saved = self.output_path(file).is_file();
-        let now = choices(&self.sidecar(file));
-        let before = if saved {
-            choices(&self.in_dng(file))
-        } else {
-            SavedChoices::default()
-        };
-        FrameState {
-            saved,
-            edited: now.hints != before.hints
-                || now.adjust != before.adjust
-                || (saved && now.estimate.film != before.estimate.film),
-            manual_setup: now.hints.film.is_some()
-                || now.hints.base.is_some()
-                || now.hints.analysis.is_some()
-                || now.hints.area_percent.is_some(),
-        }
+        self.listing().frame_state(file)
     }
 
     pub fn save_settings(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
@@ -541,6 +598,53 @@ mod tests {
         assert!(reading(BaseSource::Picked).frame_base().found);
         assert!(reading(BaseSource::Detected).frame_base().found);
         assert!(!reading(BaseSource::Unsure).frame_base().found);
+    }
+
+    #[test]
+    fn a_listing_answers_for_every_frame_from_one_reading_of_the_folder() {
+        let temp = TempFolder::new("listing");
+        let folder = &temp.0;
+        for name in ["b.NEF", "B.dng", "c.RAF", "notes.txt", "c-positive.dng"] {
+            std::fs::write(folder.dir.join(name), b"raw").unwrap();
+        }
+        let listing = folder.listing();
+        // Scans only, sorted, without the positive that sits among them.
+        assert_eq!(listing.files(), ["B.dng", "a.NEF", "b.NEF", "c.RAF"]);
+        for file in listing.files() {
+            assert_eq!(listing.resolve(file), folder.resolve(file));
+            assert_eq!(listing.output_path(file), folder.output_path(file));
+        }
+        // Scans that share a stem, whatever its case, keep their whole names apart.
+        let out = |name: &str| listing.output_path(name).file_name().unwrap().to_owned();
+        assert_eq!(out("a.NEF"), "a-positive.dng");
+        assert_eq!(out("b.NEF"), "b.NEF-positive.dng");
+        assert_eq!(out("B.dng"), "B.dng-positive.dng");
+        // Only what's listed resolves: no other file, and no way out of the folder.
+        for name in ["notes.txt", "c-positive.dng", "../a.NEF", "missing.NEF", ""] {
+            assert!(listing.resolve(name).is_err(), "{name}");
+        }
+        // A listing is the folder as it was: a scan added since isn't in it.
+        std::fs::write(folder.dir.join("d.NEF"), b"raw").unwrap();
+        assert!(listing.resolve("d.NEF").is_err());
+        assert!(folder.resolve("d.NEF").is_ok());
+    }
+
+    #[test]
+    fn a_listing_tells_each_frames_state_as_the_folder_does() {
+        let temp = TempFolder::new("listing-state");
+        let folder = &temp.0;
+        std::fs::write(folder.dir.join("b.NEF"), b"raw").unwrap();
+        let mut edited = self::settings();
+        edited.adjust.exposure = 10.0;
+        folder.save_settings("b.NEF", &edited).unwrap();
+        std::fs::write(folder.output_path("a.NEF"), b"dng").unwrap();
+        let listing = folder.listing();
+        let state = |file: &str| {
+            let s = listing.frame_state(file);
+            (s.saved, s.edited, s.manual_setup)
+        };
+        assert_eq!(state("a.NEF"), (true, false, false));
+        assert_eq!(state("b.NEF"), (false, true, false));
     }
 
     #[test]

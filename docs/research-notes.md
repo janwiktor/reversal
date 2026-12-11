@@ -263,6 +263,7 @@ The pipeline is per-pixel and runs in plain Rust. GPU work remains an untried op
 | Tested | Effect | Decision |
 | --- | --- | --- |
 | Pixel work on all cores | A preview from 65 ms to 17 ms, a DNG from 1.1 s to 0.8 s, byte-identical to the earlier build on one NEF | Keep |
+| Reading the folder once per request, where listing the frames read it again for each frame | With 500 frames, the frame list from 0.2 s to 3 ms, and finding the DNGs of all 500 from 0.39 s to 7 ms, with the same answers | Keep |
 | Decoding frames in parallel, with an OpenMP build of LibRaw | Twelve frames took 162 s, against 4.4 s with the development build and 6.1 s with the app's, each decoding one frame at a time | One decode at a time; the plain LibRaw we link isn't thread-safe either |
 | File size with lossless JPEG | About 62–64 MB for a 16 MP D5100 scan, on two frames. Other sizes and JPEG XL weren't measured | No change |
 
