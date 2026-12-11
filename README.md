@@ -18,14 +18,12 @@ Reversal is alpha, so expect rough edges and changes. Submit feedback via [GitHu
 
 - **Platforms:** a Mac app, an iOS app on the [App Store](https://apps.apple.com/app/id6833421903) (not in the EU yet), or self-hosted from source as a command line and local web UI.
 - **Film:** color and black and white negatives, detected per frame. Slide film is out of scope.
-- **Cameras:** limited testing, on files from two cameras (Nikon NEF, Fujifilm RAF) and one full spectrum light source. Other cameras that LibRaw reads should open, but the color correction was fitted to this setup.
+- **Cameras:** limited tested scope, one full spectrum light source type. Color correction fitted to a single setup.
 - **Editors:** DNG rendering is benchmarked against Adobe Camera Raw and Apple Photos only. Other tools and engines may display the output file differently.
 
 ### What's next
 
-First of all: testing, and testing, and more testing. More file types, cameras, pixel shift images, narrow band light sources etc.
-
-Feature ideas live in [GitHub issues](https://github.com/janwiktor/reversal/issues).
+Testing and user feedback. Feature ideas live in [GitHub issues](https://github.com/janwiktor/reversal/issues).
 
 ## Principles
 Why in the overabundance of vibe-coded software I decided to create this.
