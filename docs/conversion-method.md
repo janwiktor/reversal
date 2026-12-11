@@ -1,6 +1,6 @@
 # Reversal: Conversion Method
 
-*Technical whitepaper · engine 0.7.0, conversion model 7 · December 2026*
+*Technical whitepaper · engine 0.8.0, conversion model 7 · December 2026*
 
 *Author note: this is a working draft that documents current conversion model Reversal uses, and the testing done to validate its performance. As of November 2026, the sample size of scans, film stocks, cameras and light sources used, is very limited. My intention is to expand the scope of tests and publish the dataset alongside the paper as I gain confidence in the method. - Jan*
 
@@ -487,7 +487,7 @@ Further detail on the product and on each test is in the [Product Spec](spec.md)
 ## Appendix A. Formulas
 
 Everything below is per pixel, on linear camera RGB `T` and the frame's film base `T_base`, with the
-constants of engine 0.7.0.
+constants of engine 0.8.0.
 
 **Equivalent density (step 4).** With `D` the red or blue density above base and that channel's
 curve `f(g) = bend·g² + slope·g`, the equivalent green density is
