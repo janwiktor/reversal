@@ -298,6 +298,7 @@ What the free version leaves out stays on the start screen, each with a lock, an
 - **Full strips:** the centered area doesn't suit them, so set a custom measured area and crop there.
 - **Film base:** detection reports no clear film on scans with little or no visible edge, and can miss an uneven one. Set a custom film base, or match it across the roll.
 - **Metadata:** camera EXIF isn't copied to the DNG.
-- **Apps:** the Mac app is Apple Silicon only, and neither it nor the iOS app can read DNGs with lossy JPEG compression.
+- **Mac app:** Apple Silicon only, and it can't read DNGs with lossy JPEG compression.
+- **iOS app:** it can't read DNGs with lossy JPEG compression either.
 
 [GitHub issues](https://github.com/janwiktor/reversal/issues) track which of these may change.
