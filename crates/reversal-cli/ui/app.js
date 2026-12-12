@@ -369,8 +369,10 @@ async function loadFiles() {
   for (const name of selected) if (!names.has(name)) selected.delete(name);
   const list = $("files");
   const scroll = list.scrollTop;
+  forgetThumbsExcept(names);
   list.replaceChildren(...frames.map(frameRow));
   list.scrollTop = scroll;
+  watchThumbs();
   if (!frames.length) $("message").textContent = "No raw files in this folder. Open a folder with NEF, CR2, CR3, ARW, RAF or DNG scans";
   markCurrent(frameNow());
   updateSaveButton();
@@ -399,7 +401,19 @@ function frameRow(f) {
   b.dataset.name = f.name;
   const name = document.createElement("span"); name.className = "name"; name.textContent = f.name; name.title = f.name;
   const state = document.createElement("span");
-  b.append(name, state);
+  // Beside its name, which says what it is: the picture has no words of its own.
+  const thumb = document.createElement("span");
+  thumb.className = "thumb";
+  const picture = document.createElement("img");
+  picture.alt = "";
+  picture.draggable = false;
+  thumb.append(picture);
+  // The name over the state, so the picture doesn't cost the name its width.
+  const words = document.createElement("span");
+  words.className = "words";
+  words.append(name, state);
+  b.append(thumb, words);
+  showThumb(f.name, picture);
   // Where the list takes the tools' place, a tap shows the frame and a tap on the frame that's
   // shown goes on to its tools: the list stays for looking through a roll, and gives way to work
   // on one frame.
@@ -428,6 +442,124 @@ function showFrameStates() {
     const f = frames.find((x) => x.name === b.dataset.name);
     if (f) showFrameState(f, b.querySelector(".state"));
   }
+}
+
+// ---------- Thumbnails ----------
+// Each frame's row shows a small picture of it: its positive once the frame has been open or
+// saved, and until then the preview its camera stored in the scan, which shows the negative.
+// The engine makes one from what it has at hand and never decodes a scan for it, so a frame
+// whose scan stores no preview has none until it's opened.
+//
+// A frame's entry here holds the picture its row shows (`url`), whether to ask again (`stale`),
+// and how often the engine was too busy to answer (`busy`).
+const thumbs = new Map();
+// Frames whose pictures are wanted, fetched one at a time: the engine answers one request after
+// another, and the open frame's own shouldn't wait behind a list of these.
+const thumbsWanted = [];
+let thumbFetching = false;
+// How often a frame is asked for again while the engine is busy with something that isn't a
+// save, and how long between. A save's end asks again by itself.
+const THUMB_TRIES = 3, THUMB_RETRY_MS = 1500;
+
+const thumbOf = (name) => {
+  if (!thumbs.has(name)) thumbs.set(name, { url: null, stale: true, busy: 0 });
+  return thumbs.get(name);
+};
+// Each frame's row in the list as it's built now, by name.
+let thumbRows = new Map();
+const rowPicture = (name) => thumbRows.get(name)?.querySelector(".thumb img");
+const rowInView = (name) => thumbRows.get(name)?.dataset.inView === "true";
+
+// A row shows the picture its frame has, or an empty place for one.
+function showThumb(name, picture) {
+  const url = thumbs.get(name)?.url;
+  if (!picture) return;
+  picture.hidden = !url;
+  if (url) picture.src = url;
+  else picture.removeAttribute("src");
+}
+
+// Rows near what the list shows get their pictures; the rest of a long roll waits to be
+// scrolled to.
+const thumbsInView = new IntersectionObserver((rows) => {
+  for (const row of rows) {
+    row.target.dataset.inView = row.isIntersecting;
+    if (row.isIntersecting) wantThumb(row.target.dataset.name);
+  }
+}, { root: $("files"), rootMargin: "200px 0px" });
+
+function watchThumbs() {
+  thumbsInView.disconnect();
+  thumbRows = new Map();
+  for (const b of document.querySelectorAll("#files button")) {
+    thumbRows.set(b.dataset.name, b);
+    thumbsInView.observe(b);
+  }
+}
+
+function forgetThumbsExcept(names) {
+  for (const [name, thumb] of thumbs) {
+    if (names.has(name)) continue;
+    if (thumb.url) URL.revokeObjectURL(thumb.url);
+    thumbs.delete(name);
+  }
+}
+
+function wantThumb(name) {
+  if (!thumbOf(name).stale || thumbsWanted.includes(name)) return;
+  thumbsWanted.push(name);
+  fetchThumbs();
+}
+
+async function fetchThumbs() {
+  if (thumbFetching) return;
+  thumbFetching = true;
+  try {
+    while (thumbsWanted.length) {
+      const name = thumbsWanted.shift();
+      const thumb = thumbs.get(name);
+      // A row scrolled past before its turn came isn't asked for: it's wanted again when
+      // it's back in view, and the rows in view now don't wait behind it.
+      if (!thumb?.stale || !rowInView(name)) continue;
+      thumb.stale = false;
+      let res;
+      try {
+        res = await fetch(`/api/thumb?file=${encodeURIComponent(name)}`);
+      } catch {
+        continue;  // the engine is gone, and other requests say so
+      }
+      if (thumbs.get(name) !== thumb) continue;  // the folder changed meanwhile
+      if (res.status === 503) {
+        // The engine is decoding a scan. Asked again when the save ends, or a little later.
+        thumb.busy += 1;
+        if (batch) continue;
+        if (thumb.busy < THUMB_TRIES) setTimeout(() => refreshThumb(name), THUMB_RETRY_MS);
+        else {
+          // Given up for now, and asked again when the row next comes into view.
+          thumb.busy = 0;
+          thumb.stale = true;
+        }
+        continue;
+      }
+      thumb.busy = 0;
+      const url = res.ok ? URL.createObjectURL(await res.blob()) : null;
+      if (thumb.url) URL.revokeObjectURL(thumb.url);
+      thumb.url = url;
+      showThumb(name, rowPicture(name));
+    }
+  } finally {
+    thumbFetching = false;
+  }
+}
+
+// A frame looks different now: it was opened, changed or saved. Its row keeps the picture it
+// has until the new one arrives.
+function refreshThumb(name) {
+  thumbOf(name).stale = true;
+  if (rowInView(name)) wantThumb(name);
+}
+function refreshThumbs() {
+  for (const f of frames) refreshThumb(f.name);
 }
 
 function checkFrame(name, on, range) {
@@ -857,6 +989,7 @@ async function rememberSettings(leaving = false) {
   frame.remembered = json;
   const f = frames.find((x) => x.name === file);
   if (f) { Object.assign(f, state); showFrameStates(); }
+  refreshThumb(file);
 }
 
 function rememberSoon() {
@@ -895,6 +1028,9 @@ async function open(name) {
     current.remembered = JSON.stringify(current.settings);
     syncControls();
     await refresh();
+    // Open, it has a positive to show in the list. Asked for after the image itself, which
+    // the engine then answers first.
+    refreshThumb(name);
     status("");
   } catch (e) {
     if (opening === name) $("message").textContent = `Could not open ${name}: ${e.message}`;
@@ -1471,6 +1607,7 @@ async function rollReadingsDone(finished) {
 }
 
 async function followBatch() {
+  const saving = batch?.task === "save" ? batch.active : [];
   try {
     batch = await ask("/api/export/status");
   } catch (e) {
@@ -1493,11 +1630,15 @@ async function followBatch() {
       updateSaveButton();
     }
     showFrameStates();
+    // A frame the save is done with shows its DNG's picture.
+    if (batch.task === "save") for (const name of saving) if (!batch.active.includes(name)) refreshThumb(name);
     setTimeout(followBatch, 150);
     return;
   }
   const finished = batch;
   batch = null;
+  // A save or a roll's base changes how frames look, and frames asked for meanwhile waited.
+  refreshThumbs();
   // A sharper part put off for the save can come now.
   wantDetail();
   if (finished.task === "roll-read") {
