@@ -87,7 +87,7 @@ Conversion happens in density and writes a scene-linear positive. Film records l
 6. **Toe.** A small toe shared by all channels, expanded near the base.
 7. **Back to linear.** Exposure anchor and film gamma turn density into scene-linear RGB. A color frame then sets its own black point: half of its darkest light is subtracted from every channel, since film base is black only for a frame with deep shadows. The exposure and color sliders follow as per-channel gains in stops.
 8. **Saturation.** Linear, around Rec.2020 luminance, 1.12 by default.
-9. **Geometry and writing.** Straighten and crop come before inversion, mirror and quarter turns after. Measuring reads the straightened scan too, so the areas match what's shown. Then the DNG is written.
+9. **Geometry and writing.** Straighten and crop come before inversion, mirror and quarter turns after. Straightening reads each pixel with a cubic over the 4 by 4 scan pixels around it, which keeps fine detail. Measuring reads the straightened scan too, so the areas match what's shown. Then the DNG is written.
 
 Steps 3 to 7 per channel c:
 
