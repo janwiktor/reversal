@@ -619,6 +619,8 @@ function updateSaveButton() {
   toShell("busy", { busy: !!batch });
   showCount();
   const saving = batch?.task === "save";
+  $("copy-adjust").disabled = !!batch || !current || !copyTargets().length;
+  withdrawStaleCopy();
   button.classList.toggle("cancel", saving);
   button.title = saving ? "Finish the frames being saved, then stop." : SAVE_SHORTCUT;
   if (saving) {
@@ -634,7 +636,6 @@ function updateSaveButton() {
   $("save-progress").textContent = "";
   button.textContent = selected.size ? `Save ${plural(selected.size, "DNG")}` : "Save DNG";
   button.disabled = !!batch || (!selected.size && !current);
-  $("copy-adjust").disabled = !!batch || !current || !copyTargets().length;
   const box = $("select-all-box");
   box.checked = frames.length > 0 && selected.size === frames.length;
   box.indeterminate = selected.size > 0 && selected.size < frames.length;
@@ -999,6 +1000,7 @@ function rememberSoon() {
 }
 
 async function open(name) {
+  withdrawCopy();
   applyOpenCrop();
   try {
     await measureSettled();
@@ -1383,23 +1385,48 @@ $("reset").addEventListener("click", () => {
 function copyTargets() {
   return selectedNames().filter((name) => name !== current?.file);
 }
+// What the question on screen asks about: the open frame, whether it has color to give, and
+// the frames it would go to. Once any of them changes, the question is no longer the one that
+// Copy would answer, so it's put away: it replaces what frames had, with no way back.
+const copyAbout = () => JSON.stringify([current?.file, current && filmNow() !== "bw", copyTargets()]);
+let copyAsked = null;  // { about, run } while the question is up
+function withdrawCopy() {
+  if (copyAsked && noteAction === copyAsked.run) status("");
+  copyAsked = null;
+}
+function withdrawStaleCopy() {
+  if (copyAsked && (batch || copyAsked.about !== copyAbout())) withdrawCopy();
+}
 $("copy-adjust").addEventListener("click", () => {
   const files = copyTargets();
-  if (!current || batch || !files.length) return;
+  if (!current || batch || opening || !files.length) return;
   // Black and white film has no color to give: its color sliders are hidden.
   const color = filmNow() !== "bw";
   const what = color ? "tone and color" : "tone";
-  const adjust = structuredClone(adj());
+  const about = copyAbout();
+  const run = () => {
+    const asked = copyAsked;
+    copyAsked = null;
+    // Answered after the frame, its film or the selection changed, it does nothing.
+    if (asked?.run !== run || batch || opening || about !== copyAbout()) return;
+    // The adjustments as they are now: a slider moved since the question counts.
+    copyAdjustments(structuredClone(adj()), color, files).catch((e) => couldNot("copy adjustments", e));
+  };
+  copyAsked = { about, run };
   status(`Copy this frame's ${what} to ${plural(files.length, "selected frame")}? It replaces theirs`, {
     stay: true,
-    action: { label: "Copy", run: () => copyAdjustments(adjust, color, files).catch((e) => couldNot("copy adjustments", e)) },
+    action: { label: "Copy", run },
   });
 });
 
 async function copyAdjustments(adjust, color, files) {
-  await ask("/api/adjust/copy", { adjust, color, files });
-  await loadFiles();
-  for (const name of files) refreshThumb(name);
+  try {
+    await ask("/api/adjust/copy", { adjust, color, files });
+  } finally {
+    // Also when it failed: the frames before the one it failed at have changed.
+    await loadFiles().catch(() => {});
+    for (const name of files) refreshThumb(name);
+  }
   status(`${color ? "Tone and color" : "Tone"} copied to ${plural(files.length, "frame")}`);
 }
 
