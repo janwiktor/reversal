@@ -957,10 +957,11 @@ impl State {
         if self.batch.is_running() {
             return Err((409, "another task is still running".to_string()));
         }
-        self.folder
+        let copied = self
+            .folder
             .copy_develop(&job.adjust, job.color, &job.files)
-            .map_err(|e| (500, e.to_string()))?;
-        Ok(json_resp(200, &json!({ "copied": job.files.len() })))
+            .map_err(|e| (500, e))?;
+        Ok(json_resp(200, &json!({ "copied": copied })))
     }
 
     fn export(&mut self, files: Vec<String>) -> Handled {
@@ -1484,7 +1485,7 @@ mod tests {
 
     #[test]
     fn adjustments_are_copied_to_the_frames_named() {
-        let dir = std::env::temp_dir().join(format!("reversal-copy-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reversal-copy-route-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["a.NEF", "b.NEF"] {
             std::fs::write(dir.join(name), b"raw").unwrap();
@@ -1503,6 +1504,11 @@ mod tests {
         // Only the folder's frames, and all of them or none.
         assert_eq!(copy(json!(["b.NEF", "c.NEF"])).status, 404);
         assert!(!dir.join("positives/b.NEF.reversal.json").exists());
+        // No frames is nothing to do, and no folder is made for it.
+        let none = copy(json!([]));
+        let answer: serde_json::Value = serde_json::from_slice(&none.body).unwrap();
+        assert_eq!((none.status, answer), (200, json!({ "copied": 0 })));
+        assert!(!dir.join("positives").exists());
 
         let copied = copy(json!(["b.NEF"]));
         assert_eq!(copied.status, 200);
