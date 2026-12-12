@@ -705,8 +705,9 @@ mod tests {
 
     #[test]
     fn a_straightened_ramp_is_the_ramp_at_the_point_each_pixel_comes_from() {
-        // A value that rises evenly across the image: the cubic passes through it exactly, so
-        // any mistake in the weights or in which pixels they go to would show.
+        // A value that rises evenly across the image: any filter whose weights are centered
+        // on the point passes through it exactly, so this shows which pixels the weights go
+        // to. That the weights are the cubic's is for the two tests around this one.
         let (w, h) = (60, 40);
         let mut img = Rgb32::new(w, h);
         let ramp = |x: f32, y: f32| 0.2 + 0.01 * x + 0.004 * y;
@@ -729,6 +730,27 @@ mod tests {
                 for (got, want) in px.iter().zip([v, v * 0.5, v * 0.25]) {
                     assert!((got - want).abs() < 1e-5, "at {x}, {y}: {px:?}, {v}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn straightening_an_image_a_few_pixels_wide_stays_within_its_values() {
+        // Narrower than the four pixels the cubic reads across: the image's own edge pixels
+        // stand in for the rest, and no value leaves the range the image has.
+        for (w, h) in [(1, 1), (1, 5), (5, 1), (2, 2), (3, 2), (2, 7), (4, 4)] {
+            let mut img = Rgb32::new(w, h);
+            for (i, v) in img.data.iter_mut().enumerate() {
+                *v = 0.1 + 0.8 * ((i * 7) % 11) as f32 / 10.0;
+            }
+            for degrees in [0.5, -3.0, 10.0, 45.0] {
+                let straight = img.straighten(degrees);
+                assert_eq!((straight.width, straight.height), (w, h));
+                let in_range = |v: &f32| (0.1 - 1e-6..=0.9 + 1e-6).contains(v);
+                assert!(
+                    straight.data.iter().all(in_range),
+                    "{w} by {h} at {degrees}"
+                );
             }
         }
     }
