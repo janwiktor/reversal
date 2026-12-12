@@ -9,7 +9,7 @@ One shared engine serves every front end:
 
 1. **CLI and local web UI** — the `reversal` binary.
 2. **Mac app** — a small window around the web UI, with the same binary as its engine.
-3. **iOS app (prototype)** — for iPhone and iPad: the same page around the same engine, linked into the app.
+3. **iOS app** — for iPhone and iPad, on the App Store: the same page around the same engine, linked into the app.
 
 Key design decisions: input is camera raw or
 DNG via LibRaw; output is a **positive, scene-linear LinearRaw DNG** (16-bit, linear
@@ -29,13 +29,13 @@ crates/reversal-cli/    `reversal` binary: `convert` command + `ui` (local web U
 crates/reversal-cli/ui/ Web UI assets (plain HTML/JS, embedded in the binary)
 crates/reversal-ios/    The engine as a static library with a C interface, for the iOS app
 packaging/macos/        Mac app: a small Swift window around the UI, with the binary as its engine
-packaging/ios/          iOS app prototype: Xcode project, Swift shell, engine build script
+packaging/ios/          iOS app: Xcode project, Swift shell, engine build script
 Samples/              Local sample scans (git-ignored)
 ```
 
 Rules:
-- **All conversion logic lives in `reversal-core`.** The CLI, UI and Mac app are
-  thin adapters; never duplicate processing code between them.
+- **All conversion logic lives in `reversal-core`.** The CLI, the UI and the Mac and iOS apps
+  are thin adapters; never duplicate processing code between them.
 - `reversal-core` must not depend on UI frameworks, web servers or host SDKs, so
   it can be tested headlessly.
 - Keep the core API deterministic: same input + same parameters → bit-identical output.
@@ -168,7 +168,7 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
   version joins `Store.unlocking`. Submit the in-app purchase for review with the first build that
   has it, attached to that app version: until it's approved the App Store has no product to offer,
   and the sheet says Reversal Pro isn't available.
-- **Builds for external testers, and later the App Store, come from a release tag.** The app's
+- **Builds for external testers and for the App Store come from a release tag.** The app's
   LibRaw notice says that each release carries the source of LibRaw and the crates, so check out
   the tag, archive it, and add the build to an external group only once that release is published.
   Upload it before any later build of the same version from `main`, which has a higher number.
