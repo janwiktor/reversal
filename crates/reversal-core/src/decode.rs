@@ -30,6 +30,29 @@ struct ProcessedImage {
     data: [u8; 1],
 }
 
+/// The start of `libraw_data_t`, which is what `libraw_init` returns, up to the way the camera
+/// was held; nothing after it is read. It has been laid out this way since LibRaw 0.20.
+#[repr(C)]
+struct DataStart {
+    image: *mut c_void,
+    /// `libraw_image_sizes_t`: eight sizes and margins, then the row pitch.
+    sizes: [c_ushort; 8],
+    raw_pitch: c_uint,
+    pixel_aspect: f64,
+    /// 0 as stored, 3 upside down, 5 a quarter turn counterclockwise, 6 clockwise.
+    flip: c_int,
+}
+
+/// LibRaw's `flip` in EXIF's numbers for an orientation.
+fn exif_orientation_of(flip: c_int) -> u16 {
+    match flip {
+        3 => 3,
+        5 => 8,
+        6 => 6,
+        _ => 1,
+    }
+}
+
 /// The start of `libraw_imgother_t`; nothing after these is read.
 #[repr(C)]
 struct ImgOther {
@@ -142,8 +165,11 @@ pub fn embedded_preview(path: &Path, long_side: usize) -> Result<Rgb8, NoPreview
         let preview = match kind {
             IMAGE_JPEG => embedded::from_jpeg(data, long_side),
             // A few cameras embed plain pixels. Their size is checked where they're read.
+            // LibRaw hands a JPEG on with the way the camera was held in its EXIF, and
+            // plain pixels as stored, so those are turned here, as the scan will be.
             IMAGE_BITMAP if colors == 3 && bits == 8 => {
-                embedded::from_rgb8(width, height, data, long_side)
+                let held = exif_orientation_of((*lr.cast::<DataStart>()).flip);
+                embedded::from_rgb8(width, height, data, long_side, held)
             }
             _ => None,
         };

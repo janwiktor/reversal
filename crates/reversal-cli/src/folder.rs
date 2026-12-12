@@ -232,9 +232,11 @@ impl Listing<'_> {
             SavedChoices::default()
         };
         // A frame saved without ever being opened has no sidecar: it converts as whatever
-        // it's detected as, which is what its DNG holds.
+        // it's detected as, which is what its DNG holds. And a DNG from before the record of
+        // its settings was kept has no film to compare with. Neither is a change.
         let film = |choices: &SavedChoices| choices.estimate.as_ref().map(|e| e.film);
-        let another_film = saved && film(&now).is_some_and(|now| Some(now) != film(&before));
+        let another_film = saved
+            && matches!((film(&now), film(&before)), (Some(now), Some(before)) if now != before);
         FrameState {
             saved,
             edited: now.hints != before.hints || now.adjust != before.adjust || another_film,
@@ -612,6 +614,13 @@ mod tests {
         std::fs::write(folder.in_dng("b.NEF"), settings_json(&detected)).unwrap();
         let state = folder.frame_state("b.NEF");
         assert!(state.saved && !state.edited && !state.manual_setup);
+
+        // A DNG from before its settings were recorded says nothing about its film, so a
+        // frame with automatic settings beside it isn't edited, whatever film those hold.
+        folder.save_settings("c.NEF", &detected).unwrap();
+        std::fs::write(folder.output_path("c.NEF"), b"dng").unwrap();
+        let state = folder.frame_state("c.NEF");
+        assert!(state.saved && !state.edited);
     }
 
     #[test]

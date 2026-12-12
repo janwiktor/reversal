@@ -465,7 +465,10 @@ const thumbOf = (name) => {
   if (!thumbs.has(name)) thumbs.set(name, { url: null, stale: true, busy: 0 });
   return thumbs.get(name);
 };
-const rowPicture = (name) => [...document.querySelectorAll("#files button")].find((b) => b.dataset.name === name)?.querySelector(".thumb img");
+// Each frame's row in the list as it's built now, by name.
+let thumbRows = new Map();
+const rowPicture = (name) => thumbRows.get(name)?.querySelector(".thumb img");
+const rowInView = (name) => thumbRows.get(name)?.dataset.inView === "true";
 
 // A row shows the picture its frame has, or an empty place for one.
 function showThumb(name, picture) {
@@ -487,7 +490,11 @@ const thumbsInView = new IntersectionObserver((rows) => {
 
 function watchThumbs() {
   thumbsInView.disconnect();
-  for (const b of document.querySelectorAll("#files button")) thumbsInView.observe(b);
+  thumbRows = new Map();
+  for (const b of document.querySelectorAll("#files button")) {
+    thumbRows.set(b.dataset.name, b);
+    thumbsInView.observe(b);
+  }
 }
 
 function forgetThumbsExcept(names) {
@@ -511,7 +518,9 @@ async function fetchThumbs() {
     while (thumbsWanted.length) {
       const name = thumbsWanted.shift();
       const thumb = thumbs.get(name);
-      if (!thumb?.stale) continue;
+      // A row scrolled past before its turn came isn't asked for: it's wanted again when
+      // it's back in view, and the rows in view now don't wait behind it.
+      if (!thumb?.stale || !rowInView(name)) continue;
       thumb.stale = false;
       let res;
       try {
@@ -523,7 +532,13 @@ async function fetchThumbs() {
       if (res.status === 503) {
         // The engine is decoding a scan. Asked again when the save ends, or a little later.
         thumb.busy += 1;
-        if (!batch && thumb.busy < THUMB_TRIES) setTimeout(() => refreshThumb(name), THUMB_RETRY_MS);
+        if (batch) continue;
+        if (thumb.busy < THUMB_TRIES) setTimeout(() => refreshThumb(name), THUMB_RETRY_MS);
+        else {
+          // Given up for now, and asked again when the row next comes into view.
+          thumb.busy = 0;
+          thumb.stale = true;
+        }
         continue;
       }
       thumb.busy = 0;
@@ -541,8 +556,7 @@ async function fetchThumbs() {
 // has until the new one arrives.
 function refreshThumb(name) {
   thumbOf(name).stale = true;
-  const row = [...document.querySelectorAll("#files button")].find((b) => b.dataset.name === name);
-  if (row?.dataset.inView === "true") wantThumb(name);
+  if (rowInView(name)) wantThumb(name);
 }
 function refreshThumbs() {
   for (const f of frames) refreshThumb(f.name);
@@ -1013,9 +1027,10 @@ async function open(name) {
     current.settings.hints ??= {};
     current.remembered = JSON.stringify(current.settings);
     syncControls();
-    // Open, it has a positive to show in the list.
-    refreshThumb(name);
     await refresh();
+    // Open, it has a positive to show in the list. Asked for after the image itself, which
+    // the engine then answers first.
+    refreshThumb(name);
     status("");
   } catch (e) {
     if (opening === name) $("message").textContent = `Could not open ${name}: ${e.message}`;
