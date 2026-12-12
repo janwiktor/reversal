@@ -451,6 +451,7 @@ body[data-tool="size"] #overlay { pointer-events: none; }
 #dock { grid-area: dock; background: var(--panel); border-left: 1px solid var(--seam); display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding-bottom: var(--foot); }
 
 .panel-head { flex: none; display: flex; align-items: center; justify-content: space-between; height: var(--head-h); padding: 0 4px 0 10px; background: var(--strip); border-block: 1px solid var(--seam); font-weight: 600; }
+.head-btns { display: flex; align-items: center; gap: 2px; }
 .head-btn { height: calc(var(--control-h) - 4px); padding: 0 8px; background: none; border: 0; border-radius: 3px; color: var(--ink-quiet); font-weight: 400; }
 @media (hover: hover) { .head-btn:not(:disabled):hover { background: var(--control); color: var(--ink); } }
 .head-btn[aria-pressed="true"] { background: var(--control-on); color: var(--ink-on); }
