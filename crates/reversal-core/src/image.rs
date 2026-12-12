@@ -410,7 +410,20 @@ pub fn for_each_part_of<T: Send>(
     f: impl Fn(usize, &mut [T]) + Sync,
 ) {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let units = (data.len() / unit).div_ceil(cores).max(min_units.max(1));
+    for_each_part_among(data, unit, min_units, cores, f)
+}
+
+/// [`for_each_part_of`] for a given number of cores, so the split can be tested on any computer.
+fn for_each_part_among<T: Send>(
+    data: &mut [T],
+    unit: usize,
+    min_units: usize,
+    cores: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
+    let units = (data.len() / unit)
+        .div_ceil(cores.max(1))
+        .max(min_units.max(1));
     if units * unit >= data.len() {
         return f(0, data);
     }
@@ -523,6 +536,25 @@ mod tests {
                 }
             });
             assert!(data.iter().enumerate().all(|(i, &v)| v == i + 1));
+        }
+        // On four cores, whatever this computer has: the parts are where they should be, each
+        // of whole units, and there are as many as cores when the work is enough for them.
+        for (len, unit, parts) in [(64, 1, 4), (63, 3, 4), (7, 1, 4), (6, 3, 2), (2, 1, 2)] {
+            let mut data = vec![0usize; len];
+            let started = std::sync::Mutex::new(Vec::new());
+            for_each_part_among(&mut data, unit, 1, 4, |start, part| {
+                assert_eq!(start % unit, 0);
+                started.lock().unwrap().push(start);
+                for (i, v) in part.iter_mut().enumerate() {
+                    *v = start + i + 1;
+                }
+            });
+            assert!(data.iter().enumerate().all(|(i, &v)| v == i + 1));
+            assert_eq!(
+                started.into_inner().unwrap().len(),
+                parts,
+                "{len} by {unit}"
+            );
         }
     }
 
