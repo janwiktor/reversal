@@ -38,11 +38,16 @@ struct ImgOther {
     timestamp: i64,
 }
 
-/// When the scan was taken, from LibRaw's timestamp. LibRaw makes that from the date and time
+/// When the scan was taken, from LibRaw's timestamp. LibRaw makes that from a date and time
 /// in the file with `mktime`, as if the camera's clock were in this computer's time zone, so
 /// `localtime_r` turns it back into what the file says, whatever the zone. The one exception
 /// is an hour that a zone's clocks skip when summer time starts: a scan taken in it, by the
 /// camera's clock, comes back an hour off on a computer in that zone.
+///
+/// LibRaw keeps one time for a file. A raw built on TIFF can hold three: when the file was
+/// changed, when the picture was taken and when it was digitized. LibRaw keeps the last one it
+/// reads, in practice the digitized one. A camera writes all three alike, so this is the time
+/// of the scan; a date that was edited afterwards isn't the one that's read.
 #[cfg(all(unix, target_pointer_width = "64"))]
 fn taken(timestamp: i64) -> Option<Taken> {
     use std::ffi::c_long;
@@ -181,7 +186,24 @@ fn shot_of(other: Option<&ImgOther>) -> Shot {
     }
 }
 
-/// What a raw file records about the shot, read without decoding its pixels.
+/// Whether a file starts as a Canon CRW does: its byte order, the length of its header, then
+/// these eight letters. LibRaw reads the time in one as seconds, not as a date and time, so
+/// [`taken`] would turn it into a time that's off by this computer's distance from UTC, and
+/// differs from one computer to the next.
+fn starts_as_crw(start: &[u8]) -> bool {
+    start.get(6..14) == Some(b"HEAPCCDR")
+}
+
+fn is_crw(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = [0; 14];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok_and(|()| starts_as_crw(&start))
+}
+
+/// What a raw file records about the shot, read without decoding its pixels. A Canon CRW goes
+/// without its time: see [`starts_as_crw`].
 pub fn shot(path: &Path) -> Result<Shot, DecodeError> {
     let _one_at_a_time = DECODING.lock().unwrap_or_else(|e| e.into_inner());
     let c_path = CString::new(path_bytes(path))
@@ -193,7 +215,11 @@ pub fn shot(path: &Path) -> Result<Shot, DecodeError> {
         }
         let _handle = Handle(lr);
         check(libraw_open_file(lr, c_path.as_ptr()), "open")?;
-        Ok(shot_of(libraw_get_imgother(lr).as_ref()))
+        let mut shot = shot_of(libraw_get_imgother(lr).as_ref());
+        if is_crw(path) {
+            shot.taken = None;
+        }
+        Ok(shot)
     }
 }
 
@@ -260,5 +286,32 @@ pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError>
         };
         libraw_dcraw_clear_mem(img);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_time_recorded_is_no_time() {
+        assert_eq!(taken(0), None);
+        assert_eq!(taken(-86_400), None);
+    }
+
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_time_is_read_back_as_a_date() {
+        // Noon on the second day of 2001 somewhere, so the same year and month everywhere.
+        let read = taken(978_436_800).unwrap();
+        assert_eq!((read.year, read.month), (2001, 1));
+        assert!((1..=3).contains(&read.day));
+    }
+
+    #[test]
+    fn a_canon_crw_is_known_by_how_it_starts() {
+        assert!(starts_as_crw(b"II\x1a\0\0\0HEAPCCDR\x02\0"));
+        assert!(!starts_as_crw(b"II*\0\x08\0\0\0\x1c\0\xfe\0\x04\0"));
+        assert!(!starts_as_crw(b"II\x1a\0"));
     }
 }
