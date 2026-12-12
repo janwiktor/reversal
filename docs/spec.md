@@ -75,12 +75,12 @@ Other editors open the file too. They differ in what they do with the profile's 
 
 | Editor | How a DNG opens |
 | --- | --- |
-| Preview on a Mac | A color frame opens like the preview stored in the DNG, slightly darker |
+| Preview on a Mac | A color frame opens like the preview stored in the DNG, slightly darker. The one B&W frame checked opened clearly darker than its stored preview, which isn't explained yet |
 | RawTherapee | Like the stored preview, because its default profile fits a tone curve to that preview |
-| Affinity | Darker, with either of its raw engines: it applies a tone curve of its own |
-| darktable | Darker still: its default processing applies its own tone mapping |
+| Affinity | Darker than the stored preview, with either of its raw engines, as a rendering without the profile's curve would be |
+| darktable | Darker still, likewise |
 
-Where a DNG opens darker, nothing is lost: the pixels are the same, and the editor's exposure and curves make up the difference.
+An editor that doesn't apply the profile's curve shows the DNG without what the curve holds: the look, the tone sliders and the highlight roll-off. The pixels are all there, with exposure and color as set in Reversal, so the editor's own exposure and curves take the curve's place.
 
 Raising Exposure or curves in Apple Photos clips bright highlights sooner than in Camera Raw, and turns saturated colors near white to white, because Photos applies its edits through a tone curve rebuilt from three samples of the profile's. Camera raws show it too, but the headroom our curves roll off makes it start sooner. For frames with bright highlights, set exposure in Reversal, or edit in Camera Raw or Lightroom.
 
