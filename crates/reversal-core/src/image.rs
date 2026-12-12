@@ -389,10 +389,34 @@ impl Rgb32 {
 /// `start` is the index of a part's first element. For work that treats each element on its
 /// own, so the result doesn't depend on the split. Runs in place where threads can't start.
 pub fn for_each_part<T: Send>(data: &mut [T], unit: usize, f: impl Fn(usize, &mut [T]) + Sync) {
-    /// Below this a thread costs more than it saves.
+    /// Below this a thread costs more than it saves: a unit here is a pixel or a sample.
     const MIN_UNITS: usize = 16 * 1024;
+    for_each_part_of(data, unit, MIN_UNITS, f)
+}
+
+/// [`for_each_part`] for units that each take real work, such as a tile to compress: a part
+/// holds at least `min_units` of them, where `for_each_part` assumes a unit is a pixel.
+pub fn for_each_part_of<T: Send>(
+    data: &mut [T],
+    unit: usize,
+    min_units: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let units = (data.len() / unit).div_ceil(cores).max(MIN_UNITS);
+    for_each_part_among(data, unit, min_units, cores, f)
+}
+
+/// [`for_each_part_of`] for a given number of cores, so the split can be tested on any computer.
+fn for_each_part_among<T: Send>(
+    data: &mut [T],
+    unit: usize,
+    min_units: usize,
+    cores: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
+    let units = (data.len() / unit)
+        .div_ceil(cores.max(1))
+        .max(min_units.max(1));
     if units * unit >= data.len() {
         return f(0, data);
     }
@@ -491,6 +515,39 @@ mod tests {
                 }
             });
             assert!(data.iter().enumerate().all(|(i, &v)| v == i + 1));
+        }
+    }
+
+    #[test]
+    fn parts_of_a_few_units_each_get_a_thread_and_keep_their_place() {
+        // As few as one unit a part: a row of tiles, where every unit is real work.
+        for len in [0, 1, 2, 7, 64] {
+            let mut data = vec![0usize; len];
+            for_each_part_of(&mut data, 1, 1, |start, part| {
+                for (i, v) in part.iter_mut().enumerate() {
+                    *v = start + i + 1;
+                }
+            });
+            assert!(data.iter().enumerate().all(|(i, &v)| v == i + 1));
+        }
+        // On four cores, whatever this computer has: the parts are where they should be, each
+        // of whole units, and there are as many as cores when the work is enough for them.
+        for (len, unit, parts) in [(64, 1, 4), (63, 3, 4), (7, 1, 4), (6, 3, 2), (2, 1, 2)] {
+            let mut data = vec![0usize; len];
+            let started = std::sync::Mutex::new(Vec::new());
+            for_each_part_among(&mut data, unit, 1, 4, |start, part| {
+                assert_eq!(start % unit, 0);
+                started.lock().unwrap().push(start);
+                for (i, v) in part.iter_mut().enumerate() {
+                    *v = start + i + 1;
+                }
+            });
+            assert!(data.iter().enumerate().all(|(i, &v)| v == i + 1));
+            assert_eq!(
+                started.into_inner().unwrap().len(),
+                parts,
+                "{len} by {unit}"
+            );
         }
     }
 

@@ -271,7 +271,7 @@ What the free version leaves out stays on the start screen, each with a lock, an
 - **Deterministic:** the same input and parameters give a bit-identical output.
 - **Non-destructive:** files are written through a temporary file, sources are never replaced, and an existing file is only replaced if it is a positive Reversal wrote.
 - **Local only:** the server binds to loopback and refuses other hosts, other origins, non-JSON posts and what another site loads without a preflight. The page runs under a content security policy that allows only its own files. The Mac app chooses a free port and its engine exits with the app.
-- **Parallel:** pixel work uses all cores. Decoding runs one frame at a time, because LibRaw isn't used in its thread-safe form.
+- **Parallel:** pixel work and the DNG's compression use all cores. Decoding runs one frame at a time, because LibRaw isn't used in its thread-safe form.
 - **Precision:** processing runs in 32-bit float and quantizes only on export.
 
 ## Tech stack

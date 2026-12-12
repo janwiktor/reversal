@@ -263,6 +263,7 @@ The pipeline is per-pixel and runs in plain Rust. GPU work remains an untried op
 | Tested | Effect | Decision |
 | --- | --- | --- |
 | Pixel work on all cores | A preview from 65 ms to 17 ms, a DNG from 1.1 s to 0.8 s, byte-identical to the earlier build on one NEF | Keep |
+| Compressing the DNG's tiles on all cores, a row of tiles at a time, so only that row's compressed tiles are held beside the file | On 4 cores with the apps' LibRaw, a 16-megapixel save from 2.7 s to 2.2 s and a 45-megapixel one from 7.0 s to 6.1 s. Sixteen conversions of eleven scans, covering straighten, crop, mirror, a quarter turn and both compressions, are byte-identical to the build before | Keep |
 | Decoding frames in parallel, with an OpenMP build of LibRaw | Twelve frames took 162 s, against 4.4 s with the development build and 6.1 s with the app's, each decoding one frame at a time | One decode at a time; the plain LibRaw we link isn't thread-safe either |
 | File size with lossless JPEG | About 62–64 MB for a 16 MP D5100 scan, on two frames. Other sizes and JPEG XL weren't measured | No change |
 
