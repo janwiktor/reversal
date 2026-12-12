@@ -1,7 +1,8 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Reads the preview embedded in a raw file through LibRaw. The file is written by the test:
-//! a small Bayer DNG with a JPEG preview in a second IFD, as cameras store one.
+//! a small Bayer DNG with a preview in a second IFD, as cameras store one: a JPEG, or plain
+//! pixels.
 #![cfg(feature = "libraw")]
 
 use std::path::{Path, PathBuf};
@@ -102,13 +103,30 @@ fn ifd(tags: &mut [Tag], offset: usize, next: usize) -> Vec<u8> {
     out
 }
 
-/// A Bayer DNG that the camera held as `orientation` says, in EXIF's numbers, with a JPEG
-/// preview of the corners picture if `with_preview`.
-fn raw_dng(orientation: u16, with_preview: bool) -> Vec<u8> {
+/// How a test file stores its preview of the corners picture.
+#[derive(Clone, Copy, PartialEq)]
+enum Preview {
+    None,
+    Jpeg,
+    Pixels,
+}
+
+/// A Bayer DNG that the camera held as `orientation` says, in EXIF's numbers, with a preview
+/// of the corners picture stored as `stored` says.
+fn raw_dng(orientation: u16, stored: Preview) -> Vec<u8> {
     let raw: Vec<u8> = (0..RAW_WIDTH * RAW_HEIGHT)
         .flat_map(|i| (1000 + (i % 500) as u16).to_le_bytes())
         .collect();
-    let mut jpeg = render::jpeg(&corners(), PREVIEW_WIDTH, PREVIEW_HEIGHT, 95);
+    let with_preview = stored != Preview::None;
+    let mut jpeg = match stored {
+        Preview::Pixels => corners(),
+        _ => render::jpeg(&corners(), PREVIEW_WIDTH, PREVIEW_HEIGHT, 95),
+    };
+    // Compression and PhotometricInterpretation: JPEG as YCbCr, or none as RGB.
+    let (compression, photometric) = match stored {
+        Preview::Pixels => (1, 2),
+        _ => (7, 6),
+    };
     let jpeg_len = jpeg.len();
     jpeg.resize(jpeg_len + jpeg_len % 2, 0);
     let (raw_offset, jpeg_offset) = (8, 8 + raw.len());
@@ -141,8 +159,8 @@ fn raw_dng(orientation: u16, with_preview: bool) -> Vec<u8> {
         shorts(256, &[PREVIEW_WIDTH as u16]),
         shorts(257, &[PREVIEW_HEIGHT as u16]),
         shorts(258, &[8, 8, 8]),
-        shorts(259, &[7]), // Compression: JPEG
-        shorts(262, &[6]), // PhotometricInterpretation: YCbCr
+        shorts(259, &[compression]),
+        shorts(262, &[photometric]),
         long(273, jpeg_offset),
         shorts(277, &[3]),
         long(278, PREVIEW_HEIGHT),
@@ -199,7 +217,7 @@ fn preview(path: &Path) -> Result<Rgb8, NoPreview> {
 #[test]
 fn the_embedded_preview_is_read_and_made_small() {
     let dir = TempDir::new("preview");
-    let path = dir.write("scan.dng", &raw_dng(1, true));
+    let path = dir.write("scan.dng", &raw_dng(1, Preview::Jpeg));
     let (width, height, rgb) = preview(&path).unwrap();
     assert_eq!((width, height), (PREVIEW_WIDTH / 2, PREVIEW_HEIGHT / 2));
     assert_eq!(corner_colors(width, height, &rgb), "RGBW");
@@ -209,7 +227,7 @@ fn the_embedded_preview_is_read_and_made_small() {
 fn the_preview_is_turned_the_way_the_scan_decodes() {
     let dir = TempDir::new("preview-turned");
     // Held a quarter turn: seen right, the stored picture's left edge is at the top.
-    let path = dir.write("scan.dng", &raw_dng(6, true));
+    let path = dir.write("scan.dng", &raw_dng(6, Preview::Jpeg));
     let (width, height, rgb) = preview(&path).unwrap();
     assert_eq!((width, height), (PREVIEW_HEIGHT / 2, PREVIEW_WIDTH / 2));
     assert_eq!(corner_colors(width, height, &rgb), "BRWG");
@@ -219,9 +237,43 @@ fn the_preview_is_turned_the_way_the_scan_decodes() {
 }
 
 #[test]
+fn a_preview_stored_as_plain_pixels_is_turned_too() {
+    let dir = TempDir::new("preview-pixels");
+    let path = dir.write("scan.dng", &raw_dng(1, Preview::Pixels));
+    let (width, height, rgb) = preview(&path).unwrap();
+    assert_eq!((width, height), (PREVIEW_WIDTH / 2, PREVIEW_HEIGHT / 2));
+    assert_eq!(corner_colors(width, height, &rgb), "RGBW");
+    // Each way a camera says it was held, in EXIF's numbers, and where the corners end up.
+    for (orientation, corners) in [(3, "WBGR"), (6, "BRWG"), (8, "GWRB")] {
+        let path = dir.write("scan.dng", &raw_dng(orientation, Preview::Pixels));
+        let (width, height, rgb) = preview(&path).unwrap();
+        let turned = orientation != 3;
+        let size = if turned {
+            (PREVIEW_HEIGHT / 2, PREVIEW_WIDTH / 2)
+        } else {
+            (PREVIEW_WIDTH / 2, PREVIEW_HEIGHT / 2)
+        };
+        assert_eq!((width, height), size, "orientation {orientation}");
+        assert_eq!(
+            corner_colors(width, height, &rgb),
+            corners,
+            "orientation {orientation}"
+        );
+        // The scan itself is turned the same way.
+        let scan = decode(&path).unwrap();
+        let size = if turned {
+            (RAW_HEIGHT, RAW_WIDTH)
+        } else {
+            (RAW_WIDTH, RAW_HEIGHT)
+        };
+        assert_eq!((scan.width, scan.height), size, "orientation {orientation}");
+    }
+}
+
+#[test]
 fn a_file_without_a_preview_or_that_isnt_a_raw_has_none() {
     let dir = TempDir::new("preview-missing");
-    let bare = dir.write("bare.dng", &raw_dng(1, false));
+    let bare = dir.write("bare.dng", &raw_dng(1, Preview::None));
     assert!(decode(&bare).is_ok());
     assert_eq!(preview(&bare), Err(NoPreview::Missing));
     let notes = dir.write("notes.NEF", b"not a raw file");
