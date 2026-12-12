@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "reversal-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "clap",
  "reversal-core",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "reversal-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "jpeg-decoder",
  "jpeg-encoder",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "reversal-ios"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "reversal-cli",
 ]
