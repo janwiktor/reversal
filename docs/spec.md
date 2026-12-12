@@ -235,7 +235,7 @@ The preview uses a quarter-size scan and the chosen profile's curve in ProPhoto,
 
 ### CLI
 
-`reversal convert` exposes the same adjustments as flags and takes `--roll` for several inputs, leaving out frames with no clear film unless none has any. Without `--roll`, a frame that shows no clear film converts with a guessed film base and a warning that says so, as Setup does in the page. A file that can't be read or written is reported and the others still convert; the run then ends with an error that names the files that failed, and under `--roll` such a file gets no say in the roll's film base. `reversal ui` opens the web UI on a folder. The README lists every flag.
+`reversal convert` exposes the same adjustments as flags and takes `--roll` for several inputs, leaving out frames with no clear film unless none has any. Without `--roll`, a frame that shows no clear film converts with a guessed film base and a warning that says so, as Setup does in the page. A file that can't be read, or whose DNG can't be written, is reported and the others still convert; the run then ends with an error that names the files that failed, and under `--roll` such a file gets no say in the roll's film base. What can be told before any work stops the run at once: an output folder that isn't there, or an output that would replace a source file or a file Reversal didn't write. `reversal ui` opens the web UI on a folder. The README lists every flag.
 
 ## Architecture
 

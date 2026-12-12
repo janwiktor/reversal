@@ -161,6 +161,24 @@ fn a_file_that_fails_is_named_and_the_others_still_convert() {
 }
 
 #[test]
+fn an_output_folder_that_isnt_there_stops_the_run_before_any_work() {
+    let dir = TempDir::new("no-folder");
+    let (first, last) = (dir.0.join("first.dng"), dir.0.join("last.dng"));
+    write_scan(&first, with_clear_film);
+    write_scan(&last, with_clear_film);
+    let missing = dir.0.join("not/there");
+
+    let output = reversal(&["-o", missing.to_str().unwrap()], &[&first, &last]);
+    assert!(!output.status.success());
+    let said = stderr(&output);
+    // Said once, for the folder, and not once for each file after converting it.
+    assert!(said.contains("isn't a folder"), "{said}");
+    assert!(!said.contains("files failed"), "{said}");
+    assert!(output.stdout.is_empty());
+    assert!(!missing.exists());
+}
+
+#[test]
 fn a_roll_goes_on_without_a_file_that_fails() {
     let dir = TempDir::new("roll-failures");
     let (clear, bad, tight) = (
