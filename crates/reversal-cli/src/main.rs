@@ -204,6 +204,15 @@ fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
         CompressionArg::None => reversal_core::dng::Compression::None,
     };
     let outs = pipeline::output_paths(&args.inputs, args.output.as_deref())?;
+    // A folder that isn't there would fail every file the same way, each after its whole
+    // conversion, so it's said before any work.
+    if let Some(missing) = outs.iter().map(|out| folder_of(out)).find(|f| !f.is_dir()) {
+        let said = format!(
+            "{} isn't a folder. Create it, or choose another output.",
+            missing.display()
+        );
+        return Err(said.into());
+    }
     let area_hints = Hints {
         film: match args.film {
             FilmArg::Auto => None,
@@ -237,13 +246,11 @@ fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
             );
             voters.fill(true);
         }
-        let mut bases = invert::roll_bases(&frames, &voters)
-            .unwrap_or_default()
-            .into_iter();
-        readings
-            .iter()
-            .map(|reading| reading.and_then(|_| bases.next()))
-            .collect()
+        let read: Vec<bool> = readings.iter().map(Option::is_some).collect();
+        bases_by_input(
+            &read,
+            invert::roll_bases(&frames, &voters).unwrap_or_default(),
+        )
     });
     for (i, (input, out)) in args.inputs.iter().zip(&outs).enumerate() {
         let base_rgb = match &roll_bases {
@@ -281,6 +288,23 @@ fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
         Some(summary) => Err(summary.into()),
         None => Ok(()),
     }
+}
+
+/// The folder a file is in, also for a name with no folder in front of it.
+fn folder_of(file: &Path) -> &Path {
+    match file.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    }
+}
+
+/// A roll's film bases, which come one for each frame that was read, in order, set against
+/// the run's inputs: `read` says for each input whether it was. An input that wasn't gets none.
+fn bases_by_input<T>(read: &[bool], bases: Vec<T>) -> Vec<Option<T>> {
+    let mut bases = bases.into_iter();
+    read.iter()
+        .map(|&read| if read { bases.next() } else { None })
+        .collect()
 }
 
 /// One input of a run, with what converts it.
@@ -328,7 +352,7 @@ fn convert_frame(frame: &Frame) -> Result<String, String> {
         settings.adjust.crop = Some(settings.estimate.area);
     }
     let bytes = pipeline::export(input, scan, &settings, frame.compression, out)
-        .map_err(|e| format!("{}: {e}", out.display()))?;
+        .map_err(|e| format!("{}: can't write {}: {e}", input.display(), out.display()))?;
     let film = match settings.estimate.film {
         Film::Color => "color",
         Film::Bw => "black and white",
@@ -359,6 +383,26 @@ fn failures(failed: &[&Path], total: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rolls_bases_go_to_the_inputs_that_were_read() {
+        // The second and the last of five couldn't be read: the three bases are the first,
+        // third and fourth inputs'.
+        let read = [true, false, true, true, false];
+        assert_eq!(
+            bases_by_input(&read, vec!['a', 'b', 'c']),
+            [Some('a'), None, Some('b'), Some('c'), None]
+        );
+        // No roll base could be made: every input goes without.
+        assert_eq!(bases_by_input::<char>(&[true, true], vec![]), [None, None]);
+        assert_eq!(bases_by_input::<char>(&[], vec![]), []);
+    }
+
+    #[test]
+    fn a_file_named_alone_is_in_the_folder_the_run_started_in() {
+        assert_eq!(folder_of(Path::new("x.dng")), Path::new("."));
+        assert_eq!(folder_of(Path::new("out/x.dng")), Path::new("out"));
+    }
 
     #[test]
     fn a_run_without_failures_ends_well_and_one_with_them_names_each() {
