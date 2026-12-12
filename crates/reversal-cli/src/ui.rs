@@ -755,6 +755,11 @@ impl State {
         // Its settings as they stand: an edit, or a roll's base, changes how it looks.
         let sidecar = std::fs::read(self.folder.sidecar(file)).ok();
         let shows = fingerprint(sidecar.as_deref());
+        // A frame that is or was open, drawn with these settings before: the list asks for its
+        // picture again after every save, and drawing an open frame again takes a moment.
+        if let Some((_, bytes)) = self.thumbs.get(file).filter(|(shown, _)| *shown == shows) {
+            return jpeg(bytes.clone());
+        }
         // An open frame, as its settings show it now.
         if let Some(loaded) = self.cache.get(file) {
             let settings = match &sidecar {
@@ -769,10 +774,6 @@ impl State {
             }
             self.thumbs.insert(file.to_string(), (shows, bytes.clone()));
             return jpeg(bytes);
-        }
-        // A frame that was open with these settings.
-        if let Some((_, bytes)) = self.thumbs.get(file).filter(|(shown, _)| *shown == shows) {
-            return jpeg(bytes.clone());
         }
         // A saved frame, as its DNG shows it.
         if let Some((width, height, pixels)) = dng::read_thumbnail(&listing.output_path(file)) {
