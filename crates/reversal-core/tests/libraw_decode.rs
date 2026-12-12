@@ -6,10 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use reversal_core::decode::{decode, decode_with_capture};
+use reversal_core::decode::{self, decode, decode_with_capture};
 use reversal_core::dng::{self, Compression};
 use reversal_core::image::{NRect, Rgb32};
-use reversal_core::invert::{self, Adjust, Capture, Hints, Settings};
+use reversal_core::invert::{self, Adjust, Capture, Hints, Settings, Shot, Taken};
 use reversal_core::write_positive;
 
 /// Wider than the positive's 256-pixel tiles, so a flat patch crosses the seam at x = 256.
@@ -30,6 +30,8 @@ const PATCH_DENSITY: [f32; COLUMNS * ROWS] = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2,
 /// differ in contrast, as on real film.
 const NEUTRAL_RED: [f32; 2] = [-0.15, 0.9];
 const NEUTRAL_BLUE: [f32; 2] = [0.25, 0.85];
+/// When the test file says it was taken, as EXIF writes a date and time.
+const TAKEN: &str = "2024:03:09 14:30:05";
 /// Pixels of each patch edge left out of checks: demosaicing blends across patch borders.
 const PATCH_MARGIN: usize = 6;
 /// Largest difference from the expected value, on the [0, 1] scale. Well under what any
@@ -165,9 +167,11 @@ fn raw_dng(scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
     ];
     // How the camera exposed it, where cameras record it: in an EXIF IFD after the main one.
     let exif = [
-        thousandths(33434, 5, &[250]),  // ExposureTime: 1/4 s
-        thousandths(33437, 5, &[8000]), // FNumber: f/8
-        shorts(34855, &[200]),          // ISO
+        thousandths(33434, 5, &[250]),   // ExposureTime: 1/4 s
+        thousandths(33437, 5, &[8000]),  // FNumber: f/8
+        shorts(34855, &[200]),           // ISO
+        ascii(36867, TAKEN),             // DateTimeOriginal
+        thousandths(37386, 5, &[60000]), // FocalLength: 60 mm
     ];
     let ifd_offset = HEADER_LEN + pixels.len();
     tags.push(long(34665, 0)); // ExifIFD, placed once the main IFD's size is known
@@ -279,6 +283,40 @@ fn the_capture_is_read_with_the_scan() {
         f_number: 8.0,
     };
     assert_eq!(capture, expected);
+}
+
+#[test]
+fn the_shot_is_read_as_the_file_records_it() {
+    let dir = TempDir::new("decode-shot");
+    let path = dir.write("scene.dng", &raw_dng(gray_scale));
+    let expected = Shot {
+        capture: Capture {
+            shutter_s: 0.25,
+            iso: 200.0,
+            f_number: 8.0,
+        },
+        focal_length_mm: 60.0,
+        // The camera's own clock time, whatever this computer's time zone.
+        taken: Some(Taken {
+            year: 2024,
+            month: 3,
+            day: 9,
+            hour: 14,
+            minute: 30,
+            second: 5,
+        }),
+    };
+    assert_eq!(decode::shot(&path).unwrap(), expected);
+    // The exposure is the one that comes with the scan.
+    assert_eq!(decode_with_capture(&path).unwrap().1, expected.capture);
+}
+
+#[test]
+fn the_shot_of_a_file_that_is_not_a_raw_is_an_error() {
+    let dir = TempDir::new("shot-not-raw");
+    let path = dir.write("notes.txt", b"not a raw file");
+    assert!(decode::shot(&path).is_err());
+    assert!(decode::shot(&dir.0.join("missing.NEF")).is_err());
 }
 
 #[test]
