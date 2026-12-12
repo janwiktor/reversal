@@ -109,6 +109,39 @@ struct SavedChoices {
     estimate: Option<SavedEstimate>,
 }
 
+/// A sidecar's text with its adjustments given the tone of `from`, and its color too if
+/// `color`. It's changed as JSON, and only in the adjustments that differ: whatever else it
+/// holds stays, also what another version of the model put there. A sidecar that can't be
+/// read as a frame's choices is replaced, as it is when its frame is next opened and changed.
+fn develop_copied(
+    stored: Option<&[u8]>,
+    from: &Adjust,
+    color: bool,
+) -> serde_json::Result<Vec<u8>> {
+    use serde_json::Value;
+    let readable = stored
+        .filter(|bytes| serde_json::from_slice::<SavedChoices>(bytes).is_ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+    let mut saved = readable.unwrap_or_else(|| serde_json::json!({ "model": MODEL_VERSION }));
+    let own: Adjust = saved
+        .get("adjust")
+        .and_then(|adjust| serde_json::from_value(adjust.clone()).ok())
+        .unwrap_or_default();
+    let before = serde_json::to_value(&own)?;
+    let after = serde_json::to_value(own.with_develop_of(from, color))?;
+    match saved.get_mut("adjust").and_then(Value::as_object_mut) {
+        Some(adjust) => {
+            for (name, value) in after.as_object().into_iter().flatten() {
+                if before.get(name) != Some(value) {
+                    adjust.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        None => saved["adjust"] = after,
+    }
+    serde_json::to_vec_pretty(&saved)
+}
+
 /// The film type a sidecar converts as: it can change with no choice in the hints, when a frame
 /// goes back to the detected type.
 #[derive(serde::Deserialize, Default)]
@@ -392,39 +425,45 @@ impl Folder {
     }
 
     /// Give each of `files` the tone of `from`, and its color too if `color`, see
-    /// [`Adjust::with_develop_of`]. Everything else in a frame's sidecar stays as it is. A
+    /// [`Adjust::with_develop_of`], and say how many frames that was: a frame named twice is
+    /// one. Everything else in a frame's sidecar stays as it is, see [`develop_copied`]. A
     /// frame with no sidecar gets one that holds only these choices, and is measured when
-    /// it's next opened or saved: see [`saved_settings`]. Nothing is written unless every
-    /// frame's sidecar could be prepared.
+    /// it's next opened or saved: see [`saved_settings`].
+    ///
+    /// Nothing is written unless every frame's sidecar could be read, or is known not to
+    /// exist. A write that fails names its frame, and leaves the frames before it changed.
     pub fn copy_develop(
         &self,
         from: &Adjust,
         color: bool,
         files: &[String],
-    ) -> std::io::Result<()> {
-        use serde_json::Value;
+    ) -> Result<usize, String> {
+        let mut files: Vec<&String> = files.iter().collect();
+        files.sort();
+        files.dedup();
+        if files.is_empty() {
+            return Ok(0);
+        }
         let _changing = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
         let mut sidecars = Vec::with_capacity(files.len());
-        for file in files {
+        for file in &files {
             let path = self.sidecar(file);
-            // As JSON, not as settings: an older model's sidecar keeps all it holds.
-            let mut saved = std::fs::read(&path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .filter(Value::is_object)
-                .unwrap_or_else(|| serde_json::json!({ "model": MODEL_VERSION }));
-            let own: Adjust = saved
-                .get("adjust")
-                .and_then(|adjust| serde_json::from_value(adjust.clone()).ok())
-                .unwrap_or_default();
-            saved["adjust"] = serde_json::to_value(own.with_develop_of(from, color))?;
-            sidecars.push((path, serde_json::to_vec_pretty(&saved)?));
+            // Only a sidecar that isn't there means a frame that was never opened. One that
+            // can't be read right now holds choices, and mustn't be taken for none.
+            let stored = match std::fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("{file}: {e}")),
+            };
+            let copied = develop_copied(stored.as_deref(), from, color)
+                .map_err(|e| format!("{file}: {e}"))?;
+            sidecars.push((file, path, copied));
         }
-        std::fs::create_dir_all(&self.out_dir)?;
-        for (path, bytes) in sidecars {
-            reversal_core::write_atomic(&path, &bytes)?;
+        std::fs::create_dir_all(&self.out_dir).map_err(|e| e.to_string())?;
+        for (file, path, bytes) in sidecars {
+            reversal_core::write_atomic(&path, &bytes).map_err(|e| format!("{file}: {e}"))?;
         }
-        Ok(())
+        Ok(files.len())
     }
 
     fn write_settings(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
@@ -841,6 +880,68 @@ mod tests {
         let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
         let (now, warning) = saved_settings(&sidecar, &auto, &small);
         assert_eq!((now.adjust.exposure, warning), (-5.0, None));
+        // So is one that is JSON, but not a frame's choices: its frame opens with defaults.
+        let odd = json!({ "model": 7, "estimate": "broken", "adjust": { "rotate": 1 } });
+        std::fs::write(folder.sidecar("b.NEF"), odd.to_string()).unwrap();
+        folder.copy_develop(&from, true, &files[1..]).unwrap();
+        let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
+        let (now, warning) = saved_settings(&sidecar, &auto, &small);
+        assert_eq!((now.adjust.exposure, warning), (-5.0, None));
+    }
+
+    #[test]
+    fn copied_adjustments_change_only_what_differs_in_a_sidecar() {
+        let temp = TempFolder::new("copy-keys");
+        let folder = &temp.0;
+        let from = Adjust {
+            exposure: 30.0,
+            straighten: 2.0,
+            ..Adjust::default()
+        };
+        // What a later version might add, here and inside the adjustments, and a value
+        // written as its text has it.
+        let stored = r#"{ "model": 7, "later": [1, 2], "adjust": { "contrast": 0.1, "rotate": 3, "vignette": 12.0 } }"#;
+        std::fs::create_dir_all(&folder.out_dir).unwrap();
+        std::fs::write(folder.sidecar("a.NEF"), stored).unwrap();
+        // Named twice, a frame is one.
+        let files = ["a.NEF".to_string(), "a.NEF".to_string()];
+        assert_eq!(folder.copy_develop(&from, true, &files), Ok(1));
+        let text = std::fs::read_to_string(folder.sidecar("a.NEF")).unwrap();
+        let now: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(now["later"], json!([1, 2]));
+        assert_eq!(now["adjust"]["vignette"], json!(12.0));
+        assert_eq!(now["adjust"]["rotate"], json!(3));
+        assert_eq!(now["adjust"]["exposure"], json!(30.0));
+        // The source's contrast is 0, so the frame's own goes; its geometry stays out of it.
+        assert_eq!(now["adjust"]["contrast"], json!(0.0));
+        assert_eq!(now["adjust"].get("straighten"), None);
+        // An adjustment that didn't change keeps its text.
+        std::fs::write(folder.sidecar("a.NEF"), stored).unwrap();
+        let same_contrast = Adjust {
+            contrast: 0.1,
+            ..from.clone()
+        };
+        folder.copy_develop(&same_contrast, true, &files).unwrap();
+        let text = std::fs::read_to_string(folder.sidecar("a.NEF")).unwrap();
+        assert!(text.contains("\"contrast\": 0.1,"), "{text}");
+    }
+
+    #[test]
+    fn a_copy_that_cant_read_a_sidecar_changes_no_frame() {
+        let temp = TempFolder::new("copy-unread");
+        let folder = &temp.0;
+        let from = Adjust {
+            exposure: 30.0,
+            ..Adjust::default()
+        };
+        assert_eq!(folder.copy_develop(&from, true, &[]), Ok(0));
+        // A sidecar that's there but can't be read, here because it's a folder: its frame
+        // has choices that mustn't be taken for none. The error names it.
+        std::fs::create_dir_all(folder.sidecar("b.NEF")).unwrap();
+        let files = ["a.NEF", "b.NEF", "c.NEF"].map(String::from);
+        let failed = folder.copy_develop(&from, true, &files).unwrap_err();
+        assert!(failed.starts_with("b.NEF: "), "{failed}");
+        assert!(!folder.sidecar("a.NEF").exists() && !folder.sidecar("c.NEF").exists());
     }
 
     fn small_scan() -> Rgb32 {
