@@ -10,6 +10,7 @@ pub mod color;
 #[cfg(feature = "libraw")]
 pub mod decode;
 pub mod dng;
+pub mod embedded;
 pub mod image;
 pub mod invert;
 pub mod ljpeg;
