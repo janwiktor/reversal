@@ -72,7 +72,8 @@ comparison, not across comparisons.
 ### Step 1: Decode
 
 LibRaw (LibRaw LLC, n.d.) reads camera raw and DNG files (NEF, CR2, CR3, ARW, RAF, RW2, ORF, PEF and
-others) into linear camera RGB at 16 bits, with AHD demosaicing and gamma 1. Nothing that renders
+others) into linear camera RGB at 16 bits, with AHD demosaicing and gamma 1. An X-Trans sensor's
+mosaic is demosaiced with one pass of the Markesteijn method. Nothing that renders
 color is applied: no camera matrix, no automatic brightness, and all channel multipliers are 1. The
 camera's color profile describes scenes, not dye layers, so it is not used. The decoder's scaling
 is fixed, so every frame of a roll is decoded to the same levels and frames stay comparable. Each
