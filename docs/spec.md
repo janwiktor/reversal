@@ -124,7 +124,7 @@ Measurement runs on the scan downsampled by 4. Pixels of light through holes and
 
 Exposure and color balance go into the pixels. Tone shaping goes into the profile curve, so it stays adjustable in a raw editor and never costs stored data.
 
-A settings file records a model version. When the model changes, older settings keep the user's choices and are measured again, with a warning.
+A settings file records a model version. When the model changes, older settings keep the user's choices and are measured again, with a warning. A settings file can also hold the user's choices alone, as when adjustments are copied to a frame that was never opened: the frame is measured when it's next opened or saved, with nothing to warn of.
 
 ## Controls and workflow
 
