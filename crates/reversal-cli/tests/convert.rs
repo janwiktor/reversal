@@ -122,4 +122,18 @@ fn a_roll_says_its_own_and_not_each_frames() {
         "{}",
         stderr(&output)
     );
+
+    // A roll with no clear film on any frame says so once, for the roll, and not again for
+    // each frame.
+    let other = dir.0.join("other.dng");
+    write_scan(&other, |x, y| picture_only(x + 3, y + 5));
+    let output = reversal(&["--roll"], &[&tight, &other]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert_eq!(said.matches("no clear film").count(), 1, "{said}");
+    assert!(said.contains("on any frame"), "{said}");
+    assert!(
+        !said.contains("tight.dng") && !said.contains("other.dng"),
+        "{said}"
+    );
 }
