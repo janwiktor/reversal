@@ -51,6 +51,7 @@ The output is a 16-bit, scene-linear LinearRaw DNG in linear Rec.2020, with loss
 | Crop | Entire scan unless the user crops | Keeps rebate and holder by default |
 | Previews | 256 px thumbnail, 1024 px sRGB JPEG | Fast browsing |
 | Metadata | Source file name and all settings in XMP | The conversion can be repeated |
+| Scan data | The scan's date, shutter time, aperture, ISO and focal length in EXIF, and its file name in OriginalRawFileName | Positives sort and search like their scans |
 
 ### Exposure and profiles
 
@@ -295,7 +296,7 @@ What the free version leaves out stays on the start screen, each with a lock, an
 - **Cameras:** tested only with Nikon D5100 scans. Others LibRaw reads should open, but the crosstalk correction was fitted to this camera and one light source.
 - **Full strips:** the centered area doesn't suit them, so set a custom measured area and crop there.
 - **Film base:** detection reports no clear film on scans with little or no visible edge, and can miss an uneven one. Set a custom film base, or match it across the roll.
-- **Metadata:** camera EXIF isn't copied to the DNG.
+- **Metadata:** of the scan's EXIF, the DNG keeps the date, exposure and focal length. The camera's and lens's names, the location and the rest aren't copied. The date is when the film was scanned, not when the picture was taken: the one date LibRaw reads from the file, so a date edited into the scan afterwards may not be it. A value no tag holds is left out, such as an ISO above 65535, and so is the date of a Canon CRW, which LibRaw reads in a way that depends on the computer's time zone. A scan made in the hour that the clocks of the computer's time zone skip when summer time starts gets a date an hour off there.
 - **Mac app:** Apple Silicon only, and it can't read DNGs with lossy JPEG compression.
 
 [GitHub issues](https://github.com/janwiktor/reversal/issues) track which of these may change.

@@ -3,7 +3,8 @@
 //! Minimal writer for positive LinearRaw DNGs.
 //!
 //! Layout: IFD0 = 8-bit RGB thumbnail + DNG-level tags (color, profiles, XMP);
-//! SubIFD 0 = the 16-bit LinearRaw image; SubIFD 1 = an sRGB JPEG preview.
+//! SubIFD 0 = the 16-bit LinearRaw image; SubIFD 1 = an sRGB JPEG preview; an EXIF IFD
+//! says how and when the scan was taken, where its file does.
 //! Frame white is stored at `STORE_SCALE`, so highlights above it survive as recoverable
 //! headroom, and each profile's tone curve maps the whole stored range to the display.
 //! `BaselineExposure` stays 0: renderers treat data above display white differently, so the
@@ -42,6 +43,16 @@ pub struct Profile {
     pub saturation: f32,
 }
 
+/// The scan a positive was made from, for the positive to name and describe. An empty name
+/// and a shot with nothing recorded leave nothing in the file.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Source<'a> {
+    /// Its file's name, without the folder.
+    pub name: &'a str,
+    /// What its file records about the shot.
+    pub shot: crate::invert::Shot,
+}
+
 pub struct DngOptions<'a> {
     pub compression: Compression,
     /// Main profile: what the file opens with (and what Apple Photos applies).
@@ -59,8 +70,11 @@ enum Val {
     Short(Vec<u16>),
     Long(Vec<u32>),
     Rational(Vec<f64>),
+    /// One RATIONAL with its numerator and denominator as given.
+    Fraction(u32, u32),
     SRational(Vec<f64>),
     Float(Vec<f32>),
+    Undefined(Vec<u8>),
 }
 
 struct Tag(u16, Val);
@@ -108,6 +122,7 @@ impl Val {
                     })
                     .collect(),
             ),
+            Val::Fraction(n, d) => (5, 1, [n.to_le_bytes(), d.to_le_bytes()].concat()),
             Val::SRational(v) => (
                 10,
                 v.len() as u32,
@@ -123,6 +138,7 @@ impl Val {
                 v.len() as u32,
                 v.iter().flat_map(|x| x.to_le_bytes()).collect(),
             ),
+            Val::Undefined(v) => (7, v.len() as u32, v.clone()),
         }
     }
 }
@@ -176,6 +192,58 @@ impl Buf {
         self.data.extend_from_slice(&extra);
         start as u32
     }
+}
+
+/// A shutter time as cameras write it: 1/n where it is one, such as 1/40, and a reduced
+/// fraction otherwise, such as 2/5 or 2/1.
+fn shutter_fraction(seconds: f32) -> (u32, u32) {
+    let seconds = f64::from(seconds);
+    let per_second = 1.0 / seconds;
+    if seconds < 1.0 && (per_second - per_second.round()).abs() < 1e-3 * per_second {
+        return (1, per_second.round().min(f64::from(u32::MAX)) as u32);
+    }
+    // Past what a numerator over a million holds, whole seconds.
+    if seconds >= 4000.0 {
+        return (seconds.round().min(f64::from(u32::MAX)) as u32, 1);
+    }
+    let (n, d) = rational(seconds);
+    (n as u32, d as u32)
+}
+
+/// The EXIF tags for what the scan's file records about the shot, or none where it records
+/// nothing.
+fn exif_tags(shot: &crate::invert::Shot) -> Vec<Tag> {
+    let mut tags = Vec::new();
+    let capture = &shot.capture;
+    if capture.shutter_s > 0.0 {
+        let (n, d) = shutter_fraction(capture.shutter_s);
+        tags.push(Tag(33434, Val::Fraction(n, d))); // ExposureTime
+    }
+    // An f-number no lens has would be a misread one, and past a few thousand it wouldn't fit.
+    if capture.f_number > 0.0 && capture.f_number < 1000.0 {
+        tags.push(Tag(33437, Val::Rational(vec![f64::from(capture.f_number)])));
+        // FNumber
+    }
+    // The tag holds 16 bits. No scan needs a higher ISO.
+    if capture.iso >= 0.5 && capture.iso < 65535.5 {
+        tags.push(Tag(34855, Val::Short(vec![capture.iso.round() as u16]))); // ISO
+    }
+    if let Some(t) = shot.taken {
+        let (y, mo, d, h, mi, sec) = (t.year, t.month, t.day, t.hour, t.minute, t.second);
+        let text = format!("{y:04}:{mo:02}:{d:02} {h:02}:{mi:02}:{sec:02}");
+        // The same moment for both: the scan is when the picture became a file, and LibRaw
+        // reads one time for it, see `decode::shot`.
+        tags.push(Tag(36867, Val::Ascii(text.clone()))); // DateTimeOriginal
+        tags.push(Tag(36868, Val::Ascii(text))); // DateTimeDigitized
+    }
+    if shot.focal_length_mm > 0.0 && shot.focal_length_mm < 4000.0 {
+        let focal_length = f64::from(shot.focal_length_mm);
+        tags.push(Tag(37386, Val::Rational(vec![focal_length]))); // FocalLength
+    }
+    if !tags.is_empty() {
+        tags.push(Tag(36864, Val::Undefined(b"0230".to_vec()))); // ExifVersion
+    }
+    tags
 }
 
 /// Tags of a profile, the same whether it's the main one or an extra one.
@@ -291,6 +359,12 @@ fn write_pixels(buf: &mut Buf, img: &Rgb32, compression: Compression) -> Vec<Tag
 
 /// Encode a positive (scene-linear Rec.2020, frame white ≈ 1, geometry applied) as DNG bytes.
 pub fn encode(img: &Rgb32, opts: &DngOptions) -> Vec<u8> {
+    encode_from(img, opts, &Source::default())
+}
+
+/// [`encode`], for a positive that names the scan it came from and says what that scan's file
+/// records about the shot.
+pub fn encode_from(img: &Rgb32, opts: &DngOptions, source: &Source) -> Vec<u8> {
     // Room for the pixels uncompressed, asked for once: growing by doubling would copy the file
     // several times over, and memory that's never written to costs nothing.
     let mut data = Vec::with_capacity(img.data.len() * 2 + (1 << 20));
@@ -342,6 +416,9 @@ pub fn encode(img: &Rgb32, opts: &DngOptions) -> Vec<u8> {
         .map(|p| buf.blob(&profile_blob(p)))
         .collect();
 
+    let exif = exif_tags(&source.shot);
+    let exif_ifd = (!exif.is_empty()).then(|| buf.ifd(exif));
+
     let mut tags = profile_tags(&opts.profile);
     tags.extend([
         Tag(254, Val::Long(vec![1])), // IFD0 = thumbnail
@@ -371,6 +448,14 @@ pub fn encode(img: &Rgb32, opts: &DngOptions) -> Vec<u8> {
     if let Some(xmp) = opts.xmp {
         tags.push(Tag(700, Val::Byte(xmp.as_bytes().to_vec())));
     }
+    if let Some(exif_ifd) = exif_ifd {
+        tags.push(Tag(34665, Val::Long(vec![exif_ifd]))); // ExifIFD
+    }
+    if !source.name.is_empty() {
+        // As bytes, which may hold any UTF-8 name, and end with a NUL.
+        let name = [source.name.as_bytes(), &[0]].concat();
+        tags.push(Tag(50827, Val::Byte(name))); // OriginalRawFileName
+    }
     let ifd0 = buf.ifd(tags);
     buf.data[4..8].copy_from_slice(&ifd0.to_le_bytes());
     buf.data
@@ -378,6 +463,11 @@ pub fn encode(img: &Rgb32, opts: &DngOptions) -> Vec<u8> {
 
 pub fn write(path: &Path, img: &Rgb32, opts: &DngOptions) -> io::Result<()> {
     crate::write_atomic(path, &encode(img, opts))
+}
+
+/// [`write`], for a positive that names its scan: see [`encode_from`].
+pub fn write_from(path: &Path, img: &Rgb32, opts: &DngOptions, source: &Source) -> io::Result<()> {
+    crate::write_atomic(path, &encode_from(img, opts, source))
 }
 
 /// Whether the file at `path` is a positive this writer produced: a little-endian TIFF whose
@@ -556,6 +646,142 @@ mod tests {
             .unwrap();
         let off = u32_at(&b, ifd0 + 2 + 12 * e + 8) as usize;
         assert_eq!(&b[off..off + 4], b"IIRC");
+    }
+
+    /// The entries of the IFD at `ifd`: each tag with its type, count and the offset of its
+    /// value, which is the entry's own last four bytes when the value fits there.
+    fn entries(b: &[u8], ifd: usize) -> Vec<(u16, u16, usize, usize)> {
+        (0..u16_at(b, ifd) as usize)
+            .map(|i| {
+                let at = ifd + 2 + 12 * i;
+                let (kind, count) = (u16_at(b, at + 2), u32_at(b, at + 4) as usize);
+                let size = count * [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4][kind as usize];
+                let value = if size <= 4 {
+                    at + 8
+                } else {
+                    u32_at(b, at + 8) as usize
+                };
+                (u16_at(b, at), kind, count, value)
+            })
+            .collect()
+    }
+
+    /// A small positive that names `source` as its scan.
+    fn encoded_from(source: &Source) -> Vec<u8> {
+        let opts = DngOptions {
+            compression: Compression::None,
+            profile: render::profile(render::Look::Neutral, render::Tone::default(), Film::Color),
+            extra_profiles: vec![],
+            xmp: None,
+            software: "test",
+        };
+        encode_from(&Rgb32::new(8, 8), &opts, source)
+    }
+
+    #[test]
+    fn the_scan_is_named_and_its_shot_written_as_exif() {
+        use crate::invert::{Capture, Shot, Taken};
+        let shot = Shot {
+            capture: Capture {
+                shutter_s: 0.025,
+                iso: 100.0,
+                f_number: 9.0,
+            },
+            focal_length_mm: 60.0,
+            taken: Some(Taken {
+                year: 2026,
+                month: 11,
+                day: 2,
+                hour: 20,
+                minute: 0,
+                second: 26,
+            }),
+        };
+        let name = "_DSC5384.NEF";
+        let b = encoded_from(&Source { name, shot });
+        let ifd0 = entries(&b, u32_at(&b, 4) as usize);
+        let find = |ifd: &[(u16, u16, usize, usize)], tag: u16| {
+            *ifd.iter()
+                .find(|e| e.0 == tag)
+                .unwrap_or_else(|| panic!("no tag {tag}"))
+        };
+        // OriginalRawFileName: the name's bytes and a NUL.
+        let (_, kind, count, at) = find(&ifd0, 50827);
+        assert_eq!((kind, count), (1, name.len() + 1));
+        assert_eq!(&b[at..at + count], [name.as_bytes(), &[0]].concat());
+
+        let (_, kind, count, at) = find(&ifd0, 34665);
+        assert_eq!((kind, count), (4, 1));
+        let exif = entries(&b, u32_at(&b, at) as usize);
+        assert!(exif.windows(2).all(|w| w[0].0 < w[1].0), "tags sorted");
+        let fraction = |tag: u16| {
+            let (_, kind, count, at) = find(&exif, tag);
+            assert_eq!((kind, count), (5, 1), "tag {tag}");
+            (u32_at(&b, at), u32_at(&b, at + 4))
+        };
+        assert_eq!(fraction(33434), (1, 40)); // ExposureTime
+        assert_eq!(fraction(33437), (9, 1)); // FNumber
+        assert_eq!(fraction(37386), (60, 1)); // FocalLength
+        let (_, kind, count, at) = find(&exif, 34855);
+        assert_eq!((kind, count, u16_at(&b, at)), (3, 1, 100)); // ISO
+        let (_, kind, count, at) = find(&exif, 36864);
+        assert_eq!((kind, count, &b[at..at + 4]), (7, 4, &b"0230"[..])); // ExifVersion
+        for tag in [36867, 36868] {
+            let (_, kind, count, at) = find(&exif, tag);
+            assert_eq!((kind, count), (2, 20), "tag {tag}");
+            assert_eq!(&b[at..at + 20], b"2026:11:02 20:00:26\0");
+        }
+    }
+
+    #[test]
+    fn a_scan_that_records_nothing_leaves_no_exif() {
+        let none = encoded_from(&Source::default());
+        let ifd0 = entries(&none, u32_at(&none, 4) as usize);
+        assert!(ifd0.iter().all(|e| e.0 != 34665 && e.0 != 50827));
+        // What a file doesn't record is left out, tag by tag.
+        let shot = crate::invert::Shot {
+            focal_length_mm: 50.0,
+            ..Default::default()
+        };
+        let b = encoded_from(&Source { name: "", shot });
+        let ifd0 = entries(&b, u32_at(&b, 4) as usize);
+        let at = ifd0.iter().find(|e| e.0 == 34665).expect("an EXIF IFD").3;
+        let tags: Vec<u16> = entries(&b, u32_at(&b, at) as usize)
+            .iter()
+            .map(|e| e.0)
+            .collect();
+        assert_eq!(tags, [36864, 37386]);
+        // So is a number no tag or lens could hold: an ISO past 16 bits, a focal length or
+        // an f-number in the thousands.
+        let shot = crate::invert::Shot {
+            capture: crate::invert::Capture {
+                shutter_s: 0.5,
+                iso: 102_400.0,
+                f_number: 20_000.0,
+            },
+            focal_length_mm: 4000.0,
+            taken: None,
+        };
+        let b = encoded_from(&Source { name: "", shot });
+        let ifd0 = entries(&b, u32_at(&b, 4) as usize);
+        let at = ifd0.iter().find(|e| e.0 == 34665).expect("an EXIF IFD").3;
+        let tags: Vec<u16> = entries(&b, u32_at(&b, at) as usize)
+            .iter()
+            .map(|e| e.0)
+            .collect();
+        assert_eq!(tags, [33434, 36864]);
+    }
+
+    #[test]
+    fn shutter_times_are_written_the_way_cameras_write_them() {
+        assert_eq!(shutter_fraction(1.0 / 3.0), (1, 3));
+        assert_eq!(shutter_fraction(0.030303031), (1, 33));
+        assert_eq!(shutter_fraction(1.0 / 8000.0), (1, 8000));
+        assert_eq!(shutter_fraction(0.4), (2, 5));
+        assert_eq!(shutter_fraction(1.0), (1, 1));
+        assert_eq!(shutter_fraction(2.5), (5, 2));
+        assert_eq!(shutter_fraction(30.0), (30, 1));
+        assert_eq!(shutter_fraction(86400.0), (86400, 1));
     }
 
     #[test]
