@@ -77,7 +77,8 @@ color is applied: no camera matrix, no automatic brightness, and all channel mul
 camera's color profile describes scenes, not dye layers, so it is not used. The decoder's scaling
 is fixed, so every frame of a roll is decoded to the same levels and frames stay comparable. Each
 frame's shutter time, ISO and aperture are read too, for sharing a film base across a roll. The
-file's date and focal length are read with them, and all five are written to the DNG's EXIF.
+file's date and focal length are read with them, and the five are written to the DNG's EXIF,
+each where the file records it.
 
 The camera's own channel sensitivities therefore define density here. Film work otherwise measures
 density through standardized spectral responses, such as Status M (International Organization for

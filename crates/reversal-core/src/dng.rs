@@ -219,7 +219,8 @@ fn exif_tags(shot: &crate::invert::Shot) -> Vec<Tag> {
         let (n, d) = shutter_fraction(capture.shutter_s);
         tags.push(Tag(33434, Val::Fraction(n, d))); // ExposureTime
     }
-    if capture.f_number > 0.0 {
+    // An f-number no lens has would be a misread one, and past a few thousand it wouldn't fit.
+    if capture.f_number > 0.0 && capture.f_number < 1000.0 {
         tags.push(Tag(33437, Val::Rational(vec![f64::from(capture.f_number)])));
         // FNumber
     }
@@ -230,8 +231,8 @@ fn exif_tags(shot: &crate::invert::Shot) -> Vec<Tag> {
     if let Some(t) = shot.taken {
         let (y, mo, d, h, mi, sec) = (t.year, t.month, t.day, t.hour, t.minute, t.second);
         let text = format!("{y:04}:{mo:02}:{d:02} {h:02}:{mi:02}:{sec:02}");
-        // The same moment for both: the scan is when the picture became a file, and it's the
-        // date the scan's own file gives as its original.
+        // The same moment for both: the scan is when the picture became a file, and LibRaw
+        // reads one time for it, see `decode::shot`.
         tags.push(Tag(36867, Val::Ascii(text.clone()))); // DateTimeOriginal
         tags.push(Tag(36868, Val::Ascii(text))); // DateTimeDigitized
     }
@@ -750,6 +751,25 @@ mod tests {
             .map(|e| e.0)
             .collect();
         assert_eq!(tags, [36864, 37386]);
+        // So is a number no tag or lens could hold: an ISO past 16 bits, a focal length or
+        // an f-number in the thousands.
+        let shot = crate::invert::Shot {
+            capture: crate::invert::Capture {
+                shutter_s: 0.5,
+                iso: 102_400.0,
+                f_number: 20_000.0,
+            },
+            focal_length_mm: 4000.0,
+            taken: None,
+        };
+        let b = encoded_from(&Source { name: "", shot });
+        let ifd0 = entries(&b, u32_at(&b, 4) as usize);
+        let at = ifd0.iter().find(|e| e.0 == 34665).expect("an EXIF IFD").3;
+        let tags: Vec<u16> = entries(&b, u32_at(&b, at) as usize)
+            .iter()
+            .map(|e| e.0)
+            .collect();
+        assert_eq!(tags, [33434, 36864]);
     }
 
     #[test]

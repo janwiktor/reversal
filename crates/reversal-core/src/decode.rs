@@ -225,6 +225,12 @@ pub fn shot(path: &Path) -> Result<Shot, DecodeError> {
 
 /// [`decode`], and how the camera exposed the scan, as the file records it.
 pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError> {
+    decode_with_shot(path).map(|(scan, shot)| (scan, shot.capture))
+}
+
+/// [`decode`], and what the file records about the shot, as [`shot`] reads it: both from
+/// opening the file once.
+pub fn decode_with_shot(path: &Path) -> Result<(Rgb32, Shot), DecodeError> {
     let _one_at_a_time = DECODING.lock().unwrap_or_else(|e| e.into_inner());
     let c_path = CString::new(path_bytes(path))
         .map_err(|_| DecodeError("path contains a NUL byte".into()))?;
@@ -246,8 +252,10 @@ pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError>
             libraw_set_user_mul(lr, i, 1.0);
         }
         check(libraw_open_file(lr, c_path.as_ptr()), "open")?;
-        let other = libraw_get_imgother(lr);
-        let capture = shot_of(other.as_ref()).capture;
+        let mut shot = shot_of(libraw_get_imgother(lr).as_ref());
+        if is_crw(path) {
+            shot.taken = None;
+        }
         check(libraw_unpack(lr), "unpack")?;
         check(libraw_dcraw_process(lr), "process")?;
         let mut err = 0;
@@ -281,7 +289,7 @@ pub fn decode_with_capture(path: &Path) -> Result<(Rgb32, Capture), DecodeError>
                     height: h,
                     data,
                 },
-                capture,
+                shot,
             ))
         };
         libraw_dcraw_clear_mem(img);
