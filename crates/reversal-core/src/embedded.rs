@@ -12,12 +12,38 @@ pub type Rgb8 = (usize, usize, Vec<u8>);
 /// The most memory a decoded preview may take.
 const MAX_DECODED_BYTES: usize = 64 << 20;
 
+/// The most pixels a preview may say it has: more than any camera's scan. A JPEG's header can
+/// claim 65535 pixels each way whatever the file's size, and decoding goes by the claim.
+const MAX_PIXELS: usize = 200_000_000;
+
+/// The same for a progressive JPEG, which is held whole in memory, at six bytes a pixel, before
+/// it can be made smaller. Cameras store baseline previews, so little is lost by the lower limit.
+const MAX_PROGRESSIVE_PIXELS: usize = 16_000_000;
+
+/// Whether a JPEG that says it's this large is decoded at all.
+fn worth_decoding(width: u16, height: u16, progressive: bool) -> bool {
+    let pixels = usize::from(width) * usize::from(height);
+    let most = if progressive {
+        MAX_PROGRESSIVE_PIXELS
+    } else {
+        MAX_PIXELS
+    };
+    (1..=most).contains(&pixels)
+}
+
 /// A JPEG preview with its long side at most `long_side` pixels, turned the way its EXIF
-/// says it's seen. `None` for what isn't a JPEG this can show: a broken one, or CMYK.
+/// says it's seen. `None` for what isn't a JPEG this can show: a broken one, CMYK, or one
+/// that claims a size no preview has.
 pub fn from_jpeg(jpeg: &[u8], long_side: usize) -> Option<Rgb8> {
     let mut decoder = jpeg_decoder::Decoder::new(jpeg);
-    // Far more than a preview decoded this small needs. It keeps a file that claims a huge
-    // picture from asking for gigabytes.
+    // The size is checked on the header, before anything is decoded: the decoder's own limit
+    // below only counts what it hands back, after the work and the memory were spent.
+    decoder.read_info().ok()?;
+    let claimed = decoder.info()?;
+    let progressive = claimed.coding_process == jpeg_decoder::CodingProcess::DctProgressive;
+    if !worth_decoding(claimed.width, claimed.height, progressive) {
+        return None;
+    }
     decoder.set_max_decoding_buffer_size(MAX_DECODED_BYTES);
     // Decoded at an eighth, a quarter or half the size where that's still large enough: a
     // preview can be as large as the scan, and only a few hundred pixels are wanted.
@@ -39,9 +65,17 @@ pub fn from_jpeg(jpeg: &[u8], long_side: usize) -> Option<Rgb8> {
     )
 }
 
-/// An 8-bit RGB preview with its long side at most `long_side` pixels.
-pub fn from_rgb8(width: usize, height: usize, rgb: &[u8], long_side: usize) -> Option<Rgb8> {
-    small(width, height, rgb, long_side, 1)
+/// An 8-bit RGB preview with its long side at most `long_side` pixels, turned as EXIF
+/// `orientation` says it's seen: plain pixels carry no orientation of their own, so it's the
+/// one of the file they came from.
+pub fn from_rgb8(
+    width: usize,
+    height: usize,
+    rgb: &[u8],
+    long_side: usize,
+    orientation: u16,
+) -> Option<Rgb8> {
+    small(width, height, rgb, long_side, orientation)
 }
 
 /// The image made small, then turned as EXIF `orientation` says it's seen.
@@ -238,8 +272,8 @@ mod tests {
         assert_eq!(from_jpeg(b"not a jpeg", 256), None);
         let jpeg = render::jpeg(&corners(64, 48), 64, 48, 95);
         assert_eq!(from_jpeg(&jpeg[..jpeg.len() / 2], 256), None);
-        assert_eq!(from_rgb8(4, 4, &[0; 10], 256), None);
-        assert_eq!(from_rgb8(0, 4, &[], 256), None);
+        assert_eq!(from_rgb8(4, 4, &[0; 10], 256, 1), None);
+        assert_eq!(from_rgb8(0, 4, &[], 256, 1), None);
         // EXIF cut short, or pointing past its end, is no orientation, not a failure.
         assert_eq!(exif_orientation(b"II*\0"), None);
         assert_eq!(exif_orientation(b"II*\0\xff\xff\xff\xff"), None);
@@ -247,9 +281,29 @@ mod tests {
     }
 
     #[test]
-    fn a_bitmap_preview_is_made_small_too() {
-        let preview = from_rgb8(600, 400, &corners(600, 400), 256).unwrap();
+    fn a_bitmap_preview_is_made_small_and_turned_too() {
+        let preview = from_rgb8(600, 400, &corners(600, 400), 256, 1).unwrap();
         assert_eq!((preview.0, preview.1), (200, 133));
         assert_eq!(corner_colors(&preview), "RGBW");
+        let preview = from_rgb8(600, 400, &corners(600, 400), 256, 6).unwrap();
+        assert_eq!((preview.0, preview.1), (133, 200));
+        assert_eq!(corner_colors(&preview), "BRWG");
+    }
+
+    #[test]
+    fn a_jpeg_that_claims_a_size_no_preview_has_isnt_decoded() {
+        // A camera's largest scans pass, as baseline JPEGs.
+        assert!(worth_decoding(14204, 10652, false));
+        assert!(!worth_decoding(65535, 65535, false));
+        assert!(!worth_decoding(0, 48, false));
+        // A progressive one is held whole before it's made smaller, so it has to be smaller.
+        assert!(worth_decoding(4000, 3000, true));
+        assert!(!worth_decoding(8192, 8192, true));
+        // A small file whose header says 65535 each way: the frame header's height and
+        // width follow its marker, length and precision.
+        let mut jpeg = render::jpeg(&corners(64, 48), 64, 48, 95);
+        let frame = jpeg.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+        jpeg[frame + 5..frame + 9].copy_from_slice(&[0xff; 4]);
+        assert_eq!(from_jpeg(&jpeg, 256), None);
     }
 }
