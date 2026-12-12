@@ -518,6 +518,52 @@ pub fn is_reversal_positive(path: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// The thumbnail of the positive at `path`, as this writer stores it in the first IFD: its
+/// width, height and 8-bit RGB pixels, rendered with the main profile. `None` for a file that
+/// isn't there, isn't a TIFF, or keeps its thumbnail another way, as another camera's DNG may.
+pub fn read_thumbnail(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
+    /// A thumbnail is [`THUMB_LONG_SIDE`] at most. A file that claims more isn't ours.
+    const MAX_SIDE: usize = 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header).ok()?;
+    if header[..4] != *b"II*\0" {
+        return None;
+    }
+    let ifd = u32::from_le_bytes(header[4..8].try_into().expect("4 bytes"));
+    let mut count = [0u8; 2];
+    file.seek(SeekFrom::Start(ifd as u64)).ok()?;
+    file.read_exact(&mut count).ok()?;
+    let mut entries = vec![0u8; u16::from_le_bytes(count) as usize * 12];
+    file.read_exact(&mut entries).ok()?;
+    // The first value of a tag, where it's one SHORT or LONG held in the entry itself.
+    let value = |tag: u16| {
+        entries.as_chunks::<12>().0.iter().find_map(|entry| {
+            let kind = u16::from_le_bytes([entry[2], entry[3]]);
+            let one = u32::from_le_bytes(entry[4..8].try_into().expect("4 bytes")) == 1;
+            let found = u16::from_le_bytes([entry[0], entry[1]]) == tag && one;
+            match kind {
+                3 if found => Some(u16::from_le_bytes([entry[8], entry[9]]) as usize),
+                4 if found => {
+                    Some(u32::from_le_bytes(entry[8..12].try_into().expect("4 bytes")) as usize)
+                }
+                _ => None,
+            }
+        })
+    };
+    let (width, height) = (value(256)?, value(257)?);
+    // Uncompressed RGB in one strip, three samples a pixel.
+    let plain = value(259)? == 1 && value(262)? == 2 && value(277)? == 3;
+    let sized = (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height);
+    if !plain || !sized || value(279)? != width * height * 3 {
+        return None;
+    }
+    let mut pixels = vec![0u8; width * height * 3];
+    file.seek(SeekFrom::Start(value(273)? as u64)).ok()?;
+    file.read_exact(&mut pixels).ok()?;
+    Some((width, height, pixels))
+}
+
 /// Share of pixels in a positive above what the DNG can store.
 pub fn clipped_share(positive: &Rgb32) -> f64 {
     let clipped = positive
@@ -704,6 +750,26 @@ mod tests {
             .unwrap();
         let off = u32_at(&b, ifd0 + 2 + 12 * e + 8) as usize;
         assert_eq!(&b[off..off + 4], b"IIRC");
+
+        // The thumbnail reads back from the file as it was rendered.
+        let dir = std::env::temp_dir().join(format!("reversal-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.dng");
+        std::fs::write(&path, &b).unwrap();
+        let small = img.fit(THUMB_LONG_SIDE);
+        let expected = render::to_srgb8(&small, &opts.profile);
+        let thumbnail = read_thumbnail(&path);
+        assert_eq!(thumbnail, Some((small.width, small.height, expected)));
+        // Nothing there, not a TIFF, and a TIFF cut short before its thumbnail's pixels.
+        assert_eq!(read_thumbnail(&dir.join("missing.dng")), None);
+        std::fs::write(dir.join("notes.dng"), b"not a positive at all").unwrap();
+        assert_eq!(read_thumbnail(&dir.join("notes.dng")), None);
+        // The first IFD is the last thing written, so it's all that follows the header here.
+        let mut cut = b"II*\0\x08\0\0\0".to_vec();
+        cut.extend_from_slice(&b[ifd0..]);
+        std::fs::write(dir.join("cut.dng"), &cut).unwrap();
+        assert_eq!(read_thumbnail(&dir.join("cut.dng")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The entries of the IFD at `ifd`: each tag with its type, count and the offset of its

@@ -272,6 +272,8 @@ The pipeline is per-pixel and runs in plain Rust. GPU work remains an untried op
 | One pass of the X-Trans demosaic in place of three, on three 24-megapixel RAFs: two color negatives and one black and white | On 4 cores with the apps' LibRaw, a save from 16.5 s to 8.3 s. In the picture the positives differ by a fifth to a third of the pixel-to-pixel grain in each channel, and crops at 400% look the same. The film base moves by under 0.2% and the gray curves' slopes by about 0.001. On synthetic ripples the mean error rises from 0.0413 to 0.0419 | One pass for X-Trans. Bayer sensors keep AHD, and their conversions are byte-identical |
 | Decoding frames in parallel, with an OpenMP build of LibRaw | Twelve frames took 162 s, against 4.4 s with the development build and 6.1 s with the app's, each decoding one frame at a time | One decode at a time; the plain LibRaw we link isn't thread-safe either |
 | File size with lossless JPEG | About 62–64 MB for a 16 MP D5100 scan, on two frames. Other sizes and JPEG XL weren't measured | No change |
+| Reading the folder once per request, where listing the frames read it again for each frame | With 500 frames, the frame list from 0.2 s to 3 ms, and finding the DNGs of all 500 from 0.39 s to 7 ms, with the same answers | Keep |
+| Showing the preview a camera embeds in its scan, for a frame in the list that has no positive yet | Twelve sample scans each gave one in 3 to 131 ms, turned the way the scan decodes, where decoding a scan takes seconds. It shows the negative, and a DNG that another app rendered shows that rendering | Keep, until the frame is opened or saved |
 
 ### Memory of a save
 

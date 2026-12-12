@@ -13,6 +13,10 @@
 //! GET  /api/notice?name=NAME               one of them, as text
 //! GET  /api/files                          raw files in the folder, and the frames a save was
 //!                                          cut short before
+//! GET  /api/thumb?file=NAME                a small JPEG of the frame: its positive where one
+//!                                          is at hand (the frame is open, or has a DNG),
+//!                                          otherwise the preview its camera embedded, which
+//!                                          shows the negative. 503 while a save is decoding
 //! GET  /api/load?file=NAME                 decode (cached), auto and saved settings, warning,
 //!                                          and the film type the frame reads as
 //! POST /api/estimate {file, hints, straighten, film}   re-run the analysis with manual choices,
@@ -21,6 +25,9 @@
 //! POST /api/preview  {file, settings, full} JPEG of the positive; `full` ignores the crop.
 //!                                          Header X-Clipped: share of pixels the DNG can't hold
 //! POST /api/settings {file, settings, adjust_only}  remember a frame's settings (its sidecar)
+//! POST /api/adjust/copy {adjust, color, files}  give those frames the tone of `adjust`, and
+//!                                          its color too if `color`; their crop, straightening
+//!                                          and turns stay, and no scan is decoded
 //! POST /api/export   {files}               save DNGs in the background, each with its own settings
 //! GET  /api/export/status                  progress of that
 //! POST /api/positives {files}              where the DNGs of those frames are, for the ones
@@ -39,10 +46,11 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use reversal_core::decode::{self, NoPreview};
 use reversal_core::dng;
 use reversal_core::image::{NRect, Rgb32, Scan16};
 use reversal_core::invert::{self, Adjust, Hints, Settings};
@@ -167,6 +175,13 @@ struct State {
     trimmed: Option<Instant>,
     /// The frame last asked for: the one on screen.
     shown: Option<String>,
+    /// Thumbnails made of open frames, kept when the frames themselves are let go: a JPEG
+    /// and the [`fingerprint`] of the settings it shows. About 10 KB a frame.
+    thumbs: HashMap<String, (u64, Vec<u8>)>,
+    /// Thumbnails made of the previews that cameras embedded in their scans, for frames that
+    /// have nothing else to show, each with the [`stamp`] of the scan it was read from: a
+    /// scan replaced under its name gets its own.
+    embedded: HashMap<String, (Stamp, Vec<u8>)>,
     batch: Batch,
     roll_readings: Arc<Mutex<Vec<RollReading>>>,
 }
@@ -196,6 +211,27 @@ struct DetailJob {
     pixels: usize,
 }
 
+/// The longest side of a frame's thumbnail in the frame list.
+const THUMB_LONG_SIDE: usize = 256;
+/// How many thumbnails of open frames are kept: more than a folder of scans usually holds.
+const THUMBS_KEPT: usize = 2000;
+
+/// A file's size and when it was last written: enough to tell that a scan was replaced.
+type Stamp = Option<(u64, std::time::SystemTime)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let stored = std::fs::metadata(path).ok()?;
+    Some((stored.len(), stored.modified().ok()?))
+}
+
+/// Tells one version of a frame's saved settings from another, or from none.
+fn fingerprint(sidecar: Option<&[u8]>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    sidecar.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The longest side of a part of a scan rendered for looking at closely.
 const DETAIL_MAX_SIDE: usize = 4096;
 /// How long after the system was short of memory no full scan is decoded for looking closely.
@@ -215,6 +251,15 @@ struct SaveSettings {
     /// Only the adjustments count: a roll is rewriting the measurements.
     #[serde(default)]
     adjust_only: bool,
+}
+
+#[derive(Deserialize)]
+struct CopyJob {
+    /// The adjustments of the frame they're copied from.
+    adjust: Adjust,
+    /// Whether that frame's color goes with its tone: not from black and white film.
+    color: bool,
+    files: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -328,6 +373,9 @@ impl Engine {
             .and_then(|file| state.cache.remove_entry(file));
         state.cache = shown.into_iter().collect();
         state.detail = None;
+        // Read again in milliseconds when the list next asks. The thumbnails of frames that
+        // were open stay: making those again would take a decode each.
+        state.embedded.clear();
         state.trimmed = Some(Instant::now());
     }
 }
@@ -496,6 +544,8 @@ impl State {
             shown: None,
             folder: Arc::new(Folder::new(dir)),
             cache: HashMap::new(),
+            thumbs: HashMap::new(),
+            embedded: HashMap::new(),
             detail: None,
             trimmed: None,
             batch: Batch::default(),
@@ -558,6 +608,10 @@ impl State {
                 Ok(Response::new("text/plain; charset=utf-8", text))
             }
             (Method::Get, "/api/files") => self.files(),
+            (Method::Get, "/api/thumb") => {
+                let file = query_param(url, "file").ok_or((400, "missing file".to_string()))?;
+                self.thumb(&file)
+            }
             (Method::Get, "/api/load") => {
                 let file = query_param(url, "file").ok_or((400, "missing file".to_string()))?;
                 self.load(&file)
@@ -595,6 +649,10 @@ impl State {
             (Method::Post, "/api/settings") => {
                 let job: SaveSettings = read_body(req)?;
                 self.save_settings(&job)
+            }
+            (Method::Post, "/api/adjust/copy") => {
+                let job: CopyJob = read_body(req)?;
+                self.copy_adjustments(&job)
             }
             (Method::Post, "/api/export") => {
                 let job: ExportJob = read_body(req)?;
@@ -636,13 +694,14 @@ impl State {
             (Method::Post, "/api/positives") => {
                 let job: ExportJob = read_body(req)?;
                 let mut paths = Vec::new();
+                let listing = self.folder.listing();
                 for file in &job.files {
                     // A frame that left the folder since the page listed it has no DNG to
                     // offer, and mustn't keep the others from being found.
-                    if self.folder.resolve(file).is_err() {
+                    if listing.resolve(file).is_err() {
                         continue;
                     }
-                    let dng = self.folder.output_path(file);
+                    let dng = listing.output_path(file);
                     if dng.is_file() {
                         paths.push(dng.display().to_string());
                     }
@@ -684,12 +743,13 @@ impl State {
     }
 
     fn files(&self) -> Handled {
-        let files: Vec<_> = self
-            .folder
-            .raw_files()
-            .into_iter()
+        // The folder is read once for the whole list, however many frames it has.
+        let listing = self.folder.listing();
+        let files: Vec<_> = listing
+            .files()
+            .iter()
             .map(|name| {
-                let state = self.folder.frame_state(&name);
+                let state = listing.frame_state(name);
                 json!({
                     "name": name,
                     "saved": state.saved,
@@ -703,12 +763,69 @@ impl State {
         let unfinished = if self.batch.is_running() {
             Vec::new()
         } else {
-            self.folder.unfinished_save()
+            listing.unfinished_save()
         };
         Ok(json_resp(
             200,
             &json!({ "folder": folder, "files": files, "unfinished": unfinished }),
         ))
+    }
+
+    /// A frame's thumbnail for the frame list, from what's at hand, never by decoding its scan:
+    /// a list asks for every frame at once. A frame that was never opened or saved has no
+    /// positive to show, so it shows the preview its camera embedded: the negative.
+    fn thumb(&mut self, file: &str) -> Handled {
+        let listing = self.folder.listing();
+        let scan = listing.resolve(file)?;
+        let jpeg = |bytes: Vec<u8>| {
+            Ok(Response::new("image/jpeg", bytes).with_header("Cache-Control", "no-store"))
+        };
+        // Its settings as they stand: an edit, or a roll's base, changes how it looks.
+        let sidecar = std::fs::read(self.folder.sidecar(file)).ok();
+        let shows = fingerprint(sidecar.as_deref());
+        // A frame that is or was open, drawn with these settings before: the list asks for its
+        // picture again after every save, and drawing an open frame again takes a moment.
+        if let Some((_, bytes)) = self.thumbs.get(file).filter(|(shown, _)| *shown == shows) {
+            return jpeg(bytes.clone());
+        }
+        // An open frame, as its settings show it now.
+        if let Some(loaded) = self.cache.get(file) {
+            let settings = match &sidecar {
+                Some(bytes) => saved_settings(bytes, &loaded.auto, &loaded.small).0,
+                None => loaded.auto.clone(),
+            };
+            let positive = invert::convert_with(&loaded.small, &settings, None);
+            let (profile, _) = reversal_core::profiles(&settings);
+            let bytes = render::preview_jpeg(&positive.fit(THUMB_LONG_SIDE), &profile, 80);
+            if self.thumbs.len() >= THUMBS_KEPT {
+                self.thumbs.clear();
+            }
+            self.thumbs.insert(file.to_string(), (shows, bytes.clone()));
+            return jpeg(bytes);
+        }
+        // A saved frame, as its DNG shows it.
+        if let Some((width, height, pixels)) = dng::read_thumbnail(&listing.output_path(file)) {
+            return jpeg(render::jpeg(&pixels, width, height, 80));
+        }
+        // A frame with nothing of its own yet, as its camera showed the scan.
+        let as_stored = stamp(&scan);
+        if let Some((_, bytes)) = self.embedded.get(file).filter(|(of, _)| *of == as_stored) {
+            return jpeg(bytes.clone());
+        }
+        match decode::embedded_preview(&scan, THUMB_LONG_SIDE) {
+            Ok((width, height, pixels)) => {
+                let bytes = render::jpeg(&pixels, width, height, 80);
+                if self.embedded.len() >= THUMBS_KEPT {
+                    self.embedded.clear();
+                }
+                self.embedded
+                    .insert(file.to_string(), (as_stored, bytes.clone()));
+                jpeg(bytes)
+            }
+            // A save is decoding a scan. It's worth asking again once that's done.
+            Err(NoPreview::Busy) => Err((503, format!("busy decoding, ask again: {file}"))),
+            Err(NoPreview::Missing) => Err((404, format!("no thumbnail yet: {file}"))),
+        }
     }
 
     fn ensure_loaded(&mut self, file: &str) -> Result<&Loaded, (u16, String)> {
@@ -830,9 +947,27 @@ impl State {
         ))
     }
 
+    /// Give frames the tone and color of another, see [`Folder::copy_develop`]. Not while a
+    /// save or a roll is at work: they read and write the same sidecars, frame by frame.
+    fn copy_adjustments(&self, job: &CopyJob) -> Handled {
+        let listing = self.folder.listing();
+        for file in &job.files {
+            listing.resolve(file)?;
+        }
+        if self.batch.is_running() {
+            return Err((409, "another task is still running".to_string()));
+        }
+        let copied = self
+            .folder
+            .copy_develop(&job.adjust, job.color, &job.files)
+            .map_err(|e| (500, e))?;
+        Ok(json_resp(200, &json!({ "copied": copied })))
+    }
+
     fn export(&mut self, files: Vec<String>) -> Handled {
+        let listing = self.folder.listing();
         for file in &files {
-            self.folder.resolve(file)?;
+            listing.resolve(file)?;
         }
         if self.batch.is_running() {
             return Err((409, "another task is still running".to_string()));
@@ -869,8 +1004,9 @@ impl State {
         if files.len() < 2 {
             return Err((400, "a roll needs at least two frames".to_string()));
         }
+        let listing = self.folder.listing();
         for file in &files {
-            self.folder.resolve(file)?;
+            listing.resolve(file)?;
         }
         if self.batch.is_running() {
             return Err((409, "another task is still running".to_string()));
@@ -899,8 +1035,9 @@ impl State {
         self.detail = None;
         let bases = vote.bases()?;
         let files: Vec<String> = vote.readings.into_iter().map(|r| r.file).collect();
+        let listing = self.folder.listing();
         for file in &files {
-            self.folder.resolve(file)?;
+            listing.resolve(file)?;
         }
         let base_of: HashMap<String, [f32; 3]> = files.iter().cloned().zip(bases).collect();
         let prepared = Arc::new(Mutex::new(Vec::with_capacity(files.len())));
@@ -1250,6 +1387,144 @@ mod tests {
         let put = engine.respond(&request(Method::Other, "/api/files", &[], ""));
         assert_eq!(put.status, 404);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_frames_thumbnail_comes_from_what_is_at_hand() {
+        let dir = std::env::temp_dir().join(format!("reversal-thumbs-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("positives")).unwrap();
+        for name in ["a.NEF", "b.NEF"] {
+            std::fs::write(dir.join(name), b"raw").unwrap();
+        }
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        // Asked again while another test decodes, as a page would: a frame with nothing of
+        // its own gets its scan's embedded preview, which doesn't wait for a decode to end.
+        let thumb = |engine: &mut Engine, file: &str| loop {
+            let url = format!("/api/thumb?file={file}");
+            let response = engine.respond(&request(Method::Get, &url, &[], ""));
+            if response.status != 503 {
+                break response;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let is_jpeg = |response: &Response| {
+            response.status == 200
+                && header_of(response, "Content-Type") == Some("image/jpeg")
+                && header_of(response, "Cache-Control") == Some("no-store")
+                && response.body.starts_with(&[0xff, 0xd8])
+        };
+
+        // A frame that was never opened or saved, whose scan embeds no preview, has none, and
+        // its scan isn't decoded for one: these scans couldn't be.
+        assert_eq!(thumb(&mut engine, "a.NEF").status, 404);
+        // Only the folder's frames are looked at.
+        assert_eq!(thumb(&mut engine, "../a.NEF").status, 404);
+        assert_eq!(thumb(&mut engine, "positives/a-positive.dng").status, 404);
+        let unnamed = engine.respond(&request(Method::Get, "/api/thumb", &[], ""));
+        assert_eq!(unnamed.status, 400);
+
+        // A saved frame shows its DNG's own thumbnail.
+        let mut picture = Rgb32::new(320, 200);
+        for (i, v) in picture.data.iter_mut().enumerate() {
+            *v = 0.05 + (i % 89) as f32 / 100.0;
+        }
+        let auto = Settings::new(
+            invert::estimate_on(&picture, &Hints::default()),
+            Adjust::default(),
+        );
+        let (profile, extra_profiles) = reversal_core::profiles(&auto);
+        let opts = dng::DngOptions {
+            compression: dng::Compression::None,
+            profile,
+            extra_profiles,
+            xmp: None,
+            software: "test",
+        };
+        dng::write(&dir.join("positives/a-positive.dng"), &picture, &opts).unwrap();
+        assert!(is_jpeg(&thumb(&mut engine, "a.NEF")));
+
+        // An open frame is shown as its settings stand.
+        let open = |engine: &mut Engine| {
+            let (small, auto) = (picture.clone(), auto.clone());
+            let loaded = Loaded { small, auto };
+            engine.state.cache.insert("b.NEF".to_string(), loaded);
+        };
+        open(&mut engine);
+        let first = thumb(&mut engine, "b.NEF");
+        assert!(is_jpeg(&first));
+        // Let go of, it keeps the thumbnail it had.
+        engine.trim();
+        assert!(engine.state.cache.is_empty());
+        assert_eq!(thumb(&mut engine, "b.NEF").body, first.body);
+        // Until its settings change: the old picture would no longer be true.
+        let mut darker = auto.clone();
+        darker.adjust.exposure = -2.0;
+        engine.state.folder.save_settings("b.NEF", &darker).unwrap();
+        assert_eq!(thumb(&mut engine, "b.NEF").status, 404);
+        // Open again, it shows them.
+        open(&mut engine);
+        let second = thumb(&mut engine, "b.NEF");
+        assert!(is_jpeg(&second) && second.body != first.body);
+
+        // A frame with nothing of its own shows the preview its scan embeds: here a DNG that
+        // carries a small picture.
+        dng::write(&dir.join("c.dng"), &picture, &opts).unwrap();
+        let embedded = thumb(&mut engine, "c.dng");
+        assert!(is_jpeg(&embedded));
+        // It's kept, and given up on a memory warning, to be read again.
+        assert!(engine.state.embedded.contains_key("c.dng"));
+        assert_eq!(thumb(&mut engine, "c.dng").body, embedded.body);
+        engine.trim();
+        assert!(engine.state.embedded.is_empty());
+        assert_eq!(thumb(&mut engine, "c.dng").body, embedded.body);
+        // A scan replaced under its name doesn't keep the old one's picture.
+        std::fs::write(dir.join("c.dng"), b"raw").unwrap();
+        assert_eq!(thumb(&mut engine, "c.dng").status, 404);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn adjustments_are_copied_to_the_frames_named() {
+        let dir = std::env::temp_dir().join(format!("reversal-copy-route-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.NEF", "b.NEF"] {
+            std::fs::write(dir.join(name), b"raw").unwrap();
+        }
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        let own = [("Content-Type", "application/json")];
+        let mut copy = |files: serde_json::Value| {
+            let body = json!({ "adjust": { "exposure": 25.0, "tint": -10.0 }, "color": true, "files": files });
+            engine.respond(&request(
+                Method::Post,
+                "/api/adjust/copy",
+                &own,
+                &body.to_string(),
+            ))
+        };
+        // Only the folder's frames, and all of them or none.
+        assert_eq!(copy(json!(["b.NEF", "c.NEF"])).status, 404);
+        assert!(!dir.join("positives/b.NEF.reversal.json").exists());
+        // No frames is nothing to do, and no folder is made for it.
+        let none = copy(json!([]));
+        let answer: serde_json::Value = serde_json::from_slice(&none.body).unwrap();
+        assert_eq!((none.status, answer), (200, json!({ "copied": 0 })));
+        assert!(!dir.join("positives").exists());
+
+        let copied = copy(json!(["b.NEF"]));
+        assert_eq!(copied.status, 200);
+        let answer: serde_json::Value = serde_json::from_slice(&copied.body).unwrap();
+        assert_eq!(answer, json!({ "copied": 1 }));
+        let sidecar = std::fs::read(dir.join("positives/b.NEF.reversal.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&sidecar).unwrap();
+        assert_eq!(saved["adjust"]["exposure"], json!(25.0));
+        assert_eq!(saved["adjust"]["tint"], json!(-10.0));
+        // The frame it came from isn't touched, and the list shows the other as edited.
+        assert!(!dir.join("positives/a.NEF.reversal.json").exists());
+        let listed = engine.respond(&request(Method::Get, "/api/files", &[], ""));
+        let listed: serde_json::Value = serde_json::from_slice(&listed.body).unwrap();
+        assert_eq!(listed["files"][0]["edited"], json!(false));
+        assert_eq!(listed["files"][1]["edited"], json!(true));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// One exchange with the server over a socket: (status line, headers and body).

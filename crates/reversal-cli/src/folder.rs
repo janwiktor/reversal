@@ -2,6 +2,7 @@
 
 //! A folder of scans: which frames it holds, where their results and settings go.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -103,8 +104,42 @@ struct SavedChoices {
     adjust: Adjust,
     #[serde(default)]
     custom_crop: Option<NRect>,
+    /// None in a frame that has no sidecar, and so nothing measured yet.
     #[serde(default)]
-    estimate: SavedEstimate,
+    estimate: Option<SavedEstimate>,
+}
+
+/// A sidecar's text with its adjustments given the tone of `from`, and its color too if
+/// `color`. It's changed as JSON, and only in the adjustments that differ: whatever else it
+/// holds stays, also what another version of the model put there. A sidecar that can't be
+/// read as a frame's choices is replaced, as it is when its frame is next opened and changed.
+fn develop_copied(
+    stored: Option<&[u8]>,
+    from: &Adjust,
+    color: bool,
+) -> serde_json::Result<Vec<u8>> {
+    use serde_json::Value;
+    let readable = stored
+        .filter(|bytes| serde_json::from_slice::<SavedChoices>(bytes).is_ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+    let mut saved = readable.unwrap_or_else(|| serde_json::json!({ "model": MODEL_VERSION }));
+    let own: Adjust = saved
+        .get("adjust")
+        .and_then(|adjust| serde_json::from_value(adjust.clone()).ok())
+        .unwrap_or_default();
+    let before = serde_json::to_value(&own)?;
+    let after = serde_json::to_value(own.with_develop_of(from, color))?;
+    match saved.get_mut("adjust").and_then(Value::as_object_mut) {
+        Some(adjust) => {
+            for (name, value) in after.as_object().into_iter().flatten() {
+                if before.get(name) != Some(value) {
+                    adjust.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        None => saved["adjust"] = after,
+    }
+    serde_json::to_vec_pretty(&saved)
 }
 
 /// The film type a sidecar converts as: it can change with no choice in the hints, when a frame
@@ -130,13 +165,16 @@ pub fn saved_settings(
         Ok(c) => c,
         Err(_) => return unreadable(),
     };
-    if choices.model == MODEL_VERSION {
+    let measured = choices.estimate.is_some();
+    if measured && choices.model == MODEL_VERSION {
         return match serde_json::from_slice(sidecar) {
             Ok(saved) => (saved, None),
             Err(_) => unreadable(),
         };
     }
-    // An older model's measurements mean nothing now: measure again, keep the user's choices.
+    // An older model's measurements mean nothing now, and a sidecar that holds only choices,
+    // as [`Folder::copy_develop`] writes for a frame that was never opened, has none: measure,
+    // and keep the user's choices.
     let straight = small.straighten(choices.adjust.straighten);
     let mut settings = Settings::new(
         invert::estimate_on(&straight, &choices.hints),
@@ -144,9 +182,10 @@ pub fn saved_settings(
     );
     settings.hints = choices.hints;
     settings.custom_crop = choices.custom_crop;
+    // Only measurements that were there and are now replaced are worth a word.
     let warning = "These settings are from an older version, so colors were measured again. \
                    Check your adjustments";
-    (settings, Some(warning.to_string()))
+    (settings, measured.then(|| warning.to_string()))
 }
 
 /// A frame's settings: from its sidecar, or the automatic ones if it has none.
@@ -163,6 +202,91 @@ fn settings_from(sidecar: Option<&[u8]>, small: &Rgb32) -> (Settings, Option<Str
 
 fn settings_json(settings: &Settings) -> Vec<u8> {
     serde_json::to_vec_pretty(settings).expect("settings serialize")
+}
+
+/// A scan's name without its extension, in lower case: scans that share it would share a
+/// DNG's name.
+fn lowercase_stem(file: &str) -> String {
+    let stem = Path::new(file).file_stem().unwrap_or_default();
+    stem.to_string_lossy().to_ascii_lowercase()
+}
+
+/// The scans in a folder as they were when it was read: see [`Folder::listing`].
+pub struct Listing<'a> {
+    folder: &'a Folder,
+    /// Sorted by name.
+    files: Vec<String>,
+    /// How many scans have each [`lowercase_stem`].
+    sharing_stem: HashMap<String, usize>,
+}
+
+impl Listing<'_> {
+    pub fn files(&self) -> &[String] {
+        &self.files
+    }
+
+    /// Only names listed in the folder are accepted (no path traversal).
+    pub fn resolve(&self, file: &str) -> Result<PathBuf, (u16, String)> {
+        if self
+            .files
+            .binary_search_by(|f| f.as_str().cmp(file))
+            .is_ok()
+        {
+            Ok(self.folder.dir.join(file))
+        } else {
+            Err((404, format!("file not found: {file}")))
+        }
+    }
+
+    /// The usual `<stem>-positive.dng`, or the full file name if another scan shares the stem.
+    pub fn output_path(&self, file: &str) -> PathBuf {
+        let sharing = self.sharing_stem.get(&lowercase_stem(file));
+        self.folder
+            .out_dir
+            .join(if sharing.is_some_and(|&count| count > 1) {
+                format!("{file}-positive.dng")
+            } else {
+                pipeline::output_name(Path::new(file))
+            })
+    }
+
+    pub fn frame_state(&self, file: &str) -> FrameState {
+        let choices = |path: &Path| -> SavedChoices {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
+        };
+        let saved = self.output_path(file).is_file();
+        let now = choices(&self.folder.sidecar(file));
+        let before = if saved {
+            choices(&self.folder.in_dng(file))
+        } else {
+            SavedChoices::default()
+        };
+        // A frame saved without ever being opened has no sidecar: it converts as whatever
+        // it's detected as, which is what its DNG holds. And a DNG from before the record of
+        // its settings was kept has no film to compare with. Neither is a change.
+        let film = |choices: &SavedChoices| choices.estimate.as_ref().map(|e| e.film);
+        let another_film = saved
+            && matches!((film(&now), film(&before)), (Some(now), Some(before)) if now != before);
+        FrameState {
+            saved,
+            edited: now.hints != before.hints || now.adjust != before.adjust || another_film,
+            manual_setup: now.hints.film.is_some()
+                || now.hints.base.is_some()
+                || now.hints.analysis.is_some()
+                || now.hints.area_percent.is_some(),
+        }
+    }
+
+    /// Frames a save was cut short before, that are still in the folder.
+    pub fn unfinished_save(&self) -> Vec<String> {
+        let left = self.folder.read_saving();
+        left.into_iter()
+            .filter(|f| self.resolve(f).is_ok())
+            .collect()
+    }
 }
 
 impl Folder {
@@ -217,9 +341,7 @@ impl Folder {
 
     /// Frames a save was cut short before, that are still in the folder.
     pub fn unfinished_save(&self) -> Vec<String> {
-        let listed = self.raw_files();
-        let left = self.read_saving();
-        left.into_iter().filter(|f| listed.contains(f)).collect()
+        self.listing().unfinished_save()
     }
 
     pub fn raw_files(&self) -> Vec<String> {
@@ -235,13 +357,25 @@ impl Folder {
         files
     }
 
+    /// The folder's scans, read once. Everything about which frames there are and where their
+    /// DNGs go is answered from it, so a request about many frames reads the folder once and
+    /// not once or twice for each of them.
+    pub fn listing(&self) -> Listing<'_> {
+        let files = self.raw_files();
+        let mut sharing_stem = HashMap::new();
+        for file in &files {
+            *sharing_stem.entry(lowercase_stem(file)).or_insert(0) += 1;
+        }
+        Listing {
+            folder: self,
+            files,
+            sharing_stem,
+        }
+    }
+
     /// Only names listed in the folder are accepted (no path traversal).
     pub fn resolve(&self, file: &str) -> Result<PathBuf, (u16, String)> {
-        if self.raw_files().iter().any(|f| f == file) {
-            Ok(self.dir.join(file))
-        } else {
-            Err((404, format!("file not found: {file}")))
-        }
+        self.listing().resolve(file)
     }
 
     /// Keyed on the full file name: `a.NEF` and `a.DNG` are different frames.
@@ -256,20 +390,7 @@ impl Folder {
 
     /// The usual `<stem>-positive.dng`, or the full file name if another scan shares the stem.
     pub fn output_path(&self, file: &str) -> PathBuf {
-        let stem = |n: &str| {
-            let stem = Path::new(n).file_stem().unwrap_or_default();
-            stem.to_string_lossy().to_ascii_lowercase()
-        };
-        let sharing = self
-            .raw_files()
-            .iter()
-            .filter(|f| stem(f) == stem(file))
-            .count();
-        self.out_dir.join(if sharing > 1 {
-            format!("{file}-positive.dng")
-        } else {
-            pipeline::output_name(Path::new(file))
-        })
+        self.listing().output_path(file)
     }
 
     /// The settings a frame's DNG was written with.
@@ -278,29 +399,7 @@ impl Folder {
     }
 
     pub fn frame_state(&self, file: &str) -> FrameState {
-        let choices = |path: &Path| -> SavedChoices {
-            std::fs::read(path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default()
-        };
-        let saved = self.output_path(file).is_file();
-        let now = choices(&self.sidecar(file));
-        let before = if saved {
-            choices(&self.in_dng(file))
-        } else {
-            SavedChoices::default()
-        };
-        FrameState {
-            saved,
-            edited: now.hints != before.hints
-                || now.adjust != before.adjust
-                || (saved && now.estimate.film != before.estimate.film),
-            manual_setup: now.hints.film.is_some()
-                || now.hints.base.is_some()
-                || now.hints.analysis.is_some()
-                || now.hints.area_percent.is_some(),
-        }
+        self.listing().frame_state(file)
     }
 
     pub fn save_settings(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
@@ -323,6 +422,48 @@ impl Folder {
             }
             None => self.write_settings(file, settings),
         }
+    }
+
+    /// Give each of `files` the tone of `from`, and its color too if `color`, see
+    /// [`Adjust::with_develop_of`], and say how many frames that was: a frame named twice is
+    /// one. Everything else in a frame's sidecar stays as it is, see [`develop_copied`]. A
+    /// frame with no sidecar gets one that holds only these choices, and is measured when
+    /// it's next opened or saved: see [`saved_settings`].
+    ///
+    /// Nothing is written unless every frame's sidecar could be read, or is known not to
+    /// exist. A write that fails names its frame, and leaves the frames before it changed.
+    pub fn copy_develop(
+        &self,
+        from: &Adjust,
+        color: bool,
+        files: &[String],
+    ) -> Result<usize, String> {
+        let mut files: Vec<&String> = files.iter().collect();
+        files.sort();
+        files.dedup();
+        if files.is_empty() {
+            return Ok(0);
+        }
+        let _changing = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sidecars = Vec::with_capacity(files.len());
+        for file in &files {
+            let path = self.sidecar(file);
+            // Only a sidecar that isn't there means a frame that was never opened. One that
+            // can't be read right now holds choices, and mustn't be taken for none.
+            let stored = match std::fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("{file}: {e}")),
+            };
+            let copied = develop_copied(stored.as_deref(), from, color)
+                .map_err(|e| format!("{file}: {e}"))?;
+            sidecars.push((file, path, copied));
+        }
+        std::fs::create_dir_all(&self.out_dir).map_err(|e| e.to_string())?;
+        for (file, path, bytes) in sidecars {
+            reversal_core::write_atomic(&path, &bytes).map_err(|e| format!("{file}: {e}"))?;
+        }
+        Ok(files.len())
     }
 
     fn write_settings(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
@@ -505,6 +646,22 @@ mod tests {
         folder.save_settings("a.NEF", &settings).unwrap();
         let state = folder.frame_state("a.NEF");
         assert!(state.edited && !state.manual_setup);
+
+        // Saved without ever being opened, a frame has no settings of its own that could
+        // differ from its DNG's, whatever film it was detected as.
+        let mut detected = self::settings();
+        detected.estimate.film = invert::Film::Bw;
+        std::fs::write(folder.output_path("b.NEF"), b"dng").unwrap();
+        std::fs::write(folder.in_dng("b.NEF"), settings_json(&detected)).unwrap();
+        let state = folder.frame_state("b.NEF");
+        assert!(state.saved && !state.edited && !state.manual_setup);
+
+        // A DNG from before its settings were recorded says nothing about its film, so a
+        // frame with automatic settings beside it isn't edited, whatever film those hold.
+        folder.save_settings("c.NEF", &detected).unwrap();
+        std::fs::write(folder.output_path("c.NEF"), b"dng").unwrap();
+        let state = folder.frame_state("c.NEF");
+        assert!(state.saved && !state.edited);
     }
 
     #[test]
@@ -543,6 +700,53 @@ mod tests {
         assert!(reading(BaseSource::Picked).frame_base().found);
         assert!(reading(BaseSource::Detected).frame_base().found);
         assert!(!reading(BaseSource::Unsure).frame_base().found);
+    }
+
+    #[test]
+    fn a_listing_answers_for_every_frame_from_one_reading_of_the_folder() {
+        let temp = TempFolder::new("listing");
+        let folder = &temp.0;
+        for name in ["b.NEF", "B.dng", "c.RAF", "notes.txt", "c-positive.dng"] {
+            std::fs::write(folder.dir.join(name), b"raw").unwrap();
+        }
+        let listing = folder.listing();
+        // Scans only, sorted, without the positive that sits among them.
+        assert_eq!(listing.files(), ["B.dng", "a.NEF", "b.NEF", "c.RAF"]);
+        for file in listing.files() {
+            assert_eq!(listing.resolve(file), folder.resolve(file));
+            assert_eq!(listing.output_path(file), folder.output_path(file));
+        }
+        // Scans that share a stem, whatever its case, keep their whole names apart.
+        let out = |name: &str| listing.output_path(name).file_name().unwrap().to_owned();
+        assert_eq!(out("a.NEF"), "a-positive.dng");
+        assert_eq!(out("b.NEF"), "b.NEF-positive.dng");
+        assert_eq!(out("B.dng"), "B.dng-positive.dng");
+        // Only what's listed resolves: no other file, and no way out of the folder.
+        for name in ["notes.txt", "c-positive.dng", "../a.NEF", "missing.NEF", ""] {
+            assert!(listing.resolve(name).is_err(), "{name}");
+        }
+        // A listing is the folder as it was: a scan added since isn't in it.
+        std::fs::write(folder.dir.join("d.NEF"), b"raw").unwrap();
+        assert!(listing.resolve("d.NEF").is_err());
+        assert!(folder.resolve("d.NEF").is_ok());
+    }
+
+    #[test]
+    fn a_listing_tells_each_frames_state_as_the_folder_does() {
+        let temp = TempFolder::new("listing-state");
+        let folder = &temp.0;
+        std::fs::write(folder.dir.join("b.NEF"), b"raw").unwrap();
+        let mut edited = self::settings();
+        edited.adjust.exposure = 10.0;
+        folder.save_settings("b.NEF", &edited).unwrap();
+        std::fs::write(folder.output_path("a.NEF"), b"dng").unwrap();
+        let listing = folder.listing();
+        let state = |file: &str| {
+            let s = listing.frame_state(file);
+            (s.saved, s.edited, s.manual_setup)
+        };
+        assert_eq!(state("a.NEF"), (true, false, false));
+        assert_eq!(state("b.NEF"), (false, true, false));
     }
 
     #[test]
@@ -617,6 +821,140 @@ mod tests {
         let (out, _, warning) = folder.export_frame("s.dng").unwrap();
         assert_eq!(warning, None);
         assert_eq!(reversal_core::decode::shot(&out).unwrap(), a_shot());
+    }
+
+    #[test]
+    fn copied_adjustments_leave_the_rest_of_a_frame_as_it_is() {
+        let temp = TempFolder::new("copy");
+        let folder = &temp.0;
+        let (auto, small) = (settings(), small_scan());
+        let mut from = Adjust {
+            exposure: 30.0,
+            temperature: 12.0,
+            straighten: 2.0,
+            ..Adjust::default()
+        };
+
+        // A frame with settings of its own keeps its measurements, choices and geometry.
+        let area = NRect {
+            x0: 0.1,
+            y0: 0.2,
+            x1: 0.6,
+            y1: 0.7,
+        };
+        let mut own = auto.clone();
+        own.hints.base = Some(area);
+        own.custom_crop = Some(area);
+        own.adjust.contrast = -15.0;
+        own.adjust.rotate = 1;
+        folder.save_settings("a.NEF", &own).unwrap();
+        // One that was never opened has none.
+        let files = ["a.NEF".to_string(), "b.NEF".to_string()];
+        folder.copy_develop(&from, true, &files).unwrap();
+
+        let sidecar = std::fs::read(folder.sidecar("a.NEF")).unwrap();
+        let (now, warning) = saved_settings(&sidecar, &auto, &small);
+        let mut expected = own.clone();
+        expected.adjust = own.adjust.with_develop_of(&from, true);
+        assert_eq!((now, warning), (expected, None));
+        assert!(folder.frame_state("a.NEF").edited);
+
+        // It gets a sidecar with the adjustments alone, and is measured when it's read, with
+        // nothing to warn of.
+        let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
+        let (now, warning) = saved_settings(&sidecar, &auto, &small);
+        let mut expected = auto.clone();
+        expected.adjust = Adjust::default().with_develop_of(&from, true);
+        assert_eq!((now, warning), (expected, None));
+        assert!(folder.frame_state("b.NEF").edited);
+
+        // From black and white film, only the tone goes over.
+        from.exposure = -5.0;
+        folder.copy_develop(&from, false, &files[1..]).unwrap();
+        let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
+        let (now, _) = saved_settings(&sidecar, &auto, &small);
+        assert_eq!((now.adjust.exposure, now.adjust.temperature), (-5.0, 12.0));
+
+        // An older model's sidecar keeps what it holds, and still says it was measured again.
+        let old =
+            json!({ "model": 1, "estimate": { "log_range": 3 }, "adjust": { "whites": 9.0 } });
+        std::fs::write(folder.sidecar("b.NEF"), old.to_string()).unwrap();
+        folder.copy_develop(&from, true, &files[1..]).unwrap();
+        let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
+        let kept: serde_json::Value = serde_json::from_slice(&sidecar).unwrap();
+        assert_eq!(kept["estimate"], old["estimate"]);
+        let (now, warning) = saved_settings(&sidecar, &auto, &small);
+        assert_eq!(now.adjust.exposure, -5.0);
+        assert!(warning.is_some());
+
+        // A sidecar that can't be read is replaced: it held nothing that could be kept.
+        std::fs::write(folder.sidecar("b.NEF"), b"not json").unwrap();
+        folder.copy_develop(&from, true, &files[1..]).unwrap();
+        let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
+        let (now, warning) = saved_settings(&sidecar, &auto, &small);
+        assert_eq!((now.adjust.exposure, warning), (-5.0, None));
+        // So is one that is JSON, but not a frame's choices: its frame opens with defaults.
+        let odd = json!({ "model": 7, "estimate": "broken", "adjust": { "rotate": 1 } });
+        std::fs::write(folder.sidecar("b.NEF"), odd.to_string()).unwrap();
+        folder.copy_develop(&from, true, &files[1..]).unwrap();
+        let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
+        let (now, warning) = saved_settings(&sidecar, &auto, &small);
+        assert_eq!((now.adjust.exposure, warning), (-5.0, None));
+    }
+
+    #[test]
+    fn copied_adjustments_change_only_what_differs_in_a_sidecar() {
+        let temp = TempFolder::new("copy-keys");
+        let folder = &temp.0;
+        let from = Adjust {
+            exposure: 30.0,
+            straighten: 2.0,
+            ..Adjust::default()
+        };
+        // What a later version might add, here and inside the adjustments, and a value
+        // written as its text has it.
+        let stored = r#"{ "model": 7, "later": [1, 2], "adjust": { "contrast": 0.1, "rotate": 3, "vignette": 12.0 } }"#;
+        std::fs::create_dir_all(&folder.out_dir).unwrap();
+        std::fs::write(folder.sidecar("a.NEF"), stored).unwrap();
+        // Named twice, a frame is one.
+        let files = ["a.NEF".to_string(), "a.NEF".to_string()];
+        assert_eq!(folder.copy_develop(&from, true, &files), Ok(1));
+        let text = std::fs::read_to_string(folder.sidecar("a.NEF")).unwrap();
+        let now: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(now["later"], json!([1, 2]));
+        assert_eq!(now["adjust"]["vignette"], json!(12.0));
+        assert_eq!(now["adjust"]["rotate"], json!(3));
+        assert_eq!(now["adjust"]["exposure"], json!(30.0));
+        // The source's contrast is 0, so the frame's own goes; its geometry stays out of it.
+        assert_eq!(now["adjust"]["contrast"], json!(0.0));
+        assert_eq!(now["adjust"].get("straighten"), None);
+        // An adjustment that didn't change keeps its text.
+        std::fs::write(folder.sidecar("a.NEF"), stored).unwrap();
+        let same_contrast = Adjust {
+            contrast: 0.1,
+            ..from.clone()
+        };
+        folder.copy_develop(&same_contrast, true, &files).unwrap();
+        let text = std::fs::read_to_string(folder.sidecar("a.NEF")).unwrap();
+        assert!(text.contains("\"contrast\": 0.1,"), "{text}");
+    }
+
+    #[test]
+    fn a_copy_that_cant_read_a_sidecar_changes_no_frame() {
+        let temp = TempFolder::new("copy-unread");
+        let folder = &temp.0;
+        let from = Adjust {
+            exposure: 30.0,
+            ..Adjust::default()
+        };
+        assert_eq!(folder.copy_develop(&from, true, &[]), Ok(0));
+        // A sidecar that's there but can't be read, here because it's a folder: its frame
+        // has choices that mustn't be taken for none. The error names it.
+        std::fs::create_dir_all(folder.sidecar("b.NEF")).unwrap();
+        let files = ["a.NEF", "b.NEF", "c.NEF"].map(String::from);
+        let failed = folder.copy_develop(&from, true, &files).unwrap_err();
+        assert!(failed.starts_with("b.NEF: "), "{failed}");
+        assert!(!folder.sidecar("a.NEF").exists() && !folder.sidecar("c.NEF").exists());
     }
 
     fn small_scan() -> Rgb32 {
