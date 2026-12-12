@@ -56,9 +56,10 @@ struct IParams {
 const FILTERS_XTRANS: c_uint = 9;
 
 /// LibRaw's demosaic setting for a mosaic. Its numbers name methods for Bayer sensors: 3 is
-/// AHD. An X-Trans sensor always gets the Markesteijn method, in three passes from 3 up and
-/// in one pass below. One pass decodes a scan in under half the time, and on film the
-/// difference is below the grain, so X-Trans gets 2, which for it only means one pass.
+/// AHD. For an X-Trans sensor, 3 and up mean the Markesteijn method in three passes, and 2,
+/// only 2, the same method in one pass: 0 and 1 are other, cruder methods for it too. One
+/// pass decodes a scan in under half the time, and on film the difference is below the
+/// grain, so X-Trans gets 2.
 fn demosaic_setting(filters: c_uint) -> c_int {
     if filters == FILTERS_XTRANS {
         2
