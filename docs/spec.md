@@ -71,6 +71,17 @@ The CLI refuses to overwrite a source file or to write two inputs to one output.
 
 The DNG opens correctly in Lightroom Classic, Lightroom mobile, Camera Raw and Apple Photos. Camera Raw is the reference for how a file should look, and Apple Photos now opens close to it, with a slight shift left.
 
+Other editors open the file too. They differ in what they do with the profile's tone curve, which is where the look lives:
+
+| Editor | How a DNG opens |
+| --- | --- |
+| Preview on a Mac | A color frame opens like the preview stored in the DNG, slightly darker |
+| RawTherapee | Like the stored preview, because its default profile fits a tone curve to that preview |
+| Affinity | Darker, with either of its raw engines: it applies a tone curve of its own |
+| darktable | Darker still: its default processing applies its own tone mapping |
+
+Where a DNG opens darker, nothing is lost: the pixels are the same, and the editor's exposure and curves make up the difference.
+
 Raising Exposure or curves in Apple Photos clips bright highlights sooner than in Camera Raw, and turns saturated colors near white to white, because Photos applies its edits through a tone curve rebuilt from three samples of the profile's. Camera raws show it too, but the headroom our curves roll off makes it start sooner. For frames with bright highlights, set exposure in Reversal, or edit in Camera Raw or Lightroom.
 
 ## Conversion science
