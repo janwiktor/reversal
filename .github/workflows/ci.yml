@@ -76,6 +76,10 @@ jobs:
           arguments: --all-features --locked
       - name: Test
         run: cargo test --locked --workspace
+      # A scan's date is read back through the computer's time zone. A runner's is UTC, where a
+      # wrong way back would pass unnoticed.
+      - name: Test reading a scan's date in another time zone
+        run: TZ=Pacific/Auckland cargo test --locked -p reversal-core --test libraw_decode the_shot_is_read
       # The core has to stay usable without LibRaw or any other host library.
       - name: Lint the core without LibRaw
         run: cargo clippy --locked -p reversal-core --no-default-features --all-targets -- -D warnings
@@ -118,6 +122,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test
         run: cargo test --locked --workspace
+      # A scan's date is read back through the computer's time zone. A runner's is UTC, where a
+      # wrong way back would pass unnoticed.
+      - name: Test reading a scan's date in another time zone
+        run: TZ=Pacific/Auckland cargo test --locked -p reversal-core --test libraw_decode the_shot_is_read
       - name: Check that the binary starts
         run: cargo run --locked -- --version
       - name: Check that LibRaw is linked statically

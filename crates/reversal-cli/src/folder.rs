@@ -402,13 +402,15 @@ impl Folder {
         let input = self.resolve(file).map_err(|(_, message)| message)?;
         let out = self.output_path(file);
         pipeline::replaceable(&out)?;
-        let scan = reversal_core::decode::decode(&input).map_err(|e| e.to_string())?;
+        let (scan, shot) =
+            reversal_core::decode::decode_with_shot(&input).map_err(|e| e.to_string())?;
         let small = invert::analysis_image(&scan);
         let sidecar_path = self.sidecar(file);
         let used = std::fs::read(&sidecar_path).ok();
         let (settings, warning) = settings_from(used.as_deref(), &small);
         std::fs::create_dir_all(&self.out_dir).map_err(|e| e.to_string())?;
-        let bytes = pipeline::export(&input, scan, &settings, Compression::LosslessJpeg, &out)
+        let lossless = Compression::LosslessJpeg;
+        let bytes = pipeline::export_with_shot(&input, scan, shot, &settings, lossless, &out)
             .map_err(|e| e.to_string())?;
         // What's in the DNG, not what's in the sidecar: that may have changed while this ran.
         reversal_core::write_atomic(&self.in_dng(file), &settings_json(&settings))
@@ -604,6 +606,17 @@ mod tests {
         let bytes = std::fs::read(folder.sidecar("a.NEF")).unwrap();
         let saved: Settings = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(saved, edited);
+    }
+
+    #[test]
+    fn a_saved_frame_carries_what_its_scan_records_about_the_shot() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+        let temp = TempFolder::new("save-shot");
+        let folder = &temp.0;
+        scan_recording(&folder.dir.join("s.dng"), a_shot());
+        let (out, _, warning) = folder.export_frame("s.dng").unwrap();
+        assert_eq!(warning, None);
+        assert_eq!(reversal_core::decode::shot(&out).unwrap(), a_shot());
     }
 
     fn small_scan() -> Rgb32 {
