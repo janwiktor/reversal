@@ -168,6 +168,16 @@ fn decode_with_capture(input: &Path) -> Result<(Rgb32, invert::Capture), String>
         .map_err(|e| format!("{}: {e}", input.display()))
 }
 
+/// What to say about a frame converted with a film base that is only a guess: the conversion
+/// goes ahead, as it does in the web UI, which shows the same advice in Setup.
+fn guessed_base_warning(input: &Path) -> String {
+    format!(
+        "warning: {}: no clear film detected, so the film base is a guess. Convert the roll \
+         together with --roll, or draw the film base in the web UI",
+        input.display()
+    )
+}
+
 fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
     let adjust = Adjust {
         exposure: args.exposure,
@@ -240,7 +250,12 @@ fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
         };
         // Measured as it will be seen, the same way the web UI does it.
         let small = invert::analysis_image(&scan).straighten(args.straighten);
-        let mut settings = Settings::new(invert::estimate_on(&small, &hints), adjust.clone());
+        let (estimate, reading) = invert::measure_frame(&small, &hints, None);
+        // A roll's base comes from its other frames, and says so itself when it's a guess.
+        if roll_bases.is_none() && !reading.base_found {
+            eprintln!("{}", guessed_base_warning(input));
+        }
+        let mut settings = Settings::new(estimate, adjust.clone());
         settings.hints = hints;
         if args.crop_area {
             settings.adjust.crop = Some(settings.estimate.area);
