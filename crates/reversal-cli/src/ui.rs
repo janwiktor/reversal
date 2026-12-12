@@ -46,7 +46,7 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -179,8 +179,9 @@ struct State {
     /// and the [`fingerprint`] of the settings it shows. About 10 KB a frame.
     thumbs: HashMap<String, (u64, Vec<u8>)>,
     /// Thumbnails made of the previews that cameras embedded in their scans, for frames that
-    /// have nothing else to show. A scan never changes, so neither do these.
-    embedded: HashMap<String, Vec<u8>>,
+    /// have nothing else to show, each with the [`stamp`] of the scan it was read from: a
+    /// scan replaced under its name gets its own.
+    embedded: HashMap<String, (Stamp, Vec<u8>)>,
     batch: Batch,
     roll_readings: Arc<Mutex<Vec<RollReading>>>,
 }
@@ -214,6 +215,14 @@ struct DetailJob {
 const THUMB_LONG_SIDE: usize = 256;
 /// How many thumbnails of open frames are kept: more than a folder of scans usually holds.
 const THUMBS_KEPT: usize = 2000;
+
+/// A file's size and when it was last written: enough to tell that a scan was replaced.
+type Stamp = Option<(u64, std::time::SystemTime)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let stored = std::fs::metadata(path).ok()?;
+    Some((stored.len(), stored.modified().ok()?))
+}
 
 /// Tells one version of a frame's saved settings from another, or from none.
 fn fingerprint(sidecar: Option<&[u8]>) -> u64 {
@@ -364,6 +373,9 @@ impl Engine {
             .and_then(|file| state.cache.remove_entry(file));
         state.cache = shown.into_iter().collect();
         state.detail = None;
+        // Read again in milliseconds when the list next asks. The thumbnails of frames that
+        // were open stay: making those again would take a decode each.
+        state.embedded.clear();
         state.trimmed = Some(Instant::now());
     }
 }
@@ -771,6 +783,11 @@ impl State {
         // Its settings as they stand: an edit, or a roll's base, changes how it looks.
         let sidecar = std::fs::read(self.folder.sidecar(file)).ok();
         let shows = fingerprint(sidecar.as_deref());
+        // A frame that is or was open, drawn with these settings before: the list asks for its
+        // picture again after every save, and drawing an open frame again takes a moment.
+        if let Some((_, bytes)) = self.thumbs.get(file).filter(|(shown, _)| *shown == shows) {
+            return jpeg(bytes.clone());
+        }
         // An open frame, as its settings show it now.
         if let Some(loaded) = self.cache.get(file) {
             let settings = match &sidecar {
@@ -786,16 +803,13 @@ impl State {
             self.thumbs.insert(file.to_string(), (shows, bytes.clone()));
             return jpeg(bytes);
         }
-        // A frame that was open with these settings.
-        if let Some((_, bytes)) = self.thumbs.get(file).filter(|(shown, _)| *shown == shows) {
-            return jpeg(bytes.clone());
-        }
         // A saved frame, as its DNG shows it.
         if let Some((width, height, pixels)) = dng::read_thumbnail(&listing.output_path(file)) {
             return jpeg(render::jpeg(&pixels, width, height, 80));
         }
         // A frame with nothing of its own yet, as its camera showed the scan.
-        if let Some(bytes) = self.embedded.get(file) {
+        let as_stored = stamp(&scan);
+        if let Some((_, bytes)) = self.embedded.get(file).filter(|(of, _)| *of == as_stored) {
             return jpeg(bytes.clone());
         }
         match decode::embedded_preview(&scan, THUMB_LONG_SIDE) {
@@ -804,7 +818,8 @@ impl State {
                 if self.embedded.len() >= THUMBS_KEPT {
                     self.embedded.clear();
                 }
-                self.embedded.insert(file.to_string(), bytes.clone());
+                self.embedded
+                    .insert(file.to_string(), (as_stored, bytes.clone()));
                 jpeg(bytes)
             }
             // A save is decoding a scan. It's worth asking again once that's done.
@@ -942,10 +957,11 @@ impl State {
         if self.batch.is_running() {
             return Err((409, "another task is still running".to_string()));
         }
-        self.folder
+        let copied = self
+            .folder
             .copy_develop(&job.adjust, job.color, &job.files)
-            .map_err(|e| (500, e.to_string()))?;
-        Ok(json_resp(200, &json!({ "copied": job.files.len() })))
+            .map_err(|e| (500, e))?;
+        Ok(json_resp(200, &json!({ "copied": copied })))
     }
 
     fn export(&mut self, files: Vec<String>) -> Handled {
@@ -1381,9 +1397,15 @@ mod tests {
             std::fs::write(dir.join(name), b"raw").unwrap();
         }
         let mut engine = Engine::open(dir.clone(), None).unwrap();
-        let thumb = |engine: &mut Engine, file: &str| {
+        // Asked again while another test decodes, as a page would: a frame with nothing of
+        // its own gets its scan's embedded preview, which doesn't wait for a decode to end.
+        let thumb = |engine: &mut Engine, file: &str| loop {
             let url = format!("/api/thumb?file={file}");
-            engine.respond(&request(Method::Get, &url, &[], ""))
+            let response = engine.respond(&request(Method::Get, &url, &[], ""));
+            if response.status != 503 {
+                break response;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         };
         let is_jpeg = |response: &Response| {
             response.status == 200
@@ -1445,25 +1467,25 @@ mod tests {
         assert!(is_jpeg(&second) && second.body != first.body);
 
         // A frame with nothing of its own shows the preview its scan embeds: here a DNG that
-        // carries a small picture. Asked again while another test decodes, as a page would.
+        // carries a small picture.
         dng::write(&dir.join("c.dng"), &picture, &opts).unwrap();
-        let embedded = loop {
-            let response = thumb(&mut engine, "c.dng");
-            if response.status != 503 {
-                break response;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
+        let embedded = thumb(&mut engine, "c.dng");
         assert!(is_jpeg(&embedded));
-        // It's kept: the scan isn't read again.
-        std::fs::write(dir.join("c.dng"), b"raw").unwrap();
+        // It's kept, and given up on a memory warning, to be read again.
+        assert!(engine.state.embedded.contains_key("c.dng"));
         assert_eq!(thumb(&mut engine, "c.dng").body, embedded.body);
+        engine.trim();
+        assert!(engine.state.embedded.is_empty());
+        assert_eq!(thumb(&mut engine, "c.dng").body, embedded.body);
+        // A scan replaced under its name doesn't keep the old one's picture.
+        std::fs::write(dir.join("c.dng"), b"raw").unwrap();
+        assert_eq!(thumb(&mut engine, "c.dng").status, 404);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn adjustments_are_copied_to_the_frames_named() {
-        let dir = std::env::temp_dir().join(format!("reversal-copy-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reversal-copy-route-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["a.NEF", "b.NEF"] {
             std::fs::write(dir.join(name), b"raw").unwrap();
@@ -1482,6 +1504,11 @@ mod tests {
         // Only the folder's frames, and all of them or none.
         assert_eq!(copy(json!(["b.NEF", "c.NEF"])).status, 404);
         assert!(!dir.join("positives/b.NEF.reversal.json").exists());
+        // No frames is nothing to do, and no folder is made for it.
+        let none = copy(json!([]));
+        let answer: serde_json::Value = serde_json::from_slice(&none.body).unwrap();
+        assert_eq!((none.status, answer), (200, json!({ "copied": 0 })));
+        assert!(!dir.join("positives").exists());
 
         let copied = copy(json!(["b.NEF"]));
         assert_eq!(copied.status, 200);
