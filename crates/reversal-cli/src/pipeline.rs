@@ -86,16 +86,31 @@ pub fn export(
     compression: Compression,
     out: &Path,
 ) -> std::io::Result<u64> {
-    let name = input.file_name().unwrap_or_default().to_string_lossy();
     // The positive carries what the scan's file records about the shot. The file has just been
     // decoded, so it opens again; if it can't be, the positive goes without.
     let shot = reversal_core::decode::shot(input).unwrap_or_default();
+    export_with_shot(input, scan, shot, settings, compression, out)
+}
+
+/// [`export`] for a scan whose shot was read as it was decoded, see
+/// [`reversal_core::decode::decode_with_shot`]. A save that works on several frames at once
+/// uses this: reading the shot afterwards would wait for the next frame's whole decode, since
+/// LibRaw does one thing at a time.
+pub fn export_with_shot(
+    input: &Path,
+    scan: Rgb32,
+    shot: reversal_core::invert::Shot,
+    settings: &Settings,
+    compression: Compression,
+    out: &Path,
+) -> std::io::Result<u64> {
+    let name = input.file_name().unwrap_or_default().to_string_lossy();
     let source = dng::Source { name: &name, shot };
     reversal_core::write_positive(out, &source, scan, settings, compression, SOFTWARE)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -146,6 +161,59 @@ mod tests {
         };
         std::fs::write(&out, dng::encode(&Rgb32::new(4, 4), &opts)).unwrap();
         assert!(output_paths(&input, Some(&out)).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A scan that LibRaw decodes and that records `shot`: a positive of our own, which is a
+    /// linear DNG like any other to it.
+    pub(crate) fn scan_recording(path: &Path, shot: reversal_core::invert::Shot) {
+        use reversal_core::invert::{self, Adjust, Hints};
+        let mut scan = Rgb32::new(64, 48);
+        for (i, v) in scan.data.iter_mut().enumerate() {
+            *v = 0.2 + 0.6 * (i % 192) as f32 / 192.0;
+        }
+        let estimate = invert::estimate_on(&scan, &Hints::default());
+        let settings = Settings::new(estimate, Adjust::default());
+        let source = dng::Source {
+            name: "film.NEF",
+            shot,
+        };
+        reversal_core::write_positive(path, &source, scan, &settings, Compression::None, SOFTWARE)
+            .unwrap();
+    }
+
+    pub(crate) fn a_shot() -> reversal_core::invert::Shot {
+        use reversal_core::invert::{Capture, Shot, Taken};
+        Shot {
+            capture: Capture {
+                shutter_s: 0.25,
+                iso: 200.0,
+                f_number: 8.0,
+            },
+            focal_length_mm: 60.0,
+            taken: Some(Taken {
+                year: 2024,
+                month: 3,
+                day: 9,
+                hour: 14,
+                minute: 30,
+                second: 5,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_positive_carries_what_its_scan_records_about_the_shot() {
+        use reversal_core::{decode, invert};
+        let dir = std::env::temp_dir().join(format!("reversal-shot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (input, out) = (dir.join("scan.dng"), dir.join("scan-positive.dng"));
+        scan_recording(&input, a_shot());
+        let scan = decode::decode(&input).unwrap();
+        let estimate = invert::estimate_on(&scan, &invert::Hints::default());
+        let settings = Settings::new(estimate, invert::Adjust::default());
+        export(&input, scan, &settings, Compression::None, &out).unwrap();
+        assert_eq!(decode::shot(&out).unwrap(), a_shot());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
