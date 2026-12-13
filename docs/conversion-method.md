@@ -79,7 +79,9 @@ mosaic is demosaiced with one pass of the Markesteijn method. Nothing that rende
 color is applied: no camera matrix, no automatic brightness, and all channel multipliers are 1. The
 camera's color profile describes scenes, not dye layers, so it is not used. The decoder's scaling
 is fixed, so every frame of a roll is decoded to the same levels and frames stay comparable. Each
-frame's shutter time, ISO and aperture are read too, for sharing a film base across a roll.
+frame's shutter time, ISO and aperture are read too, for sharing a film base across a roll. The
+file's date and focal length are read with them, and the five are written to the DNG's EXIF,
+each where the file records it.
 
 The camera's own channel sensitivities therefore define density here. Film work otherwise measures
 density through standardized spectral responses, such as Status M (International Organization for
@@ -455,6 +457,7 @@ below white; at +100 it clips sooner.
 | Geometry | Applied to the pixels; orientation stays normal | Nothing depends on a reader honoring crops or rotation |
 | Previews | 256 px thumbnail, 1024 px sRGB JPEG | Fast browsing |
 | Software tag | Version number only, no build hash | Builds of one version convert to identical bytes |
+| Scan data | EXIF DateTimeOriginal and DateTimeDigitized, ExposureTime, FNumber, ISO and FocalLength from the scan's file; OriginalRawFileName | Positives sort and search like their scans |
 
 ## 7. Basis of each step
 
@@ -482,7 +485,7 @@ No source found gives the specific curve shapes or constants of steps 4 to 7 for
 - **Multi-frame film strips** need a drawn measured area and a crop.
 - **Film base detection** reports no clear film on scans that show little of the film's edge. A frame from a holder cut tight to the picture then falls back on its thinnest film, which is too dark where the frame has no deep shadows. Matching the roll takes the thinnest film across its frames instead, which still leaves a roll without deep shadows too dark: 0.22 in green on the worst roll tested.
 - **A roll's base follows the exposure the files record.** Light that changed between frames, or an aperture a manual lens didn't record, makes frames differ, and the review flags them. Where a frame records no shutter time or ISO, the base is shared at one level.
-- **Camera EXIF** is not copied to the DNG.
+- **Camera EXIF** is copied in part: the date, exposure and focal length. The date is the scan's, not the picture's.
 - **Apple Photos** clips bright highlights sooner than Camera Raw when Exposure is raised. Editing a raw in Photos rebuilds the tone curve from the main profile's curve at stored values 0.2, 0.5 and 0.8, where Neutral reads 0.68, 0.94 and 0.99 against about 0.43, 0.80 and 0.96 for a camera raw. On a frame with sun patches, Exposure +0.15 clipped 7.0% of the picture, against 3.3% without that rebuild. A camera's own raw file with a heavy highlight shows the same artifact, so the cause is Photos' raw editing, but Neutral's high curve makes it stronger. Storing frame white higher to match a camera raw clipped the headroom in every editor, so it was rejected.
 
 Further detail on the product and on each test is in the [Product Spec](spec.md) and the [Research Notes](research-notes.md) (Reversal, 2026a, 2026b).
