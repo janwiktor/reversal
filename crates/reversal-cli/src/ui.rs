@@ -13,6 +13,8 @@
 //! GET  /api/notice?name=NAME               one of them, as text
 //! GET  /api/files                          raw files in the folder, and the frames a save was
 //!                                          cut short before
+//! GET  /api/thumb?file=NAME                a small JPEG of the frame's positive, where one
+//!                                          is at hand: the frame is open, or has a DNG
 //! GET  /api/load?file=NAME                 decode (cached), auto and saved settings, warning,
 //!                                          and the film type the frame reads as
 //! POST /api/estimate {file, hints, straighten, film}   re-run the analysis with manual choices,
@@ -167,6 +169,9 @@ struct State {
     trimmed: Option<Instant>,
     /// The frame last asked for: the one on screen.
     shown: Option<String>,
+    /// Thumbnails made of open frames, kept when the frames themselves are let go: a JPEG
+    /// and the [`fingerprint`] of the settings it shows. About 10 KB a frame.
+    thumbs: HashMap<String, (u64, Vec<u8>)>,
     batch: Batch,
     roll_readings: Arc<Mutex<Vec<RollReading>>>,
 }
@@ -194,6 +199,19 @@ struct DetailJob {
     part: NRect,
     /// The pixels its long side is shown across.
     pixels: usize,
+}
+
+/// The longest side of a frame's thumbnail in the frame list.
+const THUMB_LONG_SIDE: usize = 256;
+/// How many thumbnails of open frames are kept: more than a folder of scans usually holds.
+const THUMBS_KEPT: usize = 2000;
+
+/// Tells one version of a frame's saved settings from another, or from none.
+fn fingerprint(sidecar: Option<&[u8]>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    sidecar.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The longest side of a part of a scan rendered for looking at closely.
@@ -496,6 +514,7 @@ impl State {
             shown: None,
             folder: Arc::new(Folder::new(dir)),
             cache: HashMap::new(),
+            thumbs: HashMap::new(),
             detail: None,
             trimmed: None,
             batch: Batch::default(),
@@ -558,6 +577,10 @@ impl State {
                 Ok(Response::new("text/plain; charset=utf-8", text))
             }
             (Method::Get, "/api/files") => self.files(),
+            (Method::Get, "/api/thumb") => {
+                let file = query_param(url, "file").ok_or((400, "missing file".to_string()))?;
+                self.thumb(&file)
+            }
             (Method::Get, "/api/load") => {
                 let file = query_param(url, "file").ok_or((400, "missing file".to_string()))?;
                 self.load(&file)
@@ -711,6 +734,44 @@ impl State {
             200,
             &json!({ "folder": folder, "files": files, "unfinished": unfinished }),
         ))
+    }
+
+    /// A frame's thumbnail for the frame list, from what's at hand, never by decoding its scan:
+    /// a list asks for every frame at once.
+    fn thumb(&mut self, file: &str) -> Handled {
+        let listing = self.folder.listing();
+        listing.resolve(file)?;
+        let jpeg = |bytes: Vec<u8>| {
+            Ok(Response::new("image/jpeg", bytes).with_header("Cache-Control", "no-store"))
+        };
+        // Its settings as they stand: an edit, or a roll's base, changes how it looks.
+        let sidecar = std::fs::read(self.folder.sidecar(file)).ok();
+        let shows = fingerprint(sidecar.as_deref());
+        // A frame that is or was open, drawn with these settings before: the list asks for its
+        // picture again after every save, and drawing an open frame again takes a moment.
+        if let Some((_, bytes)) = self.thumbs.get(file).filter(|(shown, _)| *shown == shows) {
+            return jpeg(bytes.clone());
+        }
+        // An open frame, as its settings show it now.
+        if let Some(loaded) = self.cache.get(file) {
+            let settings = match &sidecar {
+                Some(bytes) => saved_settings(bytes, &loaded.auto, &loaded.small).0,
+                None => loaded.auto.clone(),
+            };
+            let positive = invert::convert_with(&loaded.small, &settings, None);
+            let (profile, _) = reversal_core::profiles(&settings);
+            let bytes = render::preview_jpeg(&positive.fit(THUMB_LONG_SIDE), &profile, 80);
+            if self.thumbs.len() >= THUMBS_KEPT {
+                self.thumbs.clear();
+            }
+            self.thumbs.insert(file.to_string(), (shows, bytes.clone()));
+            return jpeg(bytes);
+        }
+        // A saved frame, as its DNG shows it.
+        if let Some((width, height, pixels)) = dng::read_thumbnail(&listing.output_path(file)) {
+            return jpeg(render::jpeg(&pixels, width, height, 80));
+        }
+        Err((404, format!("no thumbnail yet: {file}")))
     }
 
     fn ensure_loaded(&mut self, file: &str) -> Result<&Loaded, (u16, String)> {
@@ -1255,6 +1316,79 @@ mod tests {
         let put = engine.respond(&request(Method::Other, "/api/files", &[], ""));
         assert_eq!(put.status, 404);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_frames_thumbnail_comes_from_what_is_at_hand() {
+        let dir = std::env::temp_dir().join(format!("reversal-thumbs-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("positives")).unwrap();
+        for name in ["a.NEF", "b.NEF"] {
+            std::fs::write(dir.join(name), b"raw").unwrap();
+        }
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        let thumb = |engine: &mut Engine, file: &str| {
+            let url = format!("/api/thumb?file={file}");
+            engine.respond(&request(Method::Get, &url, &[], ""))
+        };
+        let is_jpeg = |response: &Response| {
+            response.status == 200
+                && header_of(response, "Content-Type") == Some("image/jpeg")
+                && header_of(response, "Cache-Control") == Some("no-store")
+                && response.body.starts_with(&[0xff, 0xd8])
+        };
+
+        // A frame that was never opened or saved has none, and its scan isn't decoded for one:
+        // these scans couldn't be.
+        assert_eq!(thumb(&mut engine, "a.NEF").status, 404);
+        // Only the folder's frames are looked at.
+        assert_eq!(thumb(&mut engine, "../a.NEF").status, 404);
+        assert_eq!(thumb(&mut engine, "positives/a-positive.dng").status, 404);
+        let unnamed = engine.respond(&request(Method::Get, "/api/thumb", &[], ""));
+        assert_eq!(unnamed.status, 400);
+
+        // A saved frame shows its DNG's own thumbnail.
+        let mut picture = Rgb32::new(320, 200);
+        for (i, v) in picture.data.iter_mut().enumerate() {
+            *v = 0.05 + (i % 89) as f32 / 100.0;
+        }
+        let auto = Settings::new(
+            invert::estimate_on(&picture, &Hints::default()),
+            Adjust::default(),
+        );
+        let (profile, extra_profiles) = reversal_core::profiles(&auto);
+        let opts = dng::DngOptions {
+            compression: dng::Compression::None,
+            profile,
+            extra_profiles,
+            xmp: None,
+            software: "test",
+        };
+        dng::write(&dir.join("positives/a-positive.dng"), &picture, &opts).unwrap();
+        assert!(is_jpeg(&thumb(&mut engine, "a.NEF")));
+
+        // An open frame is shown as its settings stand.
+        let open = |engine: &mut Engine| {
+            let (small, auto) = (picture.clone(), auto.clone());
+            let loaded = Loaded { small, auto };
+            engine.state.cache.insert("b.NEF".to_string(), loaded);
+        };
+        open(&mut engine);
+        let first = thumb(&mut engine, "b.NEF");
+        assert!(is_jpeg(&first));
+        // Let go of, it keeps the thumbnail it had.
+        engine.trim();
+        assert!(engine.state.cache.is_empty());
+        assert_eq!(thumb(&mut engine, "b.NEF").body, first.body);
+        // Until its settings change: the old picture would no longer be true.
+        let mut darker = auto.clone();
+        darker.adjust.exposure = -2.0;
+        engine.state.folder.save_settings("b.NEF", &darker).unwrap();
+        assert_eq!(thumb(&mut engine, "b.NEF").status, 404);
+        // Open again, it shows them.
+        open(&mut engine);
+        let second = thumb(&mut engine, "b.NEF");
+        assert!(is_jpeg(&second) && second.body != first.body);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// One exchange with the server over a socket: (status line, headers and body).
