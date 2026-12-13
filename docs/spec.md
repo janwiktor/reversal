@@ -26,7 +26,7 @@ A negative scan is not a scene: it is three dye layers measured through a backli
 | Parameter | Decision |
 | --- | --- |
 | Formats | NEF, NRW, CR2, CR3, ARW, RAF, RW2, ORF, PEF, SRW, DNG |
-| Decoding | Linear camera RGB, 16-bit, AHD demosaic, gamma 1 |
+| Decoding | Linear camera RGB, 16-bit, AHD demosaic (one pass of the Markesteijn method for X-Trans sensors), gamma 1 |
 | Applied by the decoder | Nothing that renders color: no camera matrix, no auto brightness, unit channel multipliers, highlights clipped |
 | Levels | The same scale for every frame of a roll, so frames stay comparable |
 | Unsupported camera | The user converts to DNG first with Adobe DNG Converter |
@@ -98,7 +98,7 @@ Conversion happens in density and writes a scene-linear positive. Film records l
 6. **Toe.** A small toe shared by all channels, expanded near the base.
 7. **Back to linear.** Exposure anchor and film gamma turn density into scene-linear RGB. A color frame then sets its own black point: half of its darkest light is subtracted from every channel, since film base is black only for a frame with deep shadows. The exposure and color sliders follow as per-channel gains in stops.
 8. **Saturation.** Linear, around Rec.2020 luminance, 1.12 by default.
-9. **Geometry and writing.** Straighten and crop come before inversion, mirror and quarter turns after. Measuring reads the straightened scan too, so the areas match what's shown. Then the DNG is written.
+9. **Geometry and writing.** Straighten and crop come before inversion, mirror and quarter turns after. Straightening reads each pixel with a cubic over the 4 by 4 scan pixels around it, which keeps fine detail. Measuring reads the straightened scan too, so the areas match what's shown. Then the DNG is written.
 
 Steps 3 to 7 per channel c:
 
@@ -283,7 +283,7 @@ What the free version leaves out stays on the start screen, each with a lock, an
 - **Deterministic:** the same input and parameters give a bit-identical output.
 - **Non-destructive:** files are written through a temporary file, sources are never replaced, and an existing file is only replaced if it is a positive Reversal wrote.
 - **Local only:** the server binds to loopback and refuses other hosts, other origins, non-JSON posts and what another site loads without a preflight. The page runs under a content security policy that allows only its own files. The Mac app chooses a free port and its engine exits with the app.
-- **Parallel:** pixel work uses all cores. Decoding runs one frame at a time, because LibRaw isn't used in its thread-safe form.
+- **Parallel:** pixel work and the DNG's compression use all cores. Decoding runs one frame at a time, because LibRaw isn't used in its thread-safe form.
 - **Precision:** processing runs in 32-bit float and quantizes only on export.
 
 ## Tech stack

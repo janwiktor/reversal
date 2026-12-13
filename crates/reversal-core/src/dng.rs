@@ -13,7 +13,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::color::{self, ILLUMINANT_D65};
-use crate::image::Rgb32;
+use crate::image::{for_each_part_of, Rgb32};
 use crate::ljpeg;
 use crate::render;
 
@@ -258,23 +258,32 @@ fn write_pixels(buf: &mut Buf, img: &Rgb32, compression: Compression) -> Vec<Tag
         }
         Compression::LosslessJpeg => {
             let (mut offsets, mut counts) = (Vec::new(), Vec::new());
-            let mut tile = vec![0u16; TILE * TILE * 3];
+            // Tiles don't depend on each other, so a row of them is compressed on all cores and
+            // then stored in order: the file is the same as from one core. A row at a time, so
+            // only that row's compressed tiles are held beside the file being built.
+            let mut row: Vec<Vec<u8>> = vec![Vec::new(); w.div_ceil(TILE)];
             for ty in (0..h).step_by(TILE) {
-                for tx in (0..w).step_by(TILE) {
-                    // Edge tiles are padded by repeating the last row/column.
-                    for y in 0..TILE {
-                        let sy = (ty + y).min(h - 1);
-                        for x in 0..TILE {
-                            let sx = (tx + x).min(w - 1);
-                            let s = (sy * w + sx) * 3;
-                            let d = (y * TILE + x) * 3;
-                            for k in 0..3 {
-                                tile[d + k] = quantize(samples[s + k]);
+                for_each_part_of(&mut row, 1, 1, |first, tiles| {
+                    let mut tile = vec![0u16; TILE * TILE * 3];
+                    for (i, jpeg) in tiles.iter_mut().enumerate() {
+                        let tx = (first + i) * TILE;
+                        // Edge tiles are padded by repeating the last row/column.
+                        for y in 0..TILE {
+                            let sy = (ty + y).min(h - 1);
+                            for x in 0..TILE {
+                                let sx = (tx + x).min(w - 1);
+                                let s = (sy * w + sx) * 3;
+                                let d = (y * TILE + x) * 3;
+                                for k in 0..3 {
+                                    tile[d + k] = quantize(samples[s + k]);
+                                }
                             }
                         }
+                        *jpeg = ljpeg::encode(&tile, TILE, TILE, 3);
                     }
-                    let jpeg = ljpeg::encode(&tile, TILE, TILE, 3);
-                    offsets.push(buf.blob(&jpeg));
+                });
+                for jpeg in &row {
+                    offsets.push(buf.blob(jpeg));
                     counts.push(jpeg.len() as u32);
                 }
             }
@@ -432,6 +441,55 @@ pub fn clipped_share(positive: &Rgb32) -> f64 {
 mod tests {
     use super::*;
     use crate::invert::Film;
+
+    /// The tiles of an image compressed one after another on this thread, in file order.
+    fn tiles_one_by_one(img: &Rgb32) -> Vec<Vec<u8>> {
+        let (w, h) = (img.width, img.height);
+        let mut tiles = Vec::new();
+        for ty in (0..h).step_by(TILE) {
+            for tx in (0..w).step_by(TILE) {
+                let mut tile = vec![0u16; TILE * TILE * 3];
+                for y in 0..TILE {
+                    for x in 0..TILE {
+                        let p = img.get((tx + x).min(w - 1), (ty + y).min(h - 1));
+                        let d = (y * TILE + x) * 3;
+                        for k in 0..3 {
+                            tile[d + k] = quantize(p[k]);
+                        }
+                    }
+                }
+                tiles.push(ljpeg::encode(&tile, TILE, TILE, 3));
+            }
+        }
+        tiles
+    }
+
+    #[test]
+    fn tiles_compressed_on_all_cores_are_stored_as_from_one() {
+        // Three tiles across and two down, the last of each cut by the image's edge, and
+        // every pixel different, so no two tiles compress to the same bytes.
+        let mut img = Rgb32::new(2 * TILE + 90, TILE + 40);
+        for (i, v) in img.data.iter_mut().enumerate() {
+            *v = ((i * 7919) % 65521) as f32 / 65521.0 * STORED_MAX;
+        }
+        let mut buf = Buf { data: Vec::new() };
+        let tags = write_pixels(&mut buf, &img, Compression::LosslessJpeg);
+        let longs = |id: u16| match tags.iter().find(|t| t.0 == id) {
+            Some(Tag(_, Val::Long(v))) => v.clone(),
+            _ => panic!("no tag {id}"),
+        };
+        let (offsets, counts) = (longs(324), longs(325));
+        let expected = tiles_one_by_one(&img);
+        assert_eq!(offsets.len(), 6);
+        assert_eq!(expected.len(), 6);
+        for ((&offset, &count), tile) in offsets.iter().zip(&counts).zip(&expected) {
+            let stored = &buf.data[offset as usize..(offset + count) as usize];
+            assert!(
+                stored == tile.as_slice(),
+                "a tile differs or is out of place"
+            );
+        }
+    }
 
     #[test]
     fn profile_tags_carry_only_what_the_look_needs() {
