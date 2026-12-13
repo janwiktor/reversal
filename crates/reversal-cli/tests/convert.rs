@@ -137,3 +137,86 @@ fn a_roll_says_its_own_and_not_each_frames() {
         "{said}"
     );
 }
+
+#[test]
+fn a_file_that_fails_is_named_and_the_others_still_convert() {
+    let dir = TempDir::new("failures");
+    let (first, bad, last) = (
+        dir.0.join("first.dng"),
+        dir.0.join("bad.dng"),
+        dir.0.join("last.dng"),
+    );
+    write_scan(&first, with_clear_film);
+    std::fs::write(&bad, b"not a raw file").unwrap();
+    write_scan(&last, with_clear_film);
+
+    let output = reversal(&[], &[&first, &bad, &last]);
+    assert!(!output.status.success());
+    let said = stderr(&output);
+    assert!(said.contains("bad.dng: can't read this raw file"), "{said}");
+    assert!(said.contains("1 of 3 files failed: "), "{said}");
+    assert!(dir.0.join("first-positive.dng").is_file());
+    assert!(dir.0.join("last-positive.dng").is_file());
+    assert!(!dir.0.join("bad-positive.dng").exists());
+}
+
+#[test]
+fn an_output_folder_that_isnt_there_stops_the_run_before_any_work() {
+    let dir = TempDir::new("no-folder");
+    let (first, last) = (dir.0.join("first.dng"), dir.0.join("last.dng"));
+    write_scan(&first, with_clear_film);
+    write_scan(&last, with_clear_film);
+    let missing = dir.0.join("not/there");
+
+    let output = reversal(&["-o", missing.to_str().unwrap()], &[&first, &last]);
+    assert!(!output.status.success());
+    let said = stderr(&output);
+    // Said once, for the folder, and not once for each file after converting it.
+    assert!(said.contains("isn't a folder"), "{said}");
+    assert!(!said.contains("files failed"), "{said}");
+    assert!(output.stdout.is_empty());
+    assert!(!missing.exists());
+}
+
+#[test]
+fn a_roll_goes_on_without_a_file_that_fails() {
+    let dir = TempDir::new("roll-failures");
+    let (clear, bad, tight) = (
+        dir.0.join("clear.dng"),
+        dir.0.join("bad.dng"),
+        dir.0.join("tight.dng"),
+    );
+    write_scan(&clear, with_clear_film);
+    std::fs::write(&bad, b"not a raw file").unwrap();
+    write_scan(&tight, picture_only);
+
+    let output = reversal(&["--roll"], &[&clear, &bad, &tight]);
+    assert!(!output.status.success());
+    let said = stderr(&output);
+    // Said once, where the roll was read, and counted once at the end.
+    assert_eq!(
+        said.matches("can't read this raw file").count(),
+        1,
+        "{said}"
+    );
+    assert!(said.contains("1 of 3 files failed: "), "{said}");
+    assert!(dir.0.join("clear-positive.dng").is_file());
+    assert!(dir.0.join("tight-positive.dng").is_file());
+}
+
+#[test]
+fn a_run_where_every_file_fails_writes_nothing() {
+    let dir = TempDir::new("all-fail");
+    let bad = dir.0.join("bad.dng");
+    std::fs::write(&bad, b"not a raw file").unwrap();
+    for args in [&[][..], &["--roll"][..]] {
+        let output = reversal(args, &[&bad]);
+        assert!(!output.status.success());
+        assert!(
+            stderr(&output).contains("1 of 1 files failed: "),
+            "{}",
+            stderr(&output)
+        );
+        assert!(!dir.0.join("bad-positive.dng").exists());
+    }
+}

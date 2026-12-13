@@ -204,6 +204,15 @@ fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
         CompressionArg::None => reversal_core::dng::Compression::None,
     };
     let outs = pipeline::output_paths(&args.inputs, args.output.as_deref())?;
+    // A folder that isn't there would fail every file the same way, each after its whole
+    // conversion, so it's said before any work.
+    if let Some(missing) = outs.iter().map(|out| folder_of(out)).find(|f| !f.is_dir()) {
+        let said = format!(
+            "{} isn't a folder. Create it, or choose another output.",
+            missing.display()
+        );
+        return Err(said.into());
+    }
     let area_hints = Hints {
         film: match args.film {
             FilmArg::Auto => None,
@@ -213,65 +222,195 @@ fn convert(args: ConvertArgs) -> Result<(), Box<dyn std::error::Error>> {
         area_percent: Some(args.area_percent),
         ..Hints::default()
     };
-    let roll_bases = if args.roll {
-        let frames = args
+    // A file that fails doesn't stop the others. Each failure is said where it happens, and the
+    // run ends with an error once the rest are done.
+    let mut failed: Vec<&Path> = Vec::new();
+    // With `--roll`, each input's film base from the roll: `None` for a file that couldn't be
+    // read, which gets no say in the roll and isn't converted.
+    let roll_bases: Option<Vec<Option<[f32; 3]>>> = args.roll.then(|| {
+        let readings: Vec<Option<invert::FrameBase>> = args
             .inputs
             .iter()
             .map(|input| {
-                let (scan, capture) = decode_with_capture(input)?;
-                let small = invert::analysis_image(&scan).straighten(args.straighten);
-                let reading = invert::read_base(&small, &area_hints);
-                Ok(invert::FrameBase {
-                    base_rgb: reading.rgb,
-                    found: reading.found,
-                    picture: reading.picture,
-                    capture,
-                })
+                read_roll_frame(input, args.straighten, &area_hints)
+                    .map_err(|e| eprintln!("error: {e}"))
+                    .ok()
             })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect();
+        let frames: Vec<invert::FrameBase> = readings.iter().flatten().copied().collect();
         // Frames with no clear film don't get a say, unless none has any.
         let mut voters: Vec<bool> = frames.iter().map(|f| f.found).collect();
-        if !voters.contains(&true) {
+        if !frames.is_empty() && !voters.contains(&true) {
             eprintln!(
                 "warning: no clear film detected on any frame, so the roll's film base is a guess, no darker than its thinnest film"
             );
             voters.fill(true);
         }
-        invert::roll_bases(&frames, &voters)
-    } else {
-        None
-    };
+        let read: Vec<bool> = readings.iter().map(Option::is_some).collect();
+        bases_by_input(
+            &read,
+            invert::roll_bases(&frames, &voters).unwrap_or_default(),
+        )
+    });
     for (i, (input, out)) in args.inputs.iter().zip(&outs).enumerate() {
-        let t = Instant::now();
-        let scan = decode_input(input)?;
+        let base_rgb = match &roll_bases {
+            Some(bases) => match bases[i] {
+                Some(base) => Some(base),
+                // Its failure was said when the roll was read.
+                None => {
+                    failed.push(input);
+                    continue;
+                }
+            },
+            None => None,
+        };
         let hints = Hints {
-            base_rgb: roll_bases.as_ref().map(|bases| bases[i]),
+            base_rgb,
             ..area_hints.clone()
         };
-        // Measured as it will be seen, the same way the web UI does it.
-        let small = invert::analysis_image(&scan).straighten(args.straighten);
-        let (estimate, reading) = invert::measure_frame(&small, &hints, None);
-        // A roll's base comes from its other frames, and says so itself when it's a guess.
-        if roll_bases.is_none() && !reading.base_found {
-            eprintln!("{}", guessed_base_warning(input));
-        }
-        let mut settings = Settings::new(estimate, adjust.clone());
-        settings.hints = hints;
-        if args.crop_area {
-            settings.adjust.crop = Some(settings.estimate.area);
-        }
-        let bytes = pipeline::export(input, scan, &settings, compression, out)?;
-        let film = match settings.estimate.film {
-            Film::Color => "color",
-            Film::Bw => "black and white",
+        let frame = Frame {
+            input,
+            out,
+            hints,
+            adjust: &adjust,
+            crop_area: args.crop_area,
+            compression,
         };
-        println!(
-            "{} -> {} ({film}, {:.1} MB, {:.1} s)",
-            input.display(),
-            out.display(),
-            bytes as f64 / 1e6,
-            t.elapsed().as_secs_f64()
+        match convert_frame(&frame) {
+            Ok(done) => println!("{done}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                failed.push(input);
+            }
+        }
+    }
+    match failures(&failed, args.inputs.len()) {
+        Some(summary) => Err(summary.into()),
+        None => Ok(()),
+    }
+}
+
+/// The folder a file is in, also for a name with no folder in front of it.
+fn folder_of(file: &Path) -> &Path {
+    match file.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    }
+}
+
+/// A roll's film bases, which come one for each frame that was read, in order, set against
+/// the run's inputs: `read` says for each input whether it was. An input that wasn't gets none.
+fn bases_by_input<T>(read: &[bool], bases: Vec<T>) -> Vec<Option<T>> {
+    let mut bases = bases.into_iter();
+    read.iter()
+        .map(|&read| if read { bases.next() } else { None })
+        .collect()
+}
+
+/// One input of a run, with what converts it.
+struct Frame<'a> {
+    input: &'a Path,
+    out: &'a Path,
+    hints: Hints,
+    adjust: &'a Adjust,
+    crop_area: bool,
+    compression: reversal_core::dng::Compression,
+}
+
+/// What one frame says about its roll's film base.
+fn read_roll_frame(
+    input: &Path,
+    straighten: f32,
+    hints: &Hints,
+) -> Result<invert::FrameBase, String> {
+    let (scan, capture) = decode_with_capture(input)?;
+    let small = invert::analysis_image(&scan).straighten(straighten);
+    let reading = invert::read_base(&small, hints);
+    Ok(invert::FrameBase {
+        base_rgb: reading.rgb,
+        found: reading.found,
+        picture: reading.picture,
+        capture,
+    })
+}
+
+/// Converts one input and writes its DNG. Returns the line that reports it.
+fn convert_frame(frame: &Frame) -> Result<String, String> {
+    let (input, out) = (frame.input, frame.out);
+    let t = Instant::now();
+    let scan = decode_input(input)?;
+    // Measured as it will be seen, the same way the web UI does it.
+    let small = invert::analysis_image(&scan).straighten(frame.adjust.straighten);
+    let (estimate, reading) = invert::measure_frame(&small, &frame.hints, None);
+    // A roll's base comes from its other frames, and says so itself when it's a guess.
+    if frame.hints.base_rgb.is_none() && !reading.base_found {
+        eprintln!("{}", guessed_base_warning(input));
+    }
+    let mut settings = Settings::new(estimate, frame.adjust.clone());
+    settings.hints = frame.hints.clone();
+    if frame.crop_area {
+        settings.adjust.crop = Some(settings.estimate.area);
+    }
+    let bytes = pipeline::export(input, scan, &settings, frame.compression, out)
+        .map_err(|e| format!("{}: can't write {}: {e}", input.display(), out.display()))?;
+    let film = match settings.estimate.film {
+        Film::Color => "color",
+        Film::Bw => "black and white",
+    };
+    Ok(format!(
+        "{} -> {} ({film}, {:.1} MB, {:.1} s)",
+        input.display(),
+        out.display(),
+        bytes as f64 / 1e6,
+        t.elapsed().as_secs_f64()
+    ))
+}
+
+/// The error a run ends with when some of its inputs failed, naming them: the rest were
+/// converted, and a script still has to see that the run wasn't whole.
+fn failures(failed: &[&Path], total: usize) -> Option<String> {
+    if failed.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = failed.iter().map(|f| f.display().to_string()).collect();
+    Some(format!(
+        "{} of {total} files failed: {}",
+        failed.len(),
+        names.join(", ")
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rolls_bases_go_to_the_inputs_that_were_read() {
+        // The second and the last of five couldn't be read: the three bases are the first,
+        // third and fourth inputs'.
+        let read = [true, false, true, true, false];
+        assert_eq!(
+            bases_by_input(&read, vec!['a', 'b', 'c']),
+            [Some('a'), None, Some('b'), Some('c'), None]
+        );
+        // No roll base could be made: every input goes without.
+        assert_eq!(bases_by_input::<char>(&[true, true], vec![]), [None, None]);
+        assert_eq!(bases_by_input::<char>(&[], vec![]), []);
+    }
+
+    #[test]
+    fn a_file_named_alone_is_in_the_folder_the_run_started_in() {
+        assert_eq!(folder_of(Path::new("x.dng")), Path::new("."));
+        assert_eq!(folder_of(Path::new("out/x.dng")), Path::new("out"));
+    }
+
+    #[test]
+    fn a_run_without_failures_ends_well_and_one_with_them_names_each() {
+        assert_eq!(failures(&[], 3), None);
+        let failed = [Path::new("a.NEF"), Path::new("roll/c.NEF")];
+        assert_eq!(
+            failures(&failed, 3).unwrap(),
+            "2 of 3 files failed: a.NEF, roll/c.NEF"
         );
     }
-    Ok(())
 }
