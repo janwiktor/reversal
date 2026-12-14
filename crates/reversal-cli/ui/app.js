@@ -1413,7 +1413,7 @@ $("copy-adjust").addEventListener("click", () => {
     copyAdjustments(structuredClone(adj()), color, files).catch((e) => couldNot("copy adjustments", e));
   };
   copyAsked = { about, run };
-  status(`Copy this frame's ${what} to ${plural(files.length, "selected frame")}? It replaces theirs`, {
+  status(`Copy current ${what} to ${plural(files.length, "selected frame")}? It replaces previous settings`, {
     stay: true,
     action: { label: "Copy", run },
   });
