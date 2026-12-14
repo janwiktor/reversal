@@ -1,4 +1,4 @@
-Reversal pre-alpha for Apple Silicon Macs, macOS 13 or later.
+Reversal alpha for Apple Silicon Macs, macOS 13 or later.
 
 Install
 1. Drag Reversal to Applications.
