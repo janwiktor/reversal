@@ -157,15 +157,10 @@ fn main() {
     }
 }
 
-/// Decodes one input, naming it in the error, since a run can have many.
-fn decode_input(input: &Path) -> Result<Rgb32, String> {
-    decode_with_capture(input).map(|(scan, _)| scan)
-}
-
-/// [`decode_input`], and how the camera exposed the scan.
-fn decode_with_capture(input: &Path) -> Result<(Rgb32, invert::Capture), String> {
-    reversal_core::decode::decode_with_capture(input)
-        .map_err(|e| format!("{}: {e}", input.display()))
+/// Decodes one input and reads what its file records about the shot, naming the input in the
+/// error, since a run can have many.
+fn decode_with_shot(input: &Path) -> Result<(Rgb32, invert::Shot), String> {
+    reversal_core::decode::decode_with_shot(input).map_err(|e| format!("{}: {e}", input.display()))
 }
 
 /// What to say about a frame converted with a film base that is only a guess: the conversion
@@ -323,14 +318,14 @@ fn read_roll_frame(
     straighten: f32,
     hints: &Hints,
 ) -> Result<invert::FrameBase, String> {
-    let (scan, capture) = decode_with_capture(input)?;
+    let (scan, shot) = decode_with_shot(input)?;
     let small = invert::analysis_image(&scan).straighten(straighten);
     let reading = invert::read_base(&small, hints);
     Ok(invert::FrameBase {
         base_rgb: reading.rgb,
         found: reading.found,
         picture: reading.picture,
-        capture,
+        capture: shot.capture,
     })
 }
 
@@ -338,7 +333,7 @@ fn read_roll_frame(
 fn convert_frame(frame: &Frame) -> Result<String, String> {
     let (input, out) = (frame.input, frame.out);
     let t = Instant::now();
-    let scan = decode_input(input)?;
+    let (scan, shot) = decode_with_shot(input)?;
     // Measured as it will be seen, the same way the web UI does it.
     let small = invert::analysis_image(&scan).straighten(frame.adjust.straighten);
     let (estimate, reading) = invert::measure_frame(&small, &frame.hints, None);
@@ -351,7 +346,7 @@ fn convert_frame(frame: &Frame) -> Result<String, String> {
     if frame.crop_area {
         settings.adjust.crop = Some(settings.estimate.area);
     }
-    let bytes = pipeline::export(input, scan, &settings, frame.compression, out)
+    let bytes = pipeline::export(input, scan, shot, &settings, frame.compression, out)
         .map_err(|e| format!("{}: can't write {}: {e}", input.display(), out.display()))?;
     let film = match settings.estimate.film {
         Film::Color => "color",

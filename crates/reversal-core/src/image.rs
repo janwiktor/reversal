@@ -13,7 +13,7 @@ pub struct Rgb32 {
 }
 
 /// Pixel rectangle: rows `top..bottom`, columns `left..right`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub top: usize,
     pub bottom: usize,
@@ -212,10 +212,6 @@ impl Scan16 {
             height: scan.height,
             data,
         }
-    }
-
-    pub fn bytes(&self) -> usize {
-        std::mem::size_of_val(self.data.as_slice())
     }
 
     fn get(&self, x: usize, y: usize) -> [f32; 3] {
@@ -489,7 +485,7 @@ mod tests {
             *v = ((i * 37) % 101) as f32 / 101.0;
         }
         let kept = Scan16::new(&scan);
-        assert_eq!(kept.bytes(), w * h * 3 * 2);
+        assert_eq!(std::mem::size_of_val(kept.data.as_slice()), w * h * 3 * 2);
         let r = Rect {
             top: 4,
             bottom: 21,

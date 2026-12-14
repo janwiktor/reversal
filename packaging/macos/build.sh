@@ -32,6 +32,7 @@ if [ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)" = "$root"
 fi
 
 # Sets prefix, source_dir, LIBRAW_VERSION and MACOS_TARGET.
+# shellcheck source=libraw.sh
 . "$here/libraw.sh"
 
 # Engine. Its own target folder, so this build doesn't disturb a development build.

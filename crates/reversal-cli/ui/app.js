@@ -23,8 +23,8 @@ let tool = null;      // null | "crop" | "area" | "base" | "show" | "size", whic
 // The tools that take one finger's drag for themselves.
 const toolDraws = () => ["crop", "area", "base"].includes(tool);
 let cropDraft = null;  // the open crop frame in scan coordinates; applied by Done or Enter
-let timer = null;
-let saveTimer = null;
+let refreshTimer = null;  // the preview's next refresh
+let rememberTimer = null;  // the next write of the frame's settings to its sidecar
 let opening = null;       // the frame being loaded
 // The frame on screen, or the one on its way there.
 const frameNow = () => opening ?? current?.file;
@@ -246,7 +246,7 @@ for (const type of ["gesturestart", "gesturechange"]) addEventListener(type, (e)
 const READ_MS = 3500, READ_MS_PER_CHAR = 40, READ_FREE_CHARS = 40, READ_MAX_MS = 8000;
 // A click starts a dismissal that a second click, selecting a word, takes back.
 const DOUBLE_CLICK_MS = 400;
-let noteTimer = 0, noteStays = false, dismissTimer = 0;
+let noteTimer = 0, dismissTimer = 0;
 let noteAction = null;  // what the message's own button does
 // An offer to finish a save that was cut short, as { text, label, reveal }, until it's answered:
 // taken, or put away by the user. Other messages come and go around it.
@@ -264,12 +264,12 @@ function status(text = "", { stay = false, reveal = false, action = null } = {})
   const [head, ...rest] = text.split("\n");
   clearTimeout(noteTimer);
   clearTimeout(dismissTimer);
-  noteStays = !!text && (stay || rest.length > 0);
+  const stays = !!text && (stay || rest.length > 0);
   // No message hides the last one, which keeps its words while it fades.
   if (!text) { hideNote(); return; }
   showNote(() => {
     // A message that stays needs reading, so it interrupts; a confirmation waits its turn.
-    $("note").setAttribute("role", noteStays ? "alert" : "status");
+    $("note").setAttribute("role", stays ? "alert" : "status");
     $("note-words").textContent = head;
     $("note-more").textContent = rest.join("\n");
     showDetails(false);
@@ -281,7 +281,7 @@ function status(text = "", { stay = false, reveal = false, action = null } = {})
     // Without buttons, a message is its words alone.
     $("note").toggleAttribute("data-bare", !rest.length && !reveal && !action);
   });
-  if (!noteStays) fadeLater(Math.min(READ_MAX_MS, READ_MS + READ_MS_PER_CHAR * Math.max(0, head.length - READ_FREE_CHARS)));
+  if (!stays) fadeLater(Math.min(READ_MAX_MS, READ_MS + READ_MS_PER_CHAR * Math.max(0, head.length - READ_FREE_CHARS)));
 }
 // What failed needs reading, so it stays.
 const couldNot = (what, e) => status(`Could not ${what}: ${e.message}`, { stay: true });
@@ -327,7 +327,7 @@ function showDetails(on) {
   $("note-more").hidden = !on;
   expand($("note-details"), on);
   // Reading the details keeps the message.
-  if (on) { clearTimeout(noteTimer); noteStays = true; }
+  if (on) clearTimeout(noteTimer);
 }
 $("note-details").addEventListener("click", () => showDetails($("note-more").hidden));
 // Anywhere but its buttons and Details, where words are read and selected. A double-click that
@@ -912,12 +912,12 @@ function foldHist(folded) {
   const steps = path.slice(1).map((s, i) => Math.max(MIN_STEP_PX, Math.hypot(s.width - path[i].width, s.height - path[i].height)));
   const total = steps.reduce((a, b) => a + b, 0);
   let traveled = 0;
-  const frames = path.map((s, i) => {
+  const keyframes = path.map((s, i) => {
     if (i > 0) traveled += steps[i - 1];
     return { width: `${s.width}px`, height: `${s.height}px`, offset: total ? traveled / total : i / (path.length - 1) };
   });
   body.style.width = `${bodyWidth}px`;
-  move(hist, "size", frames, motion("--slide-long"), {
+  move(hist, "size", keyframes, motion("--slide-long"), {
     flags: ["moving", "folding"],
     tag: "fold",
     after: (finished) => {
@@ -995,7 +995,7 @@ function showHistRows(clip, stored, { now = false } = {}) {
 // ---------- Remembering settings ----------
 // Each frame keeps its settings on disk from the first change, so frames can be saved together.
 async function rememberSettings(leaving = false) {
-  clearTimeout(saveTimer);
+  clearTimeout(rememberTimer);
   // A roll is rewriting the sidecars. A frame that stays open sends its changes when the roll
   // ends; one being left can't wait, so it sends only its adjustments.
   const rolling = batch?.task === "roll";
@@ -1012,8 +1012,8 @@ async function rememberSettings(leaving = false) {
 }
 
 function rememberSoon() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => rememberSettings().catch((e) => couldNot("save settings", e)), 300);
+  clearTimeout(rememberTimer);
+  rememberTimer = setTimeout(() => rememberSettings().catch((e) => couldNot("save settings", e)), 300);
 }
 
 async function open(name) {
@@ -1026,7 +1026,7 @@ async function open(name) {
     couldNot("save settings, so this frame stays open", e);
     return;
   }
-  clearTimeout(timer);
+  clearTimeout(refreshTimer);
   clearTimeout(areaTimer);
   clearTimeout(straightenTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
@@ -1051,7 +1051,7 @@ async function open(name) {
     // Open, it has a positive to show in the list. Asked for after the image itself, which
     // the engine then answers first.
     refreshThumb(name);
-    status("");
+    status();
   } catch (e) {
     if (opening === name) $("message").textContent = `Could not open ${name}: ${e.message}`;
   } finally {
@@ -1157,8 +1157,8 @@ function changed(delay = 0) {
   if (!current) return;
   syncControls();
   rememberSoon();
-  clearTimeout(timer);
-  timer = setTimeout(refresh, delay);
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, delay);
 }
 
 for (const id of [...SLIDERS, "straighten"]) {
@@ -1408,7 +1408,7 @@ function copyTargets() {
 const copyAbout = () => JSON.stringify([current?.file, current && filmNow() !== "bw", copyTargets()]);
 let copyAsked = null;  // { about, run } while the question is up
 function withdrawCopy() {
-  if (copyAsked && noteAction === copyAsked.run) status("");
+  if (copyAsked && noteAction === copyAsked.run) status();
   copyAsked = null;
 }
 function withdrawStaleCopy() {
@@ -1513,8 +1513,12 @@ function openRollFlow() {
   if (batch) { status("Wait for the save to finish"); return; }
   finishDrawing();
   roll = { step: "intro", files: rollFrames() };
+  showRollDialog();
+}
+// Shows the roll flow's current step, opening its dialog if it's closed.
+function showRollDialog() {
   showRollFlow();
-  $("roll-flow").showModal();
+  if (!$("roll-flow").open) $("roll-flow").showModal();
 }
 
 function closeRollFlow() {
@@ -1674,8 +1678,7 @@ async function rollReadingsDone(finished) {
   const clear = readings.filter((r) => r.source !== "unsure");
   roll ??= {};
   Object.assign(roll, { step: "review", readings, issues: finished.issues, ticked: new Set((clear.length ? clear : readings).map((r) => r.file)), voted: null });
-  showRollFlow();
-  if (!$("roll-flow").open) $("roll-flow").showModal();
+  showRollDialog();
   voteRoll();
 }
 
@@ -1693,8 +1696,7 @@ async function followBatch() {
   // Reloaded during a roll: the flow picks up where it was.
   if (inRoll && !roll) {
     roll = { step: batch.task === "roll" ? "applying" : "reading" };
-    showRollFlow();
-    if (!$("roll-flow").open) $("roll-flow").showModal();
+    showRollDialog();
   }
   if (batch.running) {
     if (inRoll) {
@@ -1858,7 +1860,7 @@ const negativeNow = () => (onAreas() ? negativeOnAreas : negativeHeld() || negat
 function showNegative() {
   if (!current) return;
   syncControls();
-  clearTimeout(timer);
+  clearTimeout(refreshTimer);
   refresh();
 }
 function pressNegative() {
@@ -1948,10 +1950,9 @@ function rectFromPoints(p, q) {
 }
 const rectInView = (r, a) => rectFromPoints(scanToView([r.x0, r.y0], a), scanToView([r.x1, r.y1], a));
 const rectInScan = (v, a) => rectFromPoints(viewToScan([v.x0, v.y0], a), viewToScan([v.x1, v.y1], a));
-function svgRect(r, cls) {
-  const v = rectInView(r, adj());
-  return `<rect class="${cls}" x="${v.x0}" y="${v.y0}" width="${v.x1 - v.x0}" height="${v.y1 - v.y0}"/>`;
-}
+// A rectangle already in view coordinates, as overlay markup.
+const rectMarkup = (v, cls) => `<rect class="${cls}" x="${v.x0}" y="${v.y0}" width="${v.x1 - v.x0}" height="${v.y1 - v.y0}"/>`;
+const svgRect = (r, cls) => rectMarkup(rectInView(r, adj()), cls);
 // What the analysis ignores as film holder, while Show areas is on. A custom area is measured as drawn.
 const holderKey = () => [...current.settings.estimate.base_rgb, adj().straighten].join();
 const holderKnown = () => current.holder?.key === holderKey();
@@ -2016,7 +2017,7 @@ function drawOverlay(drag) {
   const area = hints().analysis ? e.area : centerArea();
   // The dashed measured area goes over the crop, so both show when they're the same rectangle.
   let s = holderShape() + (adj().crop ? svgRect(adj().crop, "crop") : "") + svgRect(area, "area") + (baseKnown() ? svgRect(e.base_area, "base") : "");
-  if (drag) s += `<rect class="drag ${tool}" x="${drag.x0}" y="${drag.y0}" width="${drag.x1 - drag.x0}" height="${drag.y1 - drag.y0}"/>`;
+  if (drag) s += rectMarkup(drag, `drag ${tool}`);
   $("overlay").innerHTML = s;
   showLegend();
 }
@@ -2600,6 +2601,10 @@ ask("/api/version").then(({ version, commit }) => {
   $("about-title").textContent = `Reversal ${label}`;
 }).catch(() => {});
 $("about-open").addEventListener("click", () => { $("about").showModal(); showNotices(); });
+// Fills an element with a text the server serves, the first time it's opened.
+function fillOnce(el, url) {
+  if (!el.textContent) api(url).then((r) => r.text()).then((t) => { el.textContent = t; }).catch(() => {});
+}
 // An app carries the notices of what's built into it, and this is where they can be read.
 // Each is fetched when it's opened.
 let noticesShown = false;
@@ -2613,7 +2618,7 @@ async function showNotices() {
       title.textContent = name.replace(/\.txt$/, "");
       notice.append(title, text);
       notice.addEventListener("toggle", () => {
-        if (!text.textContent) api(`/api/notice?name=${encodeURIComponent(name)}`).then((r) => r.text()).then((t) => { text.textContent = t; }).catch(() => {});
+        fillOnce(text, `/api/notice?name=${encodeURIComponent(name)}`);
       });
       return notice;
     }));
@@ -2622,10 +2627,7 @@ async function showNotices() {
   }
 }
 $("about-close").addEventListener("click", () => $("about").close());
-$("about-details").addEventListener("toggle", () => {
-  if ($("about-license").textContent) return;
-  api("/api/license").then((r) => r.text()).then((text) => { $("about-license").textContent = text; }).catch(() => {});
-});
+$("about-details").addEventListener("toggle", () => fillOnce($("about-license"), "/api/license"));
 
 $("choose-folder").disabled = !shell;
 updateSaveButton();

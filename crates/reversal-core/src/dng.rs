@@ -479,24 +479,31 @@ pub fn write_from(path: &Path, img: &Rgb32, opts: &DngOptions, source: &Source) 
     crate::write_atomic(path, &encode_from(img, opts, source))
 }
 
+/// The 12-byte entries of a little-endian TIFF's first IFD, as they're stored. `None` for a
+/// file that isn't such a TIFF or ends too soon.
+fn first_ifd_entries(file: &mut std::fs::File) -> Option<Vec<u8>> {
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header).ok()?;
+    if header[..4] != *b"II*\0" {
+        return None;
+    }
+    let ifd = u32::from_le_bytes(header[4..8].try_into().expect("4 bytes"));
+    let mut count = [0u8; 2];
+    file.seek(SeekFrom::Start(ifd as u64)).ok()?;
+    file.read_exact(&mut count).ok()?;
+    let mut entries = vec![0u8; u16::from_le_bytes(count) as usize * 12];
+    file.read_exact(&mut entries).ok()?;
+    Some(entries)
+}
+
 /// Whether the file at `path` is a positive this writer produced: a little-endian TIFF whose
 /// first IFD names [`UNIQUE_CAMERA_MODEL`]. A camera's own DNG, or any other file, isn't.
 /// Only a file that can't be opened is an error; one that can't be read as a TIFF is `false`.
 pub fn is_reversal_positive(path: &Path) -> io::Result<bool> {
     let mut file = std::fs::File::open(path)?;
-    let mut header = [0u8; 8];
-    if file.read_exact(&mut header).is_err() || header[..4] != *b"II*\0" {
+    let Some(entries) = first_ifd_entries(&mut file) else {
         return Ok(false);
-    }
-    let ifd = u32::from_le_bytes(header[4..8].try_into().expect("4 bytes"));
-    let mut count = [0u8; 2];
-    if file.seek(SeekFrom::Start(ifd as u64)).is_err() || file.read_exact(&mut count).is_err() {
-        return Ok(false);
-    }
-    let mut entries = vec![0u8; u16::from_le_bytes(count) as usize * 12];
-    if file.read_exact(&mut entries).is_err() {
-        return Ok(false);
-    }
+    };
     let wanted = [UNIQUE_CAMERA_MODEL.as_bytes(), b"\0"].concat();
     for entry in entries.as_chunks::<12>().0 {
         let tag = u16::from_le_bytes([entry[0], entry[1]]);
@@ -525,17 +532,7 @@ pub fn read_thumbnail(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
     /// A thumbnail is [`THUMB_LONG_SIDE`] at most. A file that claims more isn't ours.
     const MAX_SIDE: usize = 1024;
     let mut file = std::fs::File::open(path).ok()?;
-    let mut header = [0u8; 8];
-    file.read_exact(&mut header).ok()?;
-    if header[..4] != *b"II*\0" {
-        return None;
-    }
-    let ifd = u32::from_le_bytes(header[4..8].try_into().expect("4 bytes"));
-    let mut count = [0u8; 2];
-    file.seek(SeekFrom::Start(ifd as u64)).ok()?;
-    file.read_exact(&mut count).ok()?;
-    let mut entries = vec![0u8; u16::from_le_bytes(count) as usize * 12];
-    file.read_exact(&mut entries).ok()?;
+    let entries = first_ifd_entries(&mut file)?;
     // The first value of a tag, where it's one SHORT or LONG held in the entry itself.
     let value = |tag: u16| {
         entries.as_chunks::<12>().0.iter().find_map(|entry| {

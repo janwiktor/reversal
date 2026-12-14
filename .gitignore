@@ -41,6 +41,7 @@ Samples/
 *.tif
 *.tiff
 !tests/fixtures/**
+!crates/*/tests/fixtures/**
 
 # Experiments stay local
 spike/

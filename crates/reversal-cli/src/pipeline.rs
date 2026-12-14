@@ -78,25 +78,12 @@ pub fn output_paths(inputs: &[PathBuf], output: Option<&Path>) -> Result<Vec<Pat
     Ok(outs)
 }
 
-/// Convert a decoded scan and write the DNG; returns the file size in bytes.
+/// Convert a decoded scan and write the DNG; returns the file size in bytes. The positive
+/// carries what the scan's file records about the shot, read as it was decoded, see
+/// [`reversal_core::decode::decode_with_shot`]: reading it afterwards would open the file
+/// again, and in a save that works on several frames at once, wait for the next frame's whole
+/// decode, since LibRaw does one thing at a time.
 pub fn export(
-    input: &Path,
-    scan: Rgb32,
-    settings: &Settings,
-    compression: Compression,
-    out: &Path,
-) -> std::io::Result<u64> {
-    // The positive carries what the scan's file records about the shot. The file has just been
-    // decoded, so it opens again; if it can't be, the positive goes without.
-    let shot = reversal_core::decode::shot(input).unwrap_or_default();
-    export_with_shot(input, scan, shot, settings, compression, out)
-}
-
-/// [`export`] for a scan whose shot was read as it was decoded, see
-/// [`reversal_core::decode::decode_with_shot`]. A save that works on several frames at once
-/// uses this: reading the shot afterwards would wait for the next frame's whole decode, since
-/// LibRaw does one thing at a time.
-pub fn export_with_shot(
     input: &Path,
     scan: Rgb32,
     shot: reversal_core::invert::Shot,
@@ -209,10 +196,10 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (input, out) = (dir.join("scan.dng"), dir.join("scan-positive.dng"));
         scan_recording(&input, a_shot());
-        let scan = decode::decode(&input).unwrap();
+        let (scan, shot) = decode::decode_with_shot(&input).unwrap();
         let estimate = invert::estimate_on(&scan, &invert::Hints::default());
         let settings = Settings::new(estimate, invert::Adjust::default());
-        export(&input, scan, &settings, Compression::None, &out).unwrap();
+        export(&input, scan, shot, &settings, Compression::None, &out).unwrap();
         assert_eq!(decode::shot(&out).unwrap(), a_shot());
         std::fs::remove_dir_all(&dir).unwrap();
     }

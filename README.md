@@ -4,7 +4,7 @@
 
 <h1 align="center">Reversal</h1>
 
-<p align="center">Film negative scans in, positive DNGs out. Pre-alpha.</p>
+<p align="center">Film negative scans in, positive DNGs out. Alpha.</p>
 
 Reversal takes a RAW scan of a negative and writes a positive, losslessly compressed DNG. It bakes the inversion into the pixels but keeps them 16-bit, linear Rec.2020, so every RAW tool treats the file as an ordinary positive image. Conversion happens in density and writes a scene-linear positive, with the film base subtracted exactly.
 

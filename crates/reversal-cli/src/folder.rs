@@ -11,6 +11,7 @@ use reversal_core::image::{NRect, Rgb32};
 use reversal_core::invert::{self, Adjust, Film, Hints, Settings, MODEL_VERSION};
 use serde::{Deserialize, Serialize};
 
+use crate::batch::lock;
 use crate::pipeline;
 
 /// What `convert` writes next to the scans; these are results, not frames to invert.
@@ -43,7 +44,8 @@ pub struct Folder {
 /// behind, and the page offers to finish.
 const SAVING_LIST: &str = ".reversal-saving.json";
 
-/// Where a frame stands, as the frame list shows it.
+/// A frame's analysis image and the share of the roll's film base it's to get, read before
+/// anything is written.
 pub struct RollFrame {
     file: String,
     small: Rgb32,
@@ -84,6 +86,7 @@ impl RollReading {
     }
 }
 
+/// Where a frame stands, as the frame list shows it.
 pub struct FrameState {
     /// A DNG of this frame exists.
     pub saved: bool,
@@ -319,13 +322,13 @@ impl Folder {
 
     /// A save of `files` starts.
     pub fn saving_starts(&self, files: &[String]) {
-        let _changing = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let _changing = lock(&self.saving);
         self.write_saving(files);
     }
 
     /// The save is through with `file`, saved or failed.
     pub fn saving_reached(&self, file: &str) {
-        let _changing = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let _changing = lock(&self.saving);
         let mut left = self.read_saving();
         if left.iter().any(|f| f == file) {
             left.retain(|f| f != file);
@@ -335,16 +338,12 @@ impl Folder {
 
     /// Nothing is left to offer: the user stopped the save, or was asked about the rest.
     pub fn saving_forgotten(&self) {
-        let _changing = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let _changing = lock(&self.saving);
         self.write_saving(&[]);
     }
 
-    /// Frames a save was cut short before, that are still in the folder.
-    pub fn unfinished_save(&self) -> Vec<String> {
-        self.listing().unfinished_save()
-    }
-
-    pub fn raw_files(&self) -> Vec<String> {
+    /// The folder's scans, sorted by name.
+    fn raw_files(&self) -> Vec<String> {
         let mut files: Vec<String> = std::fs::read_dir(&self.dir)
             .into_iter()
             .flatten()
@@ -403,14 +402,14 @@ impl Folder {
     }
 
     pub fn save_settings(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
-        let _changing = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let _changing = lock(&self.sidecars);
         self.write_settings(file, settings)
     }
 
     /// Keep a frame's adjustments and whatever is measured on disk: the page's measurements
     /// may be older, when a roll is rewriting them.
     pub fn save_adjustments(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
-        let _changing = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let _changing = lock(&self.sidecars);
         let on_disk = std::fs::read(self.sidecar(file))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok());
@@ -444,7 +443,7 @@ impl Folder {
         if files.is_empty() {
             return Ok(0);
         }
-        let _changing = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let _changing = lock(&self.sidecars);
         let mut sidecars = Vec::with_capacity(files.len());
         for file in &files {
             let path = self.sidecar(file);
@@ -524,7 +523,7 @@ impl Folder {
     /// changed while preparing. A base picked by hand on a frame stays.
     pub fn apply_roll_base(&self, frames: &[RollFrame]) -> Result<(), String> {
         for frame in frames {
-            let _changing = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+            let _changing = lock(&self.sidecars);
             let sidecar = std::fs::read(self.sidecar(&frame.file)).ok();
             let (mut settings, _) = settings_from(sidecar.as_deref(), &frame.small);
             settings.hints.base_rgb = Some(frame.base_rgb);
@@ -540,8 +539,9 @@ impl Folder {
     /// Write a frame's DNG with its remembered settings, or the automatic ones if it has none.
     /// Returns the path, the size in bytes, and anything the user should know.
     pub fn export_frame(&self, file: &str) -> Result<(PathBuf, u64, Option<String>), String> {
-        let input = self.resolve(file).map_err(|(_, message)| message)?;
-        let out = self.output_path(file);
+        let listing = self.listing();
+        let input = listing.resolve(file).map_err(|(_, message)| message)?;
+        let out = listing.output_path(file);
         pipeline::replaceable(&out)?;
         let (scan, shot) =
             reversal_core::decode::decode_with_shot(&input).map_err(|e| e.to_string())?;
@@ -551,7 +551,7 @@ impl Folder {
         let (settings, warning) = settings_from(used.as_deref(), &small);
         std::fs::create_dir_all(&self.out_dir).map_err(|e| e.to_string())?;
         let lossless = Compression::LosslessJpeg;
-        let bytes = pipeline::export_with_shot(&input, scan, shot, &settings, lossless, &out)
+        let bytes = pipeline::export(&input, scan, shot, &settings, lossless, &out)
             .map_err(|e| e.to_string())?;
         // What's in the DNG, not what's in the sidecar: that may have changed while this ran.
         reversal_core::write_atomic(&self.in_dng(file), &settings_json(&settings))
@@ -589,7 +589,7 @@ mod tests {
         let temp = TempFolder::new("saving");
         let folder = &temp.0;
         std::fs::write(folder.dir.join("b.NEF"), b"raw").unwrap();
-        assert!(folder.unfinished_save().is_empty());
+        assert!(folder.listing().unfinished_save().is_empty());
         let files = [
             "a.NEF".to_string(),
             "b.NEF".to_string(),
@@ -597,17 +597,20 @@ mod tests {
         ];
         folder.saving_starts(&files);
         // A frame that left the folder since isn't offered.
-        assert_eq!(folder.unfinished_save(), ["a.NEF", "b.NEF"]);
+        assert_eq!(folder.listing().unfinished_save(), ["a.NEF", "b.NEF"]);
         folder.saving_reached("a.NEF");
-        assert_eq!(folder.unfinished_save(), ["b.NEF"]);
+        assert_eq!(folder.listing().unfinished_save(), ["b.NEF"]);
         // A new folder object reads what the last one left, as after the app was closed.
-        assert_eq!(Folder::new(folder.dir.clone()).unfinished_save(), ["b.NEF"]);
+        assert_eq!(
+            Folder::new(folder.dir.clone()).listing().unfinished_save(),
+            ["b.NEF"]
+        );
         folder.saving_reached("b.NEF");
         folder.saving_reached("gone.NEF");
         assert!(!folder.out_dir.join(SAVING_LIST).exists());
         folder.saving_starts(&files);
         folder.saving_forgotten();
-        assert!(folder.unfinished_save().is_empty());
+        assert!(folder.listing().unfinished_save().is_empty());
     }
 
     #[test]
