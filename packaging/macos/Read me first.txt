@@ -11,8 +11,8 @@ Choose a folder of raw scans, or drop one on the window. Reversal saves DNGs to 
 It doesn't connect to the internet: its window talks only to a program on your Mac.
 
 Known limits
-Tested with Nikon D5100 scans of color negative film. Other cameras should open, but
-color is tuned to this camera. DNGs with lossy JPEG compression can't be read.
+Tested most with Nikon D5100 scans of color negative film. Color is fitted to scans from
+27 cameras, most with only a few frames each. DNGs with lossy JPEG compression can't be read.
 
 License
 Copyright (C) 2026 Jan Ambroziewicz. Reversal is under the Mozilla Public License 2.0,
