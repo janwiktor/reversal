@@ -15,7 +15,9 @@ pub struct Issue {
     pub message: String,
 }
 
-/// What a frame's work returns: where the result went, and anything to report about it.
+/// What a frame's work returns: where the result went, and anything to report about it. The default is work
+/// that leaves no file and has nothing to report.
+#[derive(Default)]
 pub struct Done {
     pub path: String,
     pub warning: Option<String>,

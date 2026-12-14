@@ -936,15 +936,29 @@ impl State {
         Ok(Response::new("image/jpeg", jpeg).with_header("Cache-Control", "no-store"))
     }
 
+    /// Every one of `files` is a frame of the folder, and no save or roll is at work, so a
+    /// task about them can start.
+    fn free_for(&self, files: &[String]) -> Result<(), (u16, String)> {
+        let listing = self.folder.listing();
+        for file in files {
+            listing.resolve(file)?;
+        }
+        if self.batch.is_running() {
+            return Err((409, "another task is still running".to_string()));
+        }
+        Ok(())
+    }
+
     fn save_settings(&self, job: &SaveSettings) -> Handled {
-        self.folder.resolve(&job.file)?;
+        let listing = self.folder.listing();
+        listing.resolve(&job.file)?;
         let saved = if job.adjust_only {
             self.folder.save_adjustments(&job.file, &job.settings)
         } else {
             self.folder.save_settings(&job.file, &job.settings)
         };
         saved.map_err(|e| (500, e.to_string()))?;
-        let state = self.folder.frame_state(&job.file);
+        let state = listing.frame_state(&job.file);
         Ok(json_resp(
             200,
             &json!({ "saved": state.saved, "edited": state.edited, "manualSetup": state.manual_setup }),
@@ -954,13 +968,7 @@ impl State {
     /// Give frames the tone and color of another, see [`Folder::copy_develop`]. Not while a
     /// save or a roll is at work: they read and write the same sidecars, frame by frame.
     fn copy_adjustments(&self, job: &CopyJob) -> Handled {
-        let listing = self.folder.listing();
-        for file in &job.files {
-            listing.resolve(file)?;
-        }
-        if self.batch.is_running() {
-            return Err((409, "another task is still running".to_string()));
-        }
+        self.free_for(&job.files)?;
         let copied = self
             .folder
             .copy_develop(&job.adjust, job.color, &job.files)
@@ -969,13 +977,7 @@ impl State {
     }
 
     fn export(&mut self, files: Vec<String>) -> Handled {
-        let listing = self.folder.listing();
-        for file in &files {
-            listing.resolve(file)?;
-        }
-        if self.batch.is_running() {
-            return Err((409, "another task is still running".to_string()));
-        }
+        self.free_for(&files)?;
         // The save decodes its own scans, and needs the memory.
         self.detail = None;
         self.folder.saving_starts(&files);
@@ -1008,13 +1010,7 @@ impl State {
         if files.len() < 2 {
             return Err((400, "a roll needs at least two frames".to_string()));
         }
-        let listing = self.folder.listing();
-        for file in &files {
-            listing.resolve(file)?;
-        }
-        if self.batch.is_running() {
-            return Err((409, "another task is still running".to_string()));
-        }
+        self.free_for(&files)?;
         lock(&self.roll_readings).clear();
         let (folder, readings) = (self.folder.clone(), self.roll_readings.clone());
         let started = self.batch.start_then(
@@ -1024,10 +1020,7 @@ impl State {
             move |file| {
                 let reading = folder.read_roll_base(file)?;
                 lock(&readings).push(reading);
-                Ok(Done {
-                    path: String::new(),
-                    warning: None,
-                })
+                Ok(Done::default())
             },
             || None,
         );
@@ -1056,10 +1049,7 @@ impl State {
                 move |file| {
                     let frame = folder.prepare_roll_frame(file, base_of[file])?;
                     lock(&collected).push(frame);
-                    Ok(Done {
-                        path: String::new(),
-                        warning: None,
-                    })
+                    Ok(Done::default())
                 },
                 move || {
                     let frames = std::mem::take(&mut *lock(&prepared));

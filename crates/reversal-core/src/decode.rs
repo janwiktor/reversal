@@ -316,6 +316,19 @@ fn is_crw(path: &Path) -> bool {
         .is_ok_and(|()| starts_as_crw(&start))
 }
 
+/// What the file LibRaw has open as `lr`, read from `path`, records about the shot. A Canon CRW
+/// goes without its time: see [`starts_as_crw`].
+///
+/// # Safety
+/// `lr` is a LibRaw handle with a file open.
+unsafe fn open_file_shot(lr: *mut c_void, path: &Path) -> Shot {
+    let mut shot = shot_of(libraw_get_imgother(lr).as_ref());
+    if is_crw(path) {
+        shot.taken = None;
+    }
+    shot
+}
+
 /// What a raw file records about the shot, read without decoding its pixels. A Canon CRW goes
 /// without its time: see [`starts_as_crw`].
 pub fn shot(path: &Path) -> Result<Shot, DecodeError> {
@@ -329,11 +342,7 @@ pub fn shot(path: &Path) -> Result<Shot, DecodeError> {
         }
         let _handle = Handle(lr);
         check(libraw_open_file(lr, c_path.as_ptr()), "open")?;
-        let mut shot = shot_of(libraw_get_imgother(lr).as_ref());
-        if is_crw(path) {
-            shot.taken = None;
-        }
-        Ok(shot)
+        Ok(open_file_shot(lr, path))
     }
 }
 
@@ -368,10 +377,7 @@ pub fn decode_with_shot(path: &Path) -> Result<(Rgb32, Shot), DecodeError> {
         // The mosaic is known once the file is open, and the method is read when processing.
         let filters = libraw_get_iparams(lr).as_ref().map_or(0, |p| p.filters);
         libraw_set_demosaic(lr, demosaic_setting(filters));
-        let mut shot = shot_of(libraw_get_imgother(lr).as_ref());
-        if is_crw(path) {
-            shot.taken = None;
-        }
+        let shot = open_file_shot(lr, path);
         check(libraw_unpack(lr), "unpack")?;
         check(libraw_dcraw_process(lr), "process")?;
         let mut err = 0;

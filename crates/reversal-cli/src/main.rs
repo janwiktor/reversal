@@ -157,12 +157,8 @@ fn main() {
     }
 }
 
-/// Decodes one input, naming it in the error, since a run can have many.
-fn decode_input(input: &Path) -> Result<Rgb32, String> {
-    decode_with_capture(input).map(|(scan, _)| scan)
-}
-
-/// [`decode_input`], and how the camera exposed the scan.
+/// Decodes one input and reads how the camera exposed the scan, naming the input in the error,
+/// since a run can have many.
 fn decode_with_capture(input: &Path) -> Result<(Rgb32, invert::Capture), String> {
     reversal_core::decode::decode_with_capture(input)
         .map_err(|e| format!("{}: {e}", input.display()))
@@ -338,7 +334,8 @@ fn read_roll_frame(
 fn convert_frame(frame: &Frame) -> Result<String, String> {
     let (input, out) = (frame.input, frame.out);
     let t = Instant::now();
-    let scan = decode_input(input)?;
+    let (scan, shot) = reversal_core::decode::decode_with_shot(input)
+        .map_err(|e| format!("{}: {e}", input.display()))?;
     // Measured as it will be seen, the same way the web UI does it.
     let small = invert::analysis_image(&scan).straighten(frame.adjust.straighten);
     let (estimate, reading) = invert::measure_frame(&small, &frame.hints, None);
@@ -351,7 +348,7 @@ fn convert_frame(frame: &Frame) -> Result<String, String> {
     if frame.crop_area {
         settings.adjust.crop = Some(settings.estimate.area);
     }
-    let bytes = pipeline::export(input, scan, &settings, frame.compression, out)
+    let bytes = pipeline::export(input, scan, shot, &settings, frame.compression, out)
         .map_err(|e| format!("{}: can't write {}: {e}", input.display(), out.display()))?;
     let film = match settings.estimate.film {
         Film::Color => "color",
