@@ -1,6 +1,6 @@
 # Reversal: Conversion Method
 
-*Technical whitepaper · engine 0.8.0, conversion model 7 · December 2026*
+*Technical whitepaper · engine 0.9.0, conversion model 8 · December 2026*
 
 *Author note: this is a working draft that documents current conversion model Reversal uses, and the testing done to validate its performance. As of November 2026, the sample size of scans, film stocks, cameras and light sources used, is very limited. My intention is to expand the scope of tests and publish the dataset alongside the paper as I gain confidence in the method. - Jan*
 
@@ -47,7 +47,10 @@ rendering, not the true colors of the scene, so a score guides a decision rather
 
 The main test set is 22 color frames from 6 rolls, presenting a variety of conditions, all scanned with a Nikon D5100: 14 frames the
 model was first fitted on, and two harder rolls of 4 frames each (forest and metro scenes). Other
-tests use other sets, which are named where they appear. Each conversion is rendered to 8-bit sRGB
+tests use other sets, which are named where they appear. The wider test set adds 49 color frames
+from 26 other cameras, shared online by their photographers and compared with positives that other
+software made at its standard settings, and four frames of a color chart from two cameras, compared
+with the chart's published colors. Each conversion is rendered to 8-bit sRGB
 with a fixed preview curve, aligned to its reference, and both are converted to CIELAB (D65). Only
 pixels shown between L\* 12 and 92, on film denser than 0.03 above the base, count in.
 
@@ -186,7 +189,7 @@ without a reference, is described in photofinishing patents assigned to Fuji Pho
 green density, keeps those near the running average of red and blue at each green density, and
 accumulates them over many frames of the same film type. Reversal follows that structure: red and
 blue are measured against green, near-neutral pixels are selected in bands of green density, and each
-frame's fit is pulled lightly toward an average across rolls. The curve's form and the fitting
+frame's fit is pulled lightly toward an average across cameras. The curve's form and the fitting
 procedure are Reversal's own.
 
 ```math
@@ -194,12 +197,13 @@ D_c(g) = \text{bend}_c \cdot g^2 + \text{slope}_c \cdot g \qquad 0 \le g \le \te
 ```
 
 Above `top`, the curve continues as a straight line close to its tangent (Appendix A). The fit
-starts from an average across rolls, toward which every frame's fit is also pulled:
+starts from the average of the curves fitted to 71 frames from 27 cameras, toward which every
+frame's fit is also pulled:
 
 | Channel | bend | slope |
 | --- | --- | --- |
-| Red | −0.2008 | 0.9564 |
-| Blue | +0.1883 | 0.8340 |
+| Red | −0.0520 | 0.8481 |
+| Blue | +0.1701 | 0.9823 |
 
 The fit uses pixels with green density above 0.15, sorted into 18 bins between 0.15 and 1.7, from
 0.05 to 0.25 wide. It runs
@@ -210,8 +214,8 @@ pixels, with every bin counting equally and a weak penalty on moving away from t
 
 ![Gray curves](images/conversion-method/04-gray-curves.svg)
 
-**Figure 4. Gray curves.** For a neutral, red density grows more slowly than green. Blue starts just
-below green and grows faster, crossing it near 0.9. The dashed line is green against itself.
+**Figure 4. Gray curves.** For a neutral, red density grows more slowly than green. Blue follows
+green near the base and grows faster with density. The dashed line is green against itself.
 Plotted are the starting curves with an illustrative `top` of 1.0; each frame's own fit moves them.
 
 **Tested against the alternatives** (main test set, color error unless stated):
@@ -224,6 +228,7 @@ Plotted are the starting curves with an illustrative `top` of 1.0; each frame's 
 - **Pull toward the average:** the light pull scores 8.10, against 8.26 with no pull and 9.18 with a fixed 50% blend. With the current base detection, double the pull scores 7.64 against 7.55, and a pull set per frame from how much gray evidence it holds 7.73 on rolls held out of choosing it.
 - **One curve per roll instead of per frame:** 8.8–12.5 against about 8.
 - **Leaving foliage or sky hues out of the search:** 7.57–7.97 against 7.55, and foliage turned teal on two forest frames. With a guard that keeps foliage when it is over 15% of a pass's candidate pixels, 7.38 with 11 frames better and 3 worse, but nearby settings gave 7.33–7.55 and one frame carried almost 40% of the gain; not adopted.
+- **Starting curves from more cameras:** until model 8 the starting curves were the average of the D5100 rolls: bend −0.2008 and slope 0.9564 for red, +0.1883 and 0.8340 for blue. Across the wider test set the fitted curves put a neutral's blue density at 1.19 where green is 1, against 1.02 for that start, and much the same for every camera maker. With the average of both sets as the start, color error fell from 7.30 to 6.79 on the main test set and from 10.23 to 9.53 on the wider one, with the crosstalk correction unchanged. Starting curves averaged from the wider set alone improved the main test set as much, though that set had no part in them. Frames with little neutral content lean on the start most: two frames dominated by foliage scored worse by about 3.
 
 The search band and the exposure anchor's mix (step 7) were chosen after seeing the two harder
 rolls, so their scores there are optimistic.
@@ -242,17 +247,18 @@ x = E_r - E_g, \qquad y = E_b - E_g
 
 | New value | from x | from y |
 | --- | --- | --- |
-| E<sub>r</sub> − E<sub>g</sub> | 1.1532 | 0.3195 |
-| E<sub>b</sub> − E<sub>g</sub> | 0.0973 | 1.3271 |
-| Shift of E<sub>g</sub> | −0.0460 | −0.1033 |
+| E<sub>r</sub> − E<sub>g</sub> | 1.2493 | 0.1800 |
+| E<sub>b</sub> − E<sub>g</sub> | −0.0064 | 1.6991 |
+| Shift of E<sub>g</sub> | +0.1645 | −0.1247 |
 
 Neutrals have zero differences and pass through unchanged. The correction has the form of classical
 masking in color reproduction, which corrects the dyes' unwanted absorptions with a linear combination
 of densities (Evans et al., 1953; Hanson & Brewer, 1954, 1955; Hunt, 2004; Yule, 1967); here it
-corrects the overlap between sensor and dyes as well. The values were fitted to a Nikon D5100 and one
-light source, not derived.
+corrects the overlap between sensor and dyes as well. The values were fitted to the main and wider
+test sets together, not derived. Until model 8 they were fitted to the main test set alone, one
+camera and one light source: 1.1532 and 0.3195, 0.0973 and 1.3271, −0.0460 and −0.1033.
 
-**Tested:** the correction cut hue drift on blues from 18–21° to 7–12°, and on warm tones from 5–10°
+**Tested:** the earlier correction cut hue drift on blues from 18–21° to 7–12°, and on warm tones from 5–10°
 to 2–7°, but greens drift 7–10° further. A forward model of the scan, built from measured camera
 sensitivities (Jiang et al., 2013), dye curves read from published data (Eastman Kodak Company, 2026)
 and estimated spectra of the light, predicted a correction in the same direction (cosine similarity
@@ -263,6 +269,20 @@ light, which these scans didn't use, did it score better (7.45), so the model's 
 is not supported by these scans. Its prediction also varies widely between cameras: the term that
 corrects blue for green is −0.88 for the D5100 and ranges from −0.41 to −2.40 across the 28 cameras of
 the sensitivity database, so a correction fitted to one camera may not suit others.
+
+**Tested across cameras** (wider test set; cast-free color error is color error with each frame's
+average color difference removed, so a cast doesn't count):
+
+- **The earlier correction, on cameras it wasn't fitted to:** cast-free color error 6.90 against 7.06 with no correction, so it carried over.
+- **One correction refitted on all cameras, each camera scored while left out of the fit:** 6.53 against 6.90, better on 20 of the 27 cameras, the D5100 among them, and worse on 7. As each camera was left out, every value stayed within a standard deviation of 0.04, and leaving out every D5100 frame moved none by more than 0.05.
+- **A correction per camera:** 5.88 on the frames each was fitted to, with one to five frames for most cameras and seven values to fit, so the gain over 6.53 is mostly the fit following its own frames. Not adopted.
+- **Mapping each camera's signals onto the D5100's with the color matrices in the raw files, before converting:** 6.92 against 6.90, and corrections fitted per camera spread as widely afterward as before. Those matrices describe how a sensor sees daylight scenes, not three dyes against a backlight. Not adopted.
+- **Color chart:** a correction fitted to the four chart frames alone also improved both sets of photographs, and one fitted to the photographs alone improved the chart frames, from a color difference of 12.9 to 11.5.
+- **Model 8's correction,** fitted to the photographs and the chart frames together with the saturation gain, after the new starting curves of step 4: with the starting curves, color error fell from 7.30 to 6.58 on the main test set and from 10.23 to 9.16 on the wider one, against the references. Hue drift of greens fell from 17.1° to 12.1° and from 30.3° to 25.5°. Of 71 frames, 43 improved by more than 0.5 and 8 got worse by as much. Judged by eye on 105 frames, 78 were preferred with the new values, 6 with the old and 21 showed no preference.
+
+The camera dependence the forward model predicts did not show in these scans. Seven frames were
+left out of the fits, because their film base is misread or their film lacks the usual orange mask; two of
+them, scanned through window mounts, got visibly worse with the new starting curves.
 
 ### Steps 6 and 7: Toe, exposure and film gamma
 
@@ -334,9 +354,10 @@ slope. The figure leaves out the black point, which bends the low end of the lin
 ### Step 8: Saturation gain and slider adjustments
 
 Saturation is linear, around Rec.2020 luminance with weights 0.2627, 0.6780 and 0.0593
-(International Telecommunication Union, 2015). A built-in gain of 1.12 brings the chroma ratio of the
-main test set to the reference's; without the black point it took 1.25. The Saturation slider scales that gain, from 0 at −100, which gives
-black and white, to 2.24 at +100. Negative results clip to zero. Applying the same correction in
+(International Telecommunication Union, 2015). A built-in gain of 0.97 was fitted together with the
+crosstalk correction of step 5, which adds chroma of its own. The earlier correction had a gain of 1.12, set when the black point was added to bring the chroma
+ratio of the main test set to the reference's as the engine then stood, and without the black point it took 1.25. The Saturation slider scales the gain, from 0 at −100, which gives
+black and white, to 1.94 at +100. Negative results clip to zero. Applying the same correction in
 linear light after inversion, rather than in density, scored color error 7.77 against 8.66 on a
 separate set of 8 hand-finished scans of one film stock.
 
@@ -467,18 +488,19 @@ are Reversal's own and rest on the tests summarized above.
 | Step | Established in the literature | Reversal's own choice |
 | --- | --- | --- |
 | 3. Density above base | Density as the log of transmittance relative to minimum density; densities of superimposed dyes add (Giorgianni & Madden, 2008; Hunt, 2004; James, 1977) | Camera channels as the density response, instead of Status M or printing density |
-| 4. Gray curves | Layers have different characteristic curves (Eastman Kodak Company, 2026); gray balance as a function of green density, estimated from near-neutral scene pixels (Terashita, 2000a, 2000b); per-frame balance from the frame's own densities (Yamana, 1995) | Quadratic with one bend through the base, fitted per frame; narrowing band; light pull toward an average |
-| 5. Crosstalk | Linear masking of unwanted dye absorptions in density, the same form (Hanson & Brewer, 1954, 1955; Hunt, 2004; Yule, 1967); scanner sensitivity shifted toward a dye's peak (Moore et al., 1991) | Matrix values, fitted to one camera and one light, acting on red–green and blue–green differences |
+| 4. Gray curves | Layers have different characteristic curves (Eastman Kodak Company, 2026); gray balance as a function of green density, estimated from near-neutral scene pixels (Terashita, 2000a, 2000b); per-frame balance from the frame's own densities (Yamana, 1995) | Quadratic with one bend through the base, fitted per frame; narrowing band; light pull toward an average across cameras |
+| 5. Crosstalk | Linear masking of unwanted dye absorptions in density, the same form (Hanson & Brewer, 1954, 1955; Hunt, 2004; Yule, 1967); scanner sensitivity shifted toward a dye's peak (Moore et al., 1991) | Matrix values, fitted across 27 cameras, acting on red–green and blue–green differences |
 | 6. Toe | Toe region of the characteristic curve; toe contrast as a ratio to mid-scale (Brewer et al., 1998; Hurter & Driffield, 1890; James, 1977) | Exponential form and its constants 0.3, 0.35 and −0.3 |
 | 7. Back to linear | Antilog of density over negative gamma, as in Cineon (Kennel, 1995; Kennel & Snider, 1993) | γ = 0.7 instead of the conventional 0.6; anchor from the 99th percentile and the mean; black point at half the frame's darkest light |
-| 8. Saturation | Rec.2020 luminance weights (International Telecommunication Union, 2015) | Gain of 1.12, matched to the reference scans |
+| 8. Saturation | Rec.2020 luminance weights (International Telecommunication Union, 2015) | Gain of 0.97, fitted with the crosstalk correction |
 | 10. DNG and profiles | DNG tags and profiles (Adobe Inc., 2023); lossless JPEG (International Telecommunication Union, 1992); extended tone operator (Reinhard et al., 2002) | Frame white at 0.2 of full scale; curve shapes, slopes and roll-off; tag choices settled by tests in editors |
 
 No source found gives the specific curve shapes or constants of steps 4 to 7 for camera scans.
 
 ## 8. Known limits
 
-- **One camera, one light for crosstalk.** The matrix was fitted to a Nikon D5100 and one light source, so other setups may drift in hue, greens most of all.
+- **Frames with little neutral content.** The gray curves lean on their starting values when a frame holds few neutrals. A frame dominated by foliage can shift in hue, and on a scan whose film base is misread, or a strip holding several pictures, the gray search can settle on the wrong curves and leave a strong cast.
+- **Few frames per camera.** The crosstalk correction and the starting curves were fitted across 27 cameras, most with one to five frames, and the color chart frames come from two cameras.
 - **Scores rest on one reference look.** The reference scans are based on subjective evaluation and converted using standard image processing software, and the 14 original frames were used both to fit the model and to score it.
 - **Holder detection** needs an opaque holder that reaches the scan's edge. A picture with dense areas touching the edge, as on a scan filled edge to edge, can lose them from the measuring; a drawn area replaces the mask.
 - **A high black point.** A frame with little density range, such as fog, gets a high black point and so more contrast. Bare film beside it lands close to black.
@@ -493,7 +515,7 @@ Further detail on the product and on each test is in the [Product Spec](spec.md)
 ## Appendix A. Formulas
 
 Everything below is per pixel, on linear camera RGB `T` and the frame's film base `T_base`, with the
-constants of engine 0.8.0.
+constants of engine 0.9.0.
 
 **Equivalent density (step 4).** With `D` the red or blue density above base and that channel's
 curve `f(g) = bend·g² + slope·g`, the equivalent green density is
@@ -526,7 +548,7 @@ pixels when there are more than 200 of them; otherwise the 90th percentile over 
 **Crosstalk (step 5).** With `x = E_r − E_g` and `y = E_b − E_g` from the gray curves:
 
 ```math
-E_g' = E_g - 0.0460\,x - 0.1033\,y, \quad E_r' = E_g' + 1.1532\,x + 0.3195\,y, \quad E_b' = E_g' + 0.0973\,x + 1.3271\,y
+E_g' = E_g + 0.1645\,x - 0.1247\,y, \quad E_r' = E_g' + 1.2493\,x + 0.1800\,y, \quad E_b' = E_g' - 0.0064\,x + 1.6991\,y
 ```
 
 **Exposure anchor (step 7).** Over the measured pixels, with `E_g'` before the toe:
@@ -555,7 +577,7 @@ o_g = 3\tfrac{S_\text{exp}}{100} - 0.6\tfrac{S_\text{tint}}{100}, \quad
 o_b = 3\tfrac{S_\text{exp}}{100} - 0.6\tfrac{S_\text{temp}}{100} + 0.3\tfrac{S_\text{tint}}{100}
 ```
 
-and the saturation gain is `1.12 · (1 + S_sat/100)`, applied as `Y + gain · (L − Y)` with `Y` the
+and the saturation gain is `0.97 · (1 + S_sat/100)`, applied as `Y + gain · (L − Y)` with `Y` the
 Rec.2020 luminance, clipped at 0.
 
 **Profile tone curve (step 10).** For a stored value `x` in [0, 1], with look slope `σ₀` (Neutral 1.5,

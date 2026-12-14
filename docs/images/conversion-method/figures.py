@@ -5,7 +5,7 @@
     python3 docs/images/conversion-method/figures.py
 
 Standard library only. Every curve is computed from the engine's own formulas and constants,
-copied below from crates/reversal-core/src (engine 0.8.0, conversion model 7). When the engine
+copied below from crates/reversal-core/src (engine 0.9.0, conversion model 8). When the engine
 changes, update the constants here and run the script again.
 
 Each SVG carries its own styles and a white background, so it reads the same wherever it is shown
@@ -19,8 +19,8 @@ OUT = os.path.dirname(os.path.abspath(__file__))
 # ---- Engine constants (invert.rs, render.rs, dng.rs) ----------------------------------------
 GAMMA_REF = 0.7                                  # invert.rs
 TOE_AMOUNT, TOE_SCALE, TOE_FLOOR = 0.3, 0.35, -0.3
-GRAY_PRIOR_RED = (-0.2008, 0.9564)               # (bend, slope)
-GRAY_PRIOR_BLUE = (0.1883, 0.8340)
+GRAY_PRIOR_RED = (-0.0520, 0.8481)               # (bend, slope)
+GRAY_PRIOR_BLUE = (0.1701, 0.9823)
 STORE_SCALE = 0.2                                # dng.rs: stored value of frame white
 STORED_REACH, ROLLOFF_KNEE = 4.0, 0.2            # render.rs
 BLACKS_RANGE, BUMP_RANGE = 0.12, 0.9
@@ -134,7 +134,7 @@ def fig_pipeline():
     row2 = [
         ("Toe", "Shared, near the base", "0.3 · exp(−E / 0.35)", False),
         ("Back to linear", "Anchor, γ = 0.7, black", "point, sliders in stops", True),
-        ("Saturation", "Around Rec.2020 luma", "gain 1.12 × (1 + s/100)", False),
+        ("Saturation", "Around Rec.2020 luma", "gain 0.97 × (1 + s/100)", False),
         ("Geometry", "Mirror, quarter turns", "after inversion", False),
         ("Write DNG", "16-bit, headroom", "lossless JPEG tiles", False),
     ]
@@ -240,19 +240,19 @@ def fig_gray():
     top = 1.0
     gs = frange(0, 1.6, 80)
     series = [
-        {"pts": [(g, g) for g in gs], "cls": "c-m", "dash": "dash", "label": ((1.18, 1.1), "green (identity)")},
+        {"pts": [(g, g) for g in gs], "cls": "c-m", "dash": "dash", "label": ((1.5, 1.3), "green", "end")},
         {"pts": [(g, gray_density(*GRAY_PRIOR_RED, top, g)) for g in gs], "cls": "c-r", "tcls": "t-r",
          "label": ((1.5, 0.98), "red", "end")},
         {"pts": [(g, gray_density(*GRAY_PRIOR_BLUE, top, g)) for g in gs], "cls": "c-b", "tcls": "t-b",
-         "label": ((1.36, 1.56), "blue", "end")},
+         "label": ((1.42, 1.86), "blue", "end")},
     ]
 
     def extra(sx, sy):
-        return (f'<line class="ref" x1="{num(sx(top))}" x2="{num(sx(top))}" y1="{num(sy(0))}" y2="{num(sy(1.6))}"/>'
+        return (f'<line class="ref" x1="{num(sx(top))}" x2="{num(sx(top))}" y1="{num(sy(0))}" y2="{num(sy(2.0))}"/>'
                 f'<text class="sm" x="{num(sx(top) + 6)}" y="{num(sy(0.12))}">top = 1.0 (illustrative)</text>'
                 f'<text class="sm" x="{num(sx(top) + 6)}" y="{num(sy(0.04))}">straight line beyond</text>')
 
-    body = chart(620, 380, (0, 1.6), (0, 1.6), [0, 0.4, 0.8, 1.2, 1.6], [0, 0.4, 0.8, 1.2, 1.6],
+    body = chart(620, 380, (0, 1.6), (0, 2.0), [0, 0.4, 0.8, 1.2, 1.6], [0, 0.4, 0.8, 1.2, 1.6, 2.0],
                  "Green density above base, g", "Red or blue density of a neutral", series, extra,
                  xf=lambda t: f"{t:.1f}", yf=lambda t: f"{t:.1f}")
     return svg(620, 380, "Red and blue density of a neutral against green density", body)

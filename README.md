@@ -18,7 +18,7 @@ Reversal is alpha, so expect rough edges and changes. Submit feedback via [GitHu
 
 - **Platforms:** a Mac app, an iOS app on the [App Store](https://apps.apple.com/app/id6833421903) (not in the EU yet), or self-hosted from source as a command line and local web UI.
 - **Film:** color and black and white negatives, detected per frame. Slide film is out of scope.
-- **Cameras:** limited tested scope, one full spectrum light source type. Color correction fitted to a single setup.
+- **Cameras:** limited tested scope, mostly one camera and one full spectrum light source. Color correction fitted to scans from 27 cameras, most with one to five frames each.
 - **Editors:** DNG rendering is benchmarked against Adobe Camera Raw and Apple Photos only. Other tools and engines may display the output file differently.
 
 ### What's next

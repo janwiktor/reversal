@@ -144,6 +144,24 @@ Tested on the main test set with the current film base detection, where the fitt
 
 The sensor database is under CC BY-NC-SA, so check its terms before shipping any matrix derived from it.
 
+### Gray curves and crosstalk across cameras
+
+The starting gray curves, the crosstalk correction and the saturation gain were all measured on the main test set, so on one camera and one light. A wider test set checks them: 49 color frames from 26 other cameras, shared online by their photographers and compared with positives that another tool made at its standard settings, and four frames of a color chart from two cameras, compared with the chart's published colors. Seven more shared frames are left out of every fit and reported apart, because their film base is misread or their film lacks the usual orange mask.
+
+Fits run on a model of the conversion's last steps that matches the engine to 1 part in 255, on about 4000 cells per frame. A fit minimizes the difference from the reference with each frame's average difference removed, so casts, which belong to the gray curves, don't steer the matrix. Cast-free color error is color error measured the same way. Final scores come from conversions by the engine itself, per pixel, under the Neutral curve, where model 7 scores color error 7.30 on the main test set and 10.23 on the wider one.
+
+| Tested | Effect | Decision |
+| --- | --- | --- |
+| Model 7 across cameras, on the fitting model, which scores lower than the engine | Cast-free color error 6.90 on the wider set against 4.51 on the main one, and color error 9.94 against 6.41, so a third of the gap is casts. No maker stands out: Canon 7.5, Fujifilm 5.6, other Nikons 5.0, Panasonic 7.4, Sony 7.8, with as much spread inside a maker as between makers. Greens drift 22° on the wider set against 10° | The gap isn't one camera's sensor |
+| The D5100 correction against none, on the wider set | Cast-free 6.90 against 7.06 with saturation set again | It carries over to cameras it wasn't fitted to |
+| One correction refitted on all cameras, each camera scored while left out | Cast-free 6.53 on the wider set against 6.90, better on 20 of the 27 cameras, the D5100 among them, and worse on 7. Every value stayed within a standard deviation of 0.04 as cameras were left out, and within 0.05 without any D5100 frame | One correction suits all the cameras |
+| A correction per camera | Cast-free 5.88 on the frames each was fitted to, with one to five frames for most cameras and seven values to fit | Not adopted: too little data, and no sign it is needed |
+| Each camera's signals mapped onto the D5100's with the color matrices in the raw files, before converting | Cast-free 6.92 against 6.90. Corrections fitted per camera spread as widely after the mapping as before, and the fitted gray curves didn't move | Not adopted. The camera dependence predicted from spectra doesn't show in these scans |
+| Starting gray curves averaged over both sets, in place of the D5100 average | Fitted curves on the wider set put a neutral's blue density at 1.19 where green is 1, against 1.02 for the old start, alike for every maker. Color error 6.79 on the main set and 9.53 on the wider one. Curves averaged from the wider set alone improved the main set as much. Gray patches of the chart frames lost about a sixth of their chroma. 22 frames better by more than 1 and 6 worse, the worst two dominated by foliage | Adopt, as the second pass of the averaging: a third pass moves each value by under 0.02 |
+| Correction and saturation refitted on the photographs and chart frames together, with the new starting curves | Color error 6.58 and 9.16, and hue drift of greens from 17.1° to 12.1° and from 30.3° to 25.5°. 43 of 71 frames better by more than 0.5 and 8 worse. A correction fitted to the chart frames alone improved both sets of photographs, and one fitted to the photographs alone improved the chart frames, so three kinds of evidence agree | Adopt, with saturation 0.97 |
+| The same, judged by eye on 105 frames, 27 of them without a reference | 78 preferred with the new values, 6 with the old, 21 no preference. The new values were preferred on 7 of the 10 frames whose color error rose | Adopt as model 8 |
+| Frames that got worse | Two frames scanned through window mounts, already misread, turn green with the new starting curves. On one strip holding two pictures the gray search lands on another solution and the frame turns yellow. Milder starting curves, from the first pass of the averaging, kept about 90% of the gain and halved that swing | Keep the second pass. These frames have no solid neutral line for the search to hold, which is the search's and the base detection's to fix |
+
 ### Measured area
 
 | Tested | Effect | Decision |

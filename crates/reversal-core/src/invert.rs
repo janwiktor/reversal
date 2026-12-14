@@ -30,10 +30,10 @@ use crate::render::{Look, Tone};
 pub const GAMMA_REF: f32 = 0.7;
 /// Version of the conversion model. Bump when the inversion, `BASE_SATURATION`, the
 /// DNG's stored scale or the tone curve change, since old settings then render differently.
-pub const MODEL_VERSION: u32 = 7;
-/// Built-in saturation (linear, around Rec.2020 luminance). Matched the chroma of
-/// reference scans (22 frames, 6 rolls) with the black point subtracted.
-pub const BASE_SATURATION: f32 = 1.12;
+pub const MODEL_VERSION: u32 = 8;
+/// Built-in saturation (linear, around Rec.2020 luminance). Fitted together with `CROSSTALK`,
+/// which adds chroma of its own.
+pub const BASE_SATURATION: f32 = 0.97;
 /// Slider ±100 ranges.
 pub const EXPOSURE_EV_RANGE: f32 = 3.0;
 pub const BALANCE_EV_RANGE: f32 = 0.6;
@@ -62,9 +62,9 @@ const HOLDER_MARGIN: f32 = 0.013;
 /// happens to touch the edge, as on a scan cropped into the picture, so nothing counts as holder.
 const HOLDER_CLEAR_CENTER: f32 = 0.5;
 
-/// Starting gray curves (bend, slope) for red and blue: the average across rolls.
-/// Each frame's fit is pulled toward these by `GRAY_PULL`.
-const GRAY_PRIOR: [[f32; 2]; 2] = [[-0.2008, 0.9564], [0.1883, 0.8340]];
+/// Starting gray curves (bend, slope) for red and blue: the average of the curves fitted to
+/// 71 frames from 27 cameras. Each frame's fit is pulled toward these by `GRAY_PULL`.
+const GRAY_PRIOR: [[f32; 2]; 2] = [[-0.0520, 0.8481], [0.1701, 0.9823]];
 const GRAY_PULL: f32 = 0.003;
 /// Pixels within this density of the curve count as gray. The band narrows over the
 /// iterations, so a frame dominated by one color can't capture the fit early on.
@@ -80,10 +80,11 @@ const GRAY_MIN_BIN_PIXELS: usize = 40;
 /// pixels of it a scene happens to contain.
 const GRAY_BIN_WEIGHT: f32 = 0.25;
 
-/// Density crosstalk between the dye layers and the sensor, for a D5100 and one light
-/// source: rows give new E_r - E_g, E_b - E_g and the green shift from the old differences.
+/// Density crosstalk between the dye layers and the sensor, fitted to frames from 27 cameras
+/// and to color charts: fitted without any one camera, it comes out the same. Rows give new
+/// E_r - E_g, E_b - E_g and the green shift from the old differences.
 /// Neutrals have zero differences, so they pass unchanged.
-const CROSSTALK: [[f32; 2]; 3] = [[1.1532, 0.3195], [0.0973, 1.3271], [-0.0460, -0.1033]];
+const CROSSTALK: [[f32; 2]; 3] = [[1.2493, 0.1800], [-0.0064, 1.6991], [0.1645, -0.1247]];
 
 /// Film base search: cells along the scan's long side, and how much a cell may vary and still
 /// count as even, as a share of its median: between its pixels' 10th and 90th percentiles, or on
@@ -2234,6 +2235,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fit_recovers_a_film_away_from_the_starting_curves() {
+        // A film whose blue runs 0.13 under the starting curve at a density of 1, and red 0.04:
+        // the fit has to leave the start and follow the frame.
+        let film = [[-0.2008, 0.9564], [0.1883, 0.8340]].map(|[bend, slope]| GrayCurve {
+            bend,
+            slope,
+            top: 1.2,
+        });
+        let scene: Vec<_> = (0..8000)
+            .map(|i| neutral(0.15 + 1.05 * (i % 100) as f32 / 100.0, &film))
+            .collect();
+        let gray = fit_gray(&scene);
+        for (got, want) in gray.iter().zip(film) {
+            for g in [0.3, 0.6, 0.9, 1.1] {
+                assert!(
+                    (got.value(g) - want.value(g)).abs() < 0.02,
+                    "{got:?} at {g}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crosstalk_and_saturation_are_the_fitted_values() {
+        // Straight gray curves pass density differences to the correction as they are: here red
+        // 0.1 over green and blue 0.2 under it.
+        let straight = [GrayCurve {
+            bend: 0.0,
+            slope: 1.0,
+            top: 2.0,
+        }; 2];
+        let (x, y) = (0.1, -0.2);
+        // The model's values, written out: a swapped row or a flipped sign changes the result.
+        let green = 0.5 + 0.1645 * x - 0.1247 * y;
+        let want = [
+            green + 1.2493 * x + 0.1800 * y,
+            green,
+            green - 0.0064 * x + 1.6991 * y,
+        ];
+        let got = equivalent_density([0.6, 0.5, 0.3], &straight);
+        for (got, want) in got.iter().zip(want) {
+            assert!((got - want).abs() < 1e-5, "{got} for {want}");
+        }
+        // A neutral has no differences to correct.
+        for e in equivalent_density([0.5; 3], &straight) {
+            assert!((e - 0.5).abs() < 1e-6, "{e}");
+        }
+        assert!((Adjust::default().saturation_gain() - 0.97).abs() < 1e-6);
     }
 
     #[test]

@@ -29,8 +29,10 @@ const FILM_BASE: [f32; 3] = [0.85, 0.5, 0.25];
 const PATCH_DENSITY: [f32; COLUMNS * ROWS] = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4];
 /// Red and blue density of a neutral against green, `bend · g² + slope · g`: the dye layers
 /// differ in contrast, as on real film.
-const NEUTRAL_RED: [f32; 2] = [-0.15, 0.9];
-const NEUTRAL_BLUE: [f32; 2] = [0.25, 0.85];
+/// The curves run under the engine's starting curves, by 0.04 and 0.06 at a green density
+/// of 1 and more above it, so the gray scale comes out neutral only if the fit follows the frame.
+const NEUTRAL_RED: [f32; 2] = [-0.1, 0.86];
+const NEUTRAL_BLUE: [f32; 2] = [0.12, 0.97];
 /// When the test file says it was taken, as EXIF writes a date and time.
 const TAKEN: &str = "2024:03:09 14:30:05";
 /// Pixels of each patch edge left out of checks: demosaicing blends across patch borders.
