@@ -31,7 +31,7 @@ final class Store: ObservableObject {
     static let shared = Store()
 
     /// The product in App Store Connect, and in Reversal.storekit for testing.
-    nonisolated static let fullVersion = "io.github.janwiktor.reversal.full"
+    nonisolated static let fullVersion = "unlock_all"
     /// Every product that unlocks the full version: owning any one does. Another, such as a
     /// supporter's edition, goes here, and in what the sheet offers.
     nonisolated static let unlocking: Set<String> = [fullVersion]
