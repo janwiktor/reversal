@@ -159,7 +159,7 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
   renumbers a build whose number is taken, and the number no longer matches the commit count.
   When the app or engine starts calling another API that Apple requires a reason for, add it to
   `packaging/ios/Reversal/PrivacyInfo.xcprivacy`.
-- **The iOS app's full version, Reversal Pro in the app and the store, is one non-consumable in-app purchase,** `io.github.janwiktor.reversal.full`,
+- **The iOS app's full version, Reversal Pro in the app and the store, is one non-consumable in-app purchase,** `unlock_all`,
   created and priced in App Store Connect. The app shows StoreKit's price and never names one. Keep
   the identifier the same there, in `Store.swift` and in `packaging/ios/Reversal.storekit`, which has
   the product for testing: the shared `Reversal` scheme runs with it from Xcode, so a run needs no
