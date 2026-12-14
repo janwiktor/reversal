@@ -1,7 +1,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Gathers the licenses of what's inside an app into "$licenses". Sourced after libraw.sh, by the Mac
-# app's and the iPad app's builds. Needs root, licenses, rust_package and rust_target.
+# app's and the iOS app's builds. Needs root, licenses, rust_package and rust_target.
 
 # From scratch: a file that was gathered under another name mustn't stay.
 rm -rf "$licenses"

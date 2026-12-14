@@ -1,9 +1,10 @@
 # This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Builds the LibRaw that goes in the Mac app, in "$build", unless it's already there. Sourced
-# by build.sh and by CI, so the tests run against the same library the app ships with.
-# Sets prefix, source_dir, LIBRAW_VERSION and MACOS_TARGET. For another platform, set
-# LIBRAW_CONFIGURE_EXTRA to the compilers and host to configure with.
+# Builds the LibRaw that goes in the Mac and iOS apps, in "$build", unless it's already there.
+# Sourced by build.sh, by packaging/ios/engine.sh and by CI, so the tests run against the same
+# library the apps ship with. Sets prefix, source_dir, LIBRAW_VERSION and MACOS_TARGET, and
+# exports MACOSX_DEPLOYMENT_TARGET. For another platform, set LIBRAW_CONFIGURE_EXTRA to the
+# compilers and host to configure with.
 
 LIBRAW_VERSION=0.22.3
 LIBRAW_SHA256=789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4

@@ -7,6 +7,7 @@
 // and the frames that didn't get saved are offered again when the roll is next open.
 
 import BackgroundTasks
+import OSLog
 import UIKit
 
 final class BackgroundWork {
@@ -23,6 +24,7 @@ final class BackgroundWork {
     private static weak var current: BackgroundWork?
     /// Listed in Info.plist, under BGTaskSchedulerPermittedIdentifiers.
     private static var identifier: String { (Bundle.main.bundleIdentifier ?? "reversal") + ".work" }
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Reversal", category: "background")
 
     init(engine: Engine) {
         self.engine = engine
@@ -86,7 +88,7 @@ final class BackgroundWork {
         } catch {
             // Declined, or not offered on this device: the short task still covers a brief
             // absence. Said in the log, since nothing on screen would show it.
-            print("No continued processing task: \(error)")
+            Self.log.notice("No continued processing task: \(String(describing: error), privacy: .public)")
         }
     }
 
