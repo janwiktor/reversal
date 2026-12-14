@@ -2601,12 +2601,12 @@ ask("/api/version").then(({ version, commit }) => {
   $("about-title").textContent = `Reversal ${label}`;
 }).catch(() => {});
 $("about-open").addEventListener("click", () => { $("about").showModal(); showNotices(); });
-// An app carries the notices of what's built into it, and this is where they can be read.
-// Each is fetched when it's opened.
 // Fills an element with a text the server serves, the first time it's opened.
 function fillOnce(el, url) {
   if (!el.textContent) api(url).then((r) => r.text()).then((t) => { el.textContent = t; }).catch(() => {});
 }
+// An app carries the notices of what's built into it, and this is where they can be read.
+// Each is fetched when it's opened.
 let noticesShown = false;
 async function showNotices() {
   if (noticesShown) return;
