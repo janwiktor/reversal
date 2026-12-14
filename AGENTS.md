@@ -206,6 +206,9 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
   for test detail. It names the engine and model version it describes: when a change to the
   conversion or the DNG makes it untrue, update it and that version, and run
   `docs/images/conversion-method/figures.py` again when the constants it copies change.
+- `docs/model-7-and-8.md` is a report of one decision, the move from conversion model 7 to 8,
+  with its figures and pictures. It records that comparison as it was, so don't update it for later
+  models. Its pictures come only from the maintainer's own scans, with no file names or metadata.
 - The wiki is generated from `docs/` by `.github/workflows/wiki.yml`, so never edit it.
 - Experiments, test scripts and their output, agent config and memory, draft docs, ad hoc
   reports and plans stay out of this repo. Results that settle a conversion or technical choice go
