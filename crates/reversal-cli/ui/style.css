@@ -263,8 +263,8 @@ input[type="range"]:focus-visible { outline: none; --thumb-ring: var(--focus); -
 #frames-toggle[aria-expanded="true"] svg { color: var(--ink); }
 #folder, #file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 #frame-tools { display: flex; align-items: center; gap: 4px; padding: 0 0 0 10px; }
-/* Held, the button shows the negative: a hold mustn't scroll, select or open a menu. */
 #view-tools { display: flex; align-items: center; padding: 0 0 0 4px; }
+/* Held, the button shows the negative: a hold mustn't scroll, select or open a menu. */
 #negative { touch-action: none; -webkit-touch-callout: none; }
 #crop-open { display: none; }
 #crop-tools { display: flex; align-items: center; gap: 4px; padding: 0 10px 0 4px; min-width: 0; }
@@ -331,6 +331,8 @@ body[data-frames="closed"] { grid-template-columns: 0 minmax(0, 1fr) var(--right
   grid-area: stage; position: relative; background: var(--surround); display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; overflow: hidden;
   padding: max(var(--stage-edge), calc(var(--bar-room, 0px) + max(var(--float-gap), var(--reach)))) max(var(--stage-edge), var(--reach)) calc(max(var(--stage-edge), var(--reach)) + var(--stage-foot));
   transition: padding var(--slide) var(--ease);
+  /* Two fingers zoom and move the image, so a touch here is never the page's to scroll. */
+  touch-action: none;
 }
 body[data-tool="crop"] #stage { --reach: calc(var(--corner-hit) / 2); }
 body[data-tool=""] #stage { transition-delay: var(--fade); }
@@ -338,9 +340,6 @@ body[data-tool=""] #stage { transition-delay: var(--fade); }
 #photo { display: block; width: 100%; height: 100%; -webkit-user-drag: none; }
 /* The script places it over the part of the preview it sharpens. */
 #detail { position: absolute; display: block; pointer-events: none; -webkit-user-drag: none; }
-#detail[hidden] { display: none; }
-/* Two fingers zoom and move the image, so a touch here is never the page's to scroll. */
-#stage { touch-action: none; }
 /* With Space held, a drag moves the zoomed image, whatever tool is open. */
 body[data-pan] #stage, body[data-pan] #stage * { cursor: grab; }
 body[data-pan="drag"] #stage, body[data-pan="drag"] #stage * { cursor: grabbing; }
@@ -397,8 +396,8 @@ body[data-tool="size"] #overlay { pointer-events: none; }
 #floats { top: var(--float-gap); }
 /* Clear of the screen's lower edge where the image area reaches it. */
 #messages { bottom: calc(var(--float-gap) + var(--stage-foot)); }
-.float { pointer-events: auto; max-width: 100%; display: grid; grid-template: "text actions" auto "more more" auto / minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 6px 6px 6px 12px; border-radius: 6px; }
-.float { background: var(--veil); box-shadow: var(--veil-edge); text-shadow: var(--veil-text); }
+.float { pointer-events: auto; max-width: 100%; display: grid; grid-template: "text actions" auto "more more" auto / minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 6px 6px 6px 12px; border-radius: 6px;
+  background: var(--veil); box-shadow: var(--veil-edge); text-shadow: var(--veil-text); }
 /* A tool's bar fades in and out, keeping its words while it goes; the script fades messages. */
 #toolbar, #stored, #view, #overlay, #crop-layer {
   transition-property: opacity, display; transition-duration: var(--fade); transition-timing-function: var(--ease); transition-behavior: allow-discrete;
@@ -490,7 +489,6 @@ dialog[open], dialog[open]::backdrop { transition: opacity var(--fade) var(--eas
 .roll-row { display: grid; grid-template-columns: var(--check) minmax(0, 1fr) auto; align-items: center; gap: 8px; height: max(26px, var(--hit)); padding: 0 10px; }
 .roll-row + .roll-row { border-top: 1px solid #2a2a2a; }
 .roll-row .note { color: var(--ink-quiet); font-size: var(--text-small); white-space: nowrap; }
-.roll-row .note.warn { color: var(--warn); }
 #roll-result { margin-bottom: 12px; color: var(--ink-quiet); }
 #about { -webkit-user-select: text; user-select: text; }
 /* Addresses are long words: on a phone they break where they must. */
