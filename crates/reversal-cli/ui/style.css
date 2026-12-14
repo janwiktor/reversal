@@ -545,8 +545,9 @@ dialog[open], dialog[open]::backdrop { transition: opacity var(--fade) var(--eas
      color tools leaves the room to the image. */
   #roll, #dock { grid-area: panel; border: 0; border-top: 1px solid var(--seam); }
   #files { flex: 0 1 auto; min-height: 0; }
-  /* The panel's own top edge is the line above its headings. */
-  .panel-head { border-top: 0; }
+  /* The panel's own top edge is the line above its headings. Its headings stay at its top while
+     the tools scroll under them, as the frames list does under its bars. */
+  .panel-head { border-top: 0; position: sticky; top: 0; z-index: 2; }
   body[data-frames="open"] #dock, body[data-frames="closed"] #roll, body[data-panel="away"] :is(#roll, #dock) { display: none; }
   /* On a touch screen the panel's handle is three dots over the middle of its top edge, where
      the panels keep nothing, so it takes no room of its own. A drag on it sets the panel's
@@ -561,6 +562,9 @@ dialog[open], dialog[open]::backdrop { transition: opacity var(--fade) var(--eas
     #panel-handle { display: grid; place-items: center; width: var(--handle-w); height: var(--handle-h); padding: 0; background: none; border: 0; border-radius: calc(var(--handle-h) / 2); color: var(--ink-quiet); }
     /* A finger on it drags, and its touch shows in what the panel does. */
     #panel-handle { touch-action: none; -webkit-tap-highlight-color: transparent; }
+    /* The bars at the panel's top move it too, as the handle does, rather than scroll what's
+       under them: see gripPanel in the script. */
+    :is(#roll-folder, #roll-head, .panel-head) { touch-action: none; }
     #panel-handle { transition: var(--fade) var(--ease); transition-property: transform, background-color, box-shadow, color; }
     /* Under a finger it keeps to the edge it's dragged by, and only its look fades. */
     body[data-panel-drag] #panel-handle { transition-property: background-color, box-shadow, color; }

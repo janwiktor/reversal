@@ -775,48 +775,65 @@ function slidePanelAway(limit = panelLimit) {
   if (from === to) after(true);
   else move(body, "size", { gridTemplateRows: [from, to] }, motion("--slide"), { flags: ["moving"], tag: "away", after });
 }
-let panelDrag = null;  // { pointer, y, from: the panel's height then, least, full, grows, limit: the one set then, height, moved }
+let panelDrag = null;  // { grip, pointer, y, from: the panel's height then, least, full, grows, limit: the one set then, height, moved }
 let panelDragged = -Infinity;  // when a drag last ended, since a click can follow it
-$("panel-handle").addEventListener("pointerdown", (e) => {
-  if (e.button !== 0 || panelDrag) return;
-  // A slide under way ends where it's going, but a panel caught on its way out is held where
-  // it is, and goes on from there.
-  const caught = motionTag(document.body, "size") === "away" ? stageRow() : null;
-  endMotion(document.body, "size", caught == null);
-  const from = !panelShown() ? 0 : caught == null ? panelHeight() : Math.max(0, panelHeight() - (caught - stageRow()));
-  const { natural, full } = measurePanel();
-  if (caught != null) placePanelEdge(caught);
-  // Two rows, less than which isn't worth keeping, or all of a panel that has less.
-  const least = Math.min(2 * cssPx("--hit"), natural);
-  panelDrag = { pointer: e.pointerId, y: e.clientY, from, least, full, grows: full > natural + 1, limit: panelLimit, height: from, moved: false };
-  $("panel-handle").setPointerCapture(e.pointerId);
-});
-$("panel-handle").addEventListener("pointermove", (e) => {
-  if (panelDrag?.pointer !== e.pointerId) return;
-  if (!panelDrag.moved && Math.abs(e.clientY - panelDrag.y) < TAP_SLIP) return;
-  panelDrag.moved = true;
-  document.body.dataset.panelDrag = "";
-  panelDrag.height = clamp(panelDrag.from + panelDrag.y - e.clientY, 0, panelDrag.full);
-  if (!panelShown()) showPanel(true);
-  showPanelHeight(panelDrag.height, panelDrag);
-});
-for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) {
-  $("panel-handle").addEventListener(end, (e) => {
-    if (panelDrag?.pointer !== e.pointerId) return;
-    const drag = panelDrag;
-    panelDrag = null;
-    delete document.body.dataset.panelDrag;
-    if (!drag.moved) return;
-    panelDragged = e.timeStamp;
-    // Let go lower than the panel can be, it goes away, back to the height it had.
-    if (drag.height < drag.least) slidePanelAway(drag.limit);
-    else placePanelEdge(null);
+// What a drag takes hold of the panel by: its handle, and the bars that head what it shows, which
+// stay at its top while the rest scrolls under them. The handle holds the finger from the start.
+// A bar takes it only once it moves, so a tap on a bar's button or checkbox stays theirs: taken
+// at once, the click would go to the bar. The bars move the panel only where the handle does, on
+// a touch screen with the panel under the image; the stylesheet keeps a browser from scrolling
+// the panel with a finger on them there.
+const PANEL_BARS = ["roll-folder", "roll-head", "setup-head", "develop-head"];
+const coarsePointer = matchMedia("(any-pointer: coarse)");
+const panelGrips = () => panelUnderImage.matches && coarsePointer.matches;
+function gripPanel(grip) {
+  const handle = grip === $("panel-handle");
+  grip.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || panelDrag || !panelGrips()) return;
+    // A slide under way ends where it's going, but a panel caught on its way out is held where
+    // it is, and goes on from there.
+    const caught = motionTag(document.body, "size") === "away" ? stageRow() : null;
+    endMotion(document.body, "size", caught == null);
+    const from = !panelShown() ? 0 : caught == null ? panelHeight() : Math.max(0, panelHeight() - (caught - stageRow()));
+    const { natural, full } = measurePanel();
+    if (caught != null) placePanelEdge(caught);
+    // Two rows, less than which isn't worth keeping, or all of a panel that has less.
+    const least = Math.min(2 * cssPx("--hit"), natural);
+    panelDrag = { grip, pointer: e.pointerId, y: e.clientY, from, least, full, grows: full > natural + 1, limit: panelLimit, height: from, moved: false };
+    if (handle) grip.setPointerCapture(e.pointerId);
   });
+  grip.addEventListener("pointermove", (e) => {
+    if (panelDrag?.grip !== grip || panelDrag.pointer !== e.pointerId) return;
+    if (!panelDrag.moved && Math.abs(e.clientY - panelDrag.y) < TAP_SLIP) return;
+    if (!panelDrag.moved && !handle) grip.setPointerCapture(e.pointerId);
+    panelDrag.moved = true;
+    document.body.dataset.panelDrag = "";
+    panelDrag.height = clamp(panelDrag.from + panelDrag.y - e.clientY, 0, panelDrag.full);
+    if (!panelShown()) showPanel(true);
+    showPanelHeight(panelDrag.height, panelDrag);
+  });
+  for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    grip.addEventListener(end, (e) => {
+      if (panelDrag?.grip !== grip || panelDrag.pointer !== e.pointerId) return;
+      // A bar taking the finger takes it from what it was on, which loses it: that's no end.
+      if (e.type === "lostpointercapture" && e.target !== grip) return;
+      const drag = panelDrag;
+      panelDrag = null;
+      delete document.body.dataset.panelDrag;
+      if (!drag.moved) return;
+      panelDragged = e.timeStamp;
+      // Let go lower than the panel can be, it goes away, back to the height it had.
+      if (drag.height < drag.least) slidePanelAway(drag.limit);
+      else placePanelEdge(null);
+    });
+  }
+  // A drag's end is no tap, whenever the click for it comes, and wherever: the finger comes up
+  // over whatever the panel brought under it.
+  grip.addEventListener("touchend", (e) => { if (afterPanelDrag(e) && e.cancelable) e.preventDefault(); });
 }
-// A drag's end is no tap, whenever the click for it comes, and wherever: the finger comes up
-// over whatever the panel brought under it. A finger down again is another matter.
 const afterPanelDrag = (e) => e.timeStamp - panelDragged < TAP_MS;
-$("panel-handle").addEventListener("touchend", (e) => { if (afterPanelDrag(e) && e.cancelable) e.preventDefault(); });
+for (const id of ["panel-handle", ...PANEL_BARS]) gripPanel($(id));
+// A finger down again is another matter.
 document.addEventListener("pointerdown", () => { panelDragged = -Infinity; }, true);
 document.addEventListener("click", (e) => {
   if (!afterPanelDrag(e)) return;
