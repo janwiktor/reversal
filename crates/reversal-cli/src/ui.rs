@@ -22,8 +22,12 @@
 //! POST /api/estimate {file, hints, straighten, film}   re-run the analysis with manual choices,
 //!                                          converting as `film` unless the hints choose
 //! POST /api/holder   {file, base_rgb, straighten}   where the analysis ignores the film holder
-//! POST /api/preview  {file, settings, full} JPEG of the positive; `full` ignores the crop.
+//! POST /api/preview  {file, settings, full, negative}   JPEG of the positive, or of the
+//!                                          negative itself; `full` ignores the crop.
 //!                                          Header X-Clipped: share of pixels the DNG can't hold
+//! POST /api/detail   {file, settings, full, negative, part, pixels}   JPEG of a part of the
+//!                                          frame from its full scan, `pixels` across its long
+//!                                          side, for zooming in
 //! POST /api/settings {file, settings, adjust_only}  remember a frame's settings (its sidecar)
 //! POST /api/adjust/copy {adjust, color, files}  give those frames the tone of `adjust`, and
 //!                                          its color too if `color`; their crop, straightening

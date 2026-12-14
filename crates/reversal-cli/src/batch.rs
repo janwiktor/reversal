@@ -23,7 +23,8 @@ pub struct Done {
 
 #[derive(Default, Serialize)]
 pub struct Progress {
-    /// What's being done, for the page: "save" or "roll".
+    /// What's being done, for the page: "save", "roll" (applying a roll's film base) or
+    /// "roll-read" (reading each frame's film base first).
     pub task: &'static str,
     pub total: usize,
     pub done: usize,

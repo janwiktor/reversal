@@ -43,7 +43,8 @@ pub struct Folder {
 /// behind, and the page offers to finish.
 const SAVING_LIST: &str = ".reversal-saving.json";
 
-/// Where a frame stands, as the frame list shows it.
+/// A frame's analysis image and the share of the roll's film base it's to get, read before
+/// anything is written.
 pub struct RollFrame {
     file: String,
     small: Rgb32,
@@ -84,6 +85,7 @@ impl RollReading {
     }
 }
 
+/// Where a frame stands, as the frame list shows it.
 pub struct FrameState {
     /// A DNG of this frame exists.
     pub saved: bool,
@@ -339,12 +341,8 @@ impl Folder {
         self.write_saving(&[]);
     }
 
-    /// Frames a save was cut short before, that are still in the folder.
-    pub fn unfinished_save(&self) -> Vec<String> {
-        self.listing().unfinished_save()
-    }
-
-    pub fn raw_files(&self) -> Vec<String> {
+    /// The folder's scans, sorted by name.
+    fn raw_files(&self) -> Vec<String> {
         let mut files: Vec<String> = std::fs::read_dir(&self.dir)
             .into_iter()
             .flatten()
@@ -589,7 +587,7 @@ mod tests {
         let temp = TempFolder::new("saving");
         let folder = &temp.0;
         std::fs::write(folder.dir.join("b.NEF"), b"raw").unwrap();
-        assert!(folder.unfinished_save().is_empty());
+        assert!(folder.listing().unfinished_save().is_empty());
         let files = [
             "a.NEF".to_string(),
             "b.NEF".to_string(),
@@ -597,17 +595,20 @@ mod tests {
         ];
         folder.saving_starts(&files);
         // A frame that left the folder since isn't offered.
-        assert_eq!(folder.unfinished_save(), ["a.NEF", "b.NEF"]);
+        assert_eq!(folder.listing().unfinished_save(), ["a.NEF", "b.NEF"]);
         folder.saving_reached("a.NEF");
-        assert_eq!(folder.unfinished_save(), ["b.NEF"]);
+        assert_eq!(folder.listing().unfinished_save(), ["b.NEF"]);
         // A new folder object reads what the last one left, as after the app was closed.
-        assert_eq!(Folder::new(folder.dir.clone()).unfinished_save(), ["b.NEF"]);
+        assert_eq!(
+            Folder::new(folder.dir.clone()).listing().unfinished_save(),
+            ["b.NEF"]
+        );
         folder.saving_reached("b.NEF");
         folder.saving_reached("gone.NEF");
         assert!(!folder.out_dir.join(SAVING_LIST).exists());
         folder.saving_starts(&files);
         folder.saving_forgotten();
-        assert!(folder.unfinished_save().is_empty());
+        assert!(folder.listing().unfinished_save().is_empty());
     }
 
     #[test]

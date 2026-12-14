@@ -18,13 +18,6 @@ pub const BRADFORD_D65_TO_D50: Mat3 = [
     [-0.0092345, 0.0150436, 0.7521316],
 ];
 
-/// Linear Rec.2020 → linear sRGB (both D65); out-of-gamut values may be negative.
-pub const REC2020_TO_SRGB: Mat3 = [
-    [1.660491, -0.587641, -0.072850],
-    [-0.124550, 1.132900, -0.008349],
-    [-0.018151, -0.100579, 1.118730],
-];
-
 /// CIE XYZ D50 → linear ProPhoto RGB, the space raw editors apply profile curves in.
 pub const XYZ_D50_TO_PROPHOTO: Mat3 = [
     [1.3459433, -0.2556075, -0.0511118],
@@ -96,6 +89,14 @@ pub fn dng_matrices() -> (Mat3, Mat3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Linear Rec.2020 → linear sRGB (both D65), the direct matrix the ProPhoto path is checked
+    /// against; out-of-gamut values may be negative.
+    const REC2020_TO_SRGB: Mat3 = [
+        [1.660491, -0.587641, -0.072850],
+        [-0.124550, 1.132900, -0.008349],
+        [-0.018151, -0.100579, 1.118730],
+    ];
 
     #[test]
     fn inverse_roundtrips() {
