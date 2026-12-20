@@ -14,7 +14,7 @@ Open it in a RAW editor of your choice, on mobile or desktop, with no plugin or 
 
 ## Status
 
-Reversal is alpha, so expect rough edges and changes. Submit feedback via [GitHub issues](https://github.com/janwiktor/reversal/issues).
+Reversal is beta, so expect rough edges and changes. Submit feedback via [GitHub issues](https://github.com/janwiktor/reversal/issues).
 
 - **Platforms:** a Mac app, an iOS app on the [App Store](https://apps.apple.com/app/id6833421903) (not in the EU yet), or self-hosted from source as a command line and local web UI.
 - **Film:** color and black and white negatives, detected per frame. Slide film is out of scope for obvious reasons.
