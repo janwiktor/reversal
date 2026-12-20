@@ -4,7 +4,7 @@
 
 <h1 align="center">Reversal</h1>
 
-<p align="center">Film negative scans in, positive DNGs out. Alpha.</p>
+<p align="center">Film negative scans in, positive DNGs out.</p>
 
 Reversal takes a RAW scan of a negative and writes a positive, losslessly compressed DNG. It bakes the inversion into the pixels but keeps them 16-bit, linear Rec.2020, so every RAW tool treats the file as an ordinary positive image. Conversion happens in density and writes a scene-linear positive, with the film base subtracted exactly.
 
@@ -17,16 +17,16 @@ Open it in a RAW editor of your choice, on mobile or desktop, with no plugin or 
 Reversal is alpha, so expect rough edges and changes. Submit feedback via [GitHub issues](https://github.com/janwiktor/reversal/issues).
 
 - **Platforms:** a Mac app, an iOS app on the [App Store](https://apps.apple.com/app/id6833421903) (not in the EU yet), or self-hosted from source as a command line and local web UI.
-- **Film:** color and black and white negatives, detected per frame. Slide film is out of scope.
-- **Cameras:** limited tested scope, mostly one camera and one full spectrum light source. Color correction fitted to scans from 27 cameras, most with one to five frames each.
+- **Film:** color and black and white negatives, detected per frame. Slide film is out of scope for obvious reasons.
+- **Cameras:** Color correction fitted to scans from 27 cameras and diversified film stocks.
 - **Editors:** DNG rendering is benchmarked against Adobe Camera Raw and Apple Photos only. Other tools and engines may display the output file differently.
 
 ### What's next
 
-Testing and user feedback. Feature ideas live in [GitHub issues](https://github.com/janwiktor/reversal/issues).
+User feedback. Feature ideas live in [GitHub issues](https://github.com/janwiktor/reversal/issues).
 
 ## Principles
-Why in the overabundance of vibe-coded software I decided to create this.
+Why in the overabundance of software I decided to create this.
 
 ### 🎯 Solve one problem well
 Make editing film scans in RAW editors feel like any other photo. Color-accurate film negative reversal. Camera RAW scan files to positive lossless DNG. This app is not going to be an all-in-one end-to-end studio for image processing (try [NegPy!](https://github.com/marcinz606/NegPy))
@@ -170,7 +170,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 
 ## License
 
-Copyright © 2026 Jan Ambroziewicz. Reversal is under the [Mozilla Public License 2.0](LICENSE), with no warranty. If you share a changed version, your changes to existing files stay open under the same license; new files of your own may be under other terms. The photos in the screenshots aren't covered by this license. Releases 0.1.0 to 0.1.2 remain available under the GPL they were published with.
+Copyright © 2026 Jan Ambroziewicz. Reversal is under the [Mozilla Public License 2.0](LICENSE), with no warranty. If you share a changed version, your changes to existing files stay open under the same license; new files of your own may be under other terms. The photos in the screenshots aren't covered by this license.
 
 This product includes DNG technology under license by Adobe.
 
