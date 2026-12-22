@@ -1610,11 +1610,10 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn undo_during_autosave_reaches_the_sidecar_and_export() {
+    fn run_page_test(script: &str) -> PathBuf {
         use crate::pipeline::tests::{a_shot, scan_recording};
 
-        let dir = std::env::temp_dir().join(format!("reversal-history-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reversal-{script}-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         for file in ["a.dng", "b.dng"] {
             scan_recording(&dir.join(file), a_shot());
@@ -1624,13 +1623,27 @@ mod tests {
         let serving = server.clone();
         let thread = std::thread::spawn(move || state.run(&serving));
         let result = std::process::Command::new("swift")
-            .arg("tests/History.swift")
+            .arg("tests/PageTest.swift")
+            .arg(format!("tests/{script}.js"))
             .arg(format!("http://127.0.0.1:{port}/"))
             .status();
         server.unblock();
         thread.join().unwrap();
         assert!(result.unwrap().success());
+        dir
+    }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn comparing_the_scan_and_the_undeveloped_positive_keeps_the_edits() {
+        let dir = run_page_test("comparison");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn undo_during_autosave_reaches_the_sidecar_and_export() {
+        let dir = run_page_test("history");
         let folder = Folder::new(dir.clone());
         let sidecar = folder.sidecar("a.dng");
         for path in [sidecar.clone(), sidecar.with_extension("in-dng.json")] {
