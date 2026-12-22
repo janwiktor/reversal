@@ -88,6 +88,8 @@ Choose a folder of scans. DNGs are saved to a `positives` folder inside it.
 
 The controls work the same on every device. Each frame remembers its settings as you change them. Select several frames to save them together, each with its own settings; frames you haven't touched get the automatic conversion. Copy to selected gives the selected frames the open frame's tone and color, and leaves their crop, straightening and setup alone. If a save is cut short, Reversal offers the frames it didn't reach when the folder is next open.
 
+Hold the image to see the positive with your Setup and crop, before any Develop adjustments. Release to return to your edits. Hold the **Original negative** button or N to see the scan with the same framing.
+
 Use **Undo** in the top bar or press ⌘Z or Ctrl+Z to take back the last edit on the open frame. A slider drag counts as one edit. You can switch frames and come back to undo more while the folder stays open. Copy to selected and Match film base affect multiple frames and can’t be undone.
 
 The centered measuring area doesn't suit full film strips: for those, set a custom measured area and crop to it.

@@ -4,9 +4,9 @@
 import Cocoa
 import WebKit
 
-final class HistoryTest: NSObject, WKNavigationDelegate {
+final class PageTest: NSObject, WKNavigationDelegate {
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-        let test = try! String(contentsOfFile: "tests/history.js", encoding: .utf8)
+        let test = try! String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
         view.callAsyncJavaScript(test, arguments: [:], in: nil, in: .page) { result in
             if case .failure(let error) = result {
                 print(error as NSError)
@@ -22,11 +22,11 @@ app.setActivationPolicy(.prohibited)
 let config = WKWebViewConfiguration()
 config.websiteDataStore = .nonPersistent()
 let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
-let test = HistoryTest()
+let test = PageTest()
 view.navigationDelegate = test
-view.load(URLRequest(url: URL(string: CommandLine.arguments[1])!))
+view.load(URLRequest(url: URL(string: CommandLine.arguments[2])!))
 DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
-    print("Timed out testing frame history")
+    print("Timed out running \(CommandLine.arguments[1])")
     exit(1)
 }
 app.run()

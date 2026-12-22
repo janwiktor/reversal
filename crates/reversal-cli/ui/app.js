@@ -36,9 +36,9 @@ let lastPath = null;
 let unfinished = [];      // frames a save was cut short before, as the folder lists them
 let folderPath = "";      // the open folder, to name what's saved in it from there
 let fullShown = false;  // the preview on screen is the entire scan, which areas are drawn on
-// The last preview of each kind, as { key, url, clipped, job }, so going between the picture and
-// its negative shows at once. `job` is what the engine was asked for.
-const shots = { positive: null, negative: null };
+// The last preview of each kind, as { key, kind, url, clipped, job }, so returning from
+// either comparison is immediate. `job` is what the engine was asked for.
+const shots = { positive: null, negative: null, before: null };
 let shownShot = null;  // the one on screen
 let rendering = false;  // one preview at a time; changes meanwhile ask for one more
 let renderAgain = false;
@@ -1194,7 +1194,7 @@ async function open(name) {
   try {
     const data = await ask(`/api/load?file=${encodeURIComponent(name)}`);
     if (request !== openRequest) return;  // another frame was chosen meanwhile
-    current = { file: name, settings: data.settings, defaultAreaPercent: data.defaultAreaPercent, warning: data.warning, baseFound: data.baseFound, filmDetected: data.filmDetected };
+    current = { file: name, settings: data.settings, auto: data.auto, defaultAreaPercent: data.defaultAreaPercent, warning: data.warning, baseFound: data.baseFound, filmDetected: data.filmDetected };
     current.settings.hints ??= {};
     current.remembered = JSON.stringify(current.settings);
     attachHistory();
@@ -2127,6 +2127,7 @@ let negativeKept = false;     // turned on from the keyboard, where a button can
 const negativeNow = () => (onAreas() ? negativeOnAreas : negativeHeld() || negativeKeyed || negativeKept);
 function showNegative() {
   if (!current) return;
+  if (negativeNow()) stopCompare();
   syncControls();
   clearTimeout(refreshTimer);
   refresh();
@@ -2154,9 +2155,50 @@ $("negative").addEventListener("click", (e) => {
 });
 addEventListener("blur", releaseNegative);
 
+// Hold the picture still past a tap to see the positive before Develop. Leave
+// drawing, panning, a second finger and the negative button their own gestures.
+let compareHold = null;
+// A mouse hold can still count toward a native double-click. Start fresh
+// when the system starts a new click sequence.
+let comparedByMouse = false;
+$("stage").addEventListener("mousedown", (e) => { if (e.detail === 1) comparedByMouse = false; });
+function stopCompare() {
+  if (!compareHold) return;
+  const { timer, active } = compareHold;
+  clearTimeout(timer);
+  compareHold = null;
+  if (active) refresh();
+}
+addEventListener("pointerdown", stopCompare, true);
+$("view").addEventListener("pointerdown", (e) => {
+  if (!current || opening || tool || negativeNow() || e.button !== 0 || e.ctrlKey || !e.isPrimary || spaceHeld || touches.size > 1) return;
+  const timer = setTimeout(() => {
+    compareHold.active = true;
+    if (e.pointerType === "mouse") comparedByMouse = true;
+    refresh();
+  }, TAP_MS + 20);
+  compareHold = { pointer: e.pointerId, x: e.clientX, y: e.clientY, timer, active: false };
+});
+addEventListener("pointermove", (e) => {
+  if (compareHold?.pointer !== e.pointerId) return;
+  if (Math.hypot(e.clientX - compareHold.x, e.clientY - compareHold.y) <= TAP_SLIP) return;
+  // Start the drag here, without jumping by the distance the finger slipped.
+  if (fingerPan?.pointer === e.pointerId) {
+    fingerPan.x = e.clientX;
+    fingerPan.y = e.clientY;
+  }
+  stopCompare();
+}, true);
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  addEventListener(type, (e) => { if (compareHold?.pointer === e.pointerId) stopCompare(); }, true);
+}
+for (const type of ["blur", "visibilitychange", "pagehide", "contextmenu"]) addEventListener(type, stopCompare);
+for (const type of ["wheel", "gesturestart"]) $("stage").addEventListener(type, stopCompare);
+
 // ---------- Tools and overlay ----------
 // Region tools show the whole scan (straightened, mirrored, rotated) with the areas drawn on it.
 function setTool(t) {
+  stopCompare();
   // A tool opens on the entire scan, which is what it works on. From another tool, the view
   // stays where it was moved to.
   if (t && !tool) zoomOut();
@@ -2464,23 +2506,35 @@ for (const type of ["pointerup", "pointercancel"]) {
 }
 
 // ---------- Preview, fit and histogram ----------
+const previewKind = () => negativeNow() ? "negative" : compareHold?.active ? "before" : "positive";
+function previewSettings(kind) {
+  if (kind === "positive") return current.settings;
+  // Only framing carries over to the original. The positive before Develop
+  // also keeps the current Setup, including any film type override.
+  const { crop, straighten, rotate, flip_h } = adj();
+  const adjust = { ...current.auto.adjust, crop, straighten, rotate, flip_h };
+  return { ...(kind === "negative" ? current.auto : current.settings), adjust };
+}
+
 async function refresh() {
   if (!current) return;
   if (rendering) { renderAgain = true; return; }
   rendering = true;
   const file = current.file;
   try {
-    const full = !!tool, negative = negativeNow(), kind = negative ? "negative" : "positive";
-    const key = JSON.stringify([file, full, negative, current.settings]);
+    const full = !!tool, kind = previewKind(), settings = previewSettings(kind);
+    const key = JSON.stringify([file, full, settings]);
     const last = shots[kind];
     let shot = last;
     if (last?.key !== key) {
-      const job = { file, settings: structuredClone(current.settings), full, negative };
+      const job = { file, settings: structuredClone(settings), full, negative: kind === "negative" };
       const res = await api("/api/preview", job);
       const clipped = Number(res.headers.get("X-Clipped") || 0);
       scanScale = Number(res.headers.get("X-Scale")) || scanScale;
-      shot = { key, url: URL.createObjectURL(await res.blob()), clipped, job };
+      shot = { key, kind, url: URL.createObjectURL(await res.blob()), clipped, job };
       if (file !== current?.file) { URL.revokeObjectURL(shot.url); return; }
+      // Releasing a hold before its first render finishes mustn't flash that view.
+      if (kind !== previewKind()) { URL.revokeObjectURL(shot.url); return; }
       shots[kind] = shot;
     }
     const img = $("photo");
@@ -2503,8 +2557,8 @@ async function refresh() {
     }
     // A preview requested before a tool opened isn't the entire scan. Another follows it.
     if (full) drawOverlay();
-    // The histogram stays the picture's while its negative shows.
-    if (!negative) histogram(img, shot.clipped);
+    // Both comparisons leave the edited picture's histogram in place.
+    if (kind === "positive") histogram(img, shot.clipped);
   } catch (e) {
     if (file === current?.file) couldNot("update the preview", e);
   } finally {
@@ -2610,6 +2664,7 @@ function zoomOut() {
 }
 onDouble($("stage"), (e) => {
   if (!current || !e.target.closest("#view")) return;
+  if (e.type === "dblclick" && comparedByMouse) return;
   const full = zoomFull();
   zoomTo(zoom.z > 1 ? 1 : full > ZOOM_MIN_GAIN ? full : zoomMax(), { x: e.clientX, y: e.clientY }, true);
 });
@@ -2659,6 +2714,8 @@ $("stage").addEventListener("pointermove", (e) => {
   if (!touch) return;
   Object.assign(touch, { x: e.clientX, y: e.clientY });
   if (fingerPan?.pointer === e.pointerId && current) {
+    // A little movement during a hold mustn't pan or delay the sharp detail.
+    if (compareHold?.pointer === e.pointerId) return;
     panView(fingerPan.from.x + e.clientX - fingerPan.x, fingerPan.from.y + e.clientY - fingerPan.y);
     return;
   }
@@ -2755,14 +2812,12 @@ const DETAIL_GAIN = 1.2;      // screen pixels to one of the preview's, from whi
 const DETAIL_MARGIN = 0.15;   // room around the part in view, as a share of it
 const DETAIL_MAX_SIDE = 3200;
 // The last sharper part of each kind, as { key, part, gain, url }: the preview it was made for,
-// the part it covers and the gain it's sharp to. Like the previews, one each for the picture and
-// its negative, so going between them stays sharp.
-const details = { positive: null, negative: null };
+// the part it covers and the gain it's sharp to. Each comparison keeps its own.
+const details = { positive: null, negative: null, before: null };
 let detailTimer = 0, detailLoading = false, detailAgain = false;
-const kindOf = (shot) => (shot.job.negative ? "negative" : "positive");
 // The sharper part made for the preview on screen, if there is one.
 const detailNow = () => {
-  const has = shownShot && !$("view").hidden && details[kindOf(shownShot)];
+  const has = shownShot && !$("view").hidden && details[shownShot.kind];
   return has && has.key === shownShot.key ? has : null;
 };
 function wantDetail() {
@@ -2805,7 +2860,7 @@ async function loadDetail() {
     // leave this waiting.
     const loaded = new Image();
     await new Promise((done) => { loaded.onload = loaded.onerror = done; loaded.src = url; });
-    const kind = kindOf(shot), last = details[kind];
+    const kind = shot.kind, last = details[kind];
     details[kind] = { key: shot.key, part, gain: gain * pixels / side, url };
     showDetail();
     if (last) URL.revokeObjectURL(last.url);
