@@ -8,7 +8,7 @@ const expand = (el, on) => el.setAttribute("aria-expanded", String(on));
 const pressOne = (group, choices, chosen) => { for (const choice of choices) press($(`${group}-${choice}`), choice === chosen); };
 const SLIDERS = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "temperature", "tint", "saturation"];
 const COLOR_SLIDERS = ["temperature", "tint", "saturation"];
-const SAVE_SHORTCUT = navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S";
+const shortcut = (key) => (navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+") + key;
 const LOOKS = ["neutral", "flat", "hard"];
 const FILMS = ["color", "bw"];
 const LIST = new Intl.ListFormat("en", { type: "conjunction" });
@@ -81,8 +81,8 @@ if (/iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) && navigator.maxTouch
   }
 }
 const placeOf = (button) => { const r = button.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
-async function api(path, body) {
-  const res = await fetch(path, body ? { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+async function api(path, body, keepalive = false) {
+  const res = await fetch(path, body ? { method: "POST", keepalive, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
   if (!res.ok) {
     let msg = `${res.status}`;
     try { msg = (await res.json()).error; } catch {}
@@ -91,7 +91,7 @@ async function api(path, body) {
   return res;
 }
 // A request whose answer is JSON.
-const ask = async (path, body) => (await api(path, body)).json();
+const ask = async (path, body, keepalive) => (await api(path, body, keepalive)).json();
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
 // A count with its word: 1 frame, 2 frames.
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -613,19 +613,26 @@ function showCount() {
 const frameInWork = ({ done = 0, failed = 0, total = 1 }) => Math.min(done + failed + 1, total);
 const shareDone = ({ done = 0, failed = 0, total = 1 }) => 100 * (done + failed) / total;
 
+// Leave room for the four toolbar icons even with a count of several hundred.
+const compactSave = matchMedia("(max-width: 425px)");
+const shortSave = matchMedia("(max-width: 359px)");
+for (const size of [compactSave, shortSave]) size.addEventListener("change", updateSaveButton);
+
 // While saving, the button stops the save and fills as frames finish.
 function updateSaveButton() {
-  const button = $("export");
+  updateUndo();
+  const button = $("export"), label = $("export-label");
   toShell("busy", { busy: !!batch });
   showCount();
   const saving = batch?.task === "save";
   $("copy-adjust").disabled = !!batch || !current || !copyTargets().length;
   withdrawStaleCopy();
   button.classList.toggle("cancel", saving);
-  button.title = saving ? "Finish the frames being saved, then stop." : SAVE_SHORTCUT;
+  button.title = saving ? "Finish the frames being saved, then stop." : shortcut("S");
   if (saving) {
     const { total = 1 } = batch;
-    button.textContent = total > 1 ? `Stop · ${frameInWork(batch)} of ${total}` : "Stop saving";
+    label.textContent = total > 1 ? `Stop · ${frameInWork(batch)} of ${total}` : "Stop saving";
+    if (compactSave.matches) label.textContent = total > 1 && !shortSave.matches ? `Stop ${frameInWork(batch)}/${total}` : "Stop";
     button.style.setProperty("--done", `${shareDone(batch)}%`);
     // The button isn't announced as it changes, so progress is told separately.
     const told = `Saving ${frameInWork(batch)} of ${total}`;
@@ -634,7 +641,9 @@ function updateSaveButton() {
     return;
   }
   $("save-progress").textContent = "";
-  button.textContent = selected.size ? `Save ${plural(selected.size, "DNG")}` : "Save DNG";
+  label.textContent = selected.size ? `Save ${plural(selected.size, "DNG")}` : "Save DNG";
+  if (compactSave.matches && selected.size) label.textContent = `Save ${selected.size}`;
+  if (shortSave.matches && !selected.size) label.textContent = "Save";
   button.disabled = !!batch || (!selected.size && !current);
   const box = $("select-all-box");
   box.checked = frames.length > 0 && selected.size === frames.length;
@@ -992,23 +1001,160 @@ function showHistRows(clip, stored, { now = false } = {}) {
   });
 }
 
+// ---------- Undo ----------
+// Only a frame's edits travel in time. Keep its file, pending writes, selection and view live.
+// A folder can hold hundreds of frames. Bound both the depth and the number of visited frames.
+const histories = new Map();
+const HISTORY_STEPS = 50, HISTORY_FRAMES = 64;
+let sliderEdit = null, sliderEnd = null;
+let savingFiles = null;
+
+function snapshot() {
+  const { settings, baseFound, filmDetected, warning } = current;
+  return structuredClone({ settings, baseFound, filmDetected, warning });
+}
+
+// The engine reads coordinates and angles as f32 and may return object fields in a
+// different order. Neither change should discard a frame's history.
+function settingsKey(settings) {
+  return JSON.stringify(settings, (_, v) => {
+    if (typeof v === "number") return Math.fround(v);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return v;
+    return Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]]));
+  });
+}
+function attachHistory() {
+  const { file, settings } = current;
+  const cached = histories.get(file);
+  histories.delete(file);
+  current.history = cached?.key === settingsKey(settings) ? cached : { past: [] };
+  histories.set(file, current.history);
+  if (histories.size > HISTORY_FRAMES) histories.delete(histories.keys().next().value);
+}
+
+function pushEdit(history, name, before) {
+  history.past.push({ name, before });
+  if (history.past.length > HISTORY_STEPS) history.past.shift();
+}
+
+// Edits made while a measurement is on its way have their own short history. When
+// the result arrives, give those entries the same measured setup as the live frame.
+function recordEdit(name, before) {
+  if (settingsKey(before.settings) !== settingsKey(current.settings)) {
+    pushEdit(pendingSetup ?? current.history, name, before);
+  }
+  updateUndo();
+}
+function edit(name, change) {
+  if (!current) return;
+  finishSlider();
+  const before = snapshot();
+  change();
+  recordEdit(name, before);
+  changed();
+}
+
+function finishSlider() {
+  clearTimeout(sliderEnd);
+  if (!sliderEdit) return;
+  const { name, before } = sliderEdit;
+  sliderEdit = null;
+  recordEdit(name, before);
+}
+
+function undoLabel() {
+  if (!current || opening || batch?.task === "roll" ||
+      (batch?.task === "save" && (!savingFiles || savingFiles.has(current.file)))) return null;
+  if (tool === "crop") return "Cancel crop";
+  const history = pendingSetup ?? current.history;
+  const action = sliderEdit?.name ?? history.past.at(-1)?.name ?? pendingSetup?.name;
+  return action ? "Undo " + action : null;
+}
+function updateUndo() {
+  const label = undoLabel();
+  const button = $("undo");
+  button.disabled = !label;
+  button.title = (label ?? "Undo") + ` (${shortcut("Z")})`;
+  button.setAttribute("aria-label", label ?? "Undo");
+}
+function undo() {
+  finishSlider();
+  if (!undoLabel()) return;
+  withdrawCopy();
+  if (tool === "crop") { setTool(null); return; }
+  const history = pendingSetup ?? current.history;
+  if (!history.past.length) { cancelSetup(); return; }
+  const { before } = history.past.pop();
+  const live = current.settings;
+  Object.assign(current, before);
+  // A later adjustment can be undone while a film or angle change is pending.
+  if (pendingSetup) {
+    current.settings.hints = live.hints;
+    adj().straighten = live.adjust.straighten;
+  }
+  cancelDrags();
+  changed();
+}
+$("undo").addEventListener("click", undo);
+
 // ---------- Remembering settings ----------
-// Each frame keeps its settings on disk from the first change, so frames can be saved together.
+// Each page numbers its writes so a final keepalive can overtake an earlier request.
+const writer = Array.from(crypto.getRandomValues(new Uint32Array(2)));
+let writeNumber = 0;
+function writeSettings(frame, closing = false) {
+  const job = {
+    file: frame.file, settings: frame.settings, adjust_only: batch?.task === "roll",
+    writer, sequence: ++writeNumber,
+  };
+  // The page can't wait for measurement on its way out. Let the engine finish it.
+  if (closing && pendingSetup) job.measure_as = filmNow();
+  return ask("/api/settings", job, closing);
+}
+
+function saveOnExit() {
+  if (!current || (!current.writing && !pendingSetup && JSON.stringify(current.settings) === current.remembered)) return;
+  // A page restored from the back-forward cache must check its settings again.
+  current.remembered = null;
+  writeSettings(current, true).catch(() => {});
+}
+
+// Compare with disk only after any earlier write has finished. Returning a slider to its
+// starting value while a POST is in flight can itself require a second POST.
 async function rememberSettings(leaving = false) {
+  if (leaving) finishSlider();
   clearTimeout(rememberTimer);
-  // A roll is rewriting the sidecars. A frame that stays open sends its changes when the roll
-  // ends; one being left can't wait, so it sends only its adjustments.
-  const rolling = batch?.task === "roll";
-  if (!current || (rolling && !leaving)) return;
   const frame = current;
-  const { file, settings } = frame;
-  const json = JSON.stringify(settings);
-  if (json === frame.remembered) return;
-  const state = await ask("/api/settings", { file, settings, adjust_only: rolling });
-  frame.remembered = json;
-  const f = frames.find((x) => x.name === file);
-  if (f) { Object.assign(f, state); showFrameStates(); }
-  refreshThumb(file);
+  while (frame && frame === current) {
+    if (frame.writing) {
+      await frame.writing;
+      continue;
+    }
+    if (batch?.task === "roll" && !leaving) return;
+    if (pendingSetup) {
+      if (!leaving) return; // settling the measurement schedules another autosave
+      await measureSettled();
+      continue;
+    }
+    const json = JSON.stringify(frame.settings);
+    if (json === frame.remembered) return;
+    try {
+      frame.writing = writeSettings(frame);
+      const sent = writeNumber;
+      const state = await frame.writing;
+      if (sent !== writeNumber) return;
+      frame.remembered = json;
+      const f = frames.find((x) => x.name === frame.file);
+      if (f) { Object.assign(f, state); showFrameStates(); }
+      refreshThumb(frame.file);
+    } catch (e) {
+      // A lost response doesn't say whether the write reached disk. Retry even a reset.
+      frame.remembered = null;
+      throw e;
+    } finally {
+      frame.writing = null;
+    }
+    if (!leaving) return;
+  }
 }
 
 function rememberSoon() {
@@ -1016,16 +1162,21 @@ function rememberSoon() {
   rememberTimer = setTimeout(() => rememberSettings().catch((e) => couldNot("save settings", e)), 300);
 }
 
+let openRequest = 0;
 async function open(name) {
+  const request = ++openRequest;
   withdrawCopy();
   applyOpenCrop();
   try {
-    await measureSettled();
     await rememberSettings(true);
   } catch (e) {
     couldNot("save settings, so this frame stays open", e);
     return;
   }
+  if (request !== openRequest) return;
+  // A new drag may have started while waiting for the previous write.
+  finishSlider();
+  if (current) current.history.key = settingsKey(current.settings);
   clearTimeout(refreshTimer);
   clearTimeout(areaTimer);
   clearTimeout(straightenTimer);
@@ -1042,10 +1193,11 @@ async function open(name) {
   setBusy(true);
   try {
     const data = await ask(`/api/load?file=${encodeURIComponent(name)}`);
-    if (opening !== name) return;  // another frame was chosen meanwhile
+    if (request !== openRequest) return;  // another frame was chosen meanwhile
     current = { file: name, settings: data.settings, defaultAreaPercent: data.defaultAreaPercent, warning: data.warning, baseFound: data.baseFound, filmDetected: data.filmDetected };
     current.settings.hints ??= {};
     current.remembered = JSON.stringify(current.settings);
+    attachHistory();
     syncControls();
     await refresh();
     // Open, it has a positive to show in the list. Asked for after the image itself, which
@@ -1053,9 +1205,9 @@ async function open(name) {
     refreshThumb(name);
     status();
   } catch (e) {
-    if (opening === name) $("message").textContent = `Could not open ${name}: ${e.message}`;
+    if (request === openRequest) $("message").textContent = `Could not open ${name}: ${e.message}`;
   } finally {
-    if (opening === name) {
+    if (request === openRequest) {
       opening = null;
       setBusy(false);
     }
@@ -1156,16 +1308,50 @@ const sameRect = (a, b) => b && ["x0", "y0", "x1", "y1"].every((k) => Math.abs(a
 function changed(delay = 0) {
   if (!current) return;
   syncControls();
+  updateUndo();
   rememberSoon();
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(refresh, delay);
 }
 
-for (const id of [...SLIDERS, "straighten"]) {
-  $(id).title = "Double-click to reset";
-  $(id).addEventListener("input", (e) => { if (current) { adj()[id] = Number(e.target.value); if (id === "straighten") straightenMoved(); changed(); } });
-  const reset = () => { if (current) { adj()[id] = 0; if (id === "straighten") straightenMoved(); changed(0); } };
-  onDouble($(id), reset);
+for (const id of SLIDERS) {
+  const range = $(id);
+  const name = range.labels[0].textContent;
+  const held = holdable(range, finishSlider);
+  range.title = "Double-click to reset";
+  range.addEventListener("input", () => {
+    if (!current) return;
+    if (sliderEdit?.name !== name) finishSlider();
+    sliderEdit ??= { name, before: snapshot() };
+    adj()[id] = Number(range.value);
+    clearTimeout(sliderEnd);
+    if (!held()) sliderEnd = setTimeout(finishSlider, SETTLE_PAUSE_MS);
+    changed();
+  });
+  range.addEventListener("blur", finishSlider);
+  // A double-click on the track first moves the thumb to the click. Undo the
+  // whole reset back to where it was before either click.
+  let firstClick = null;
+  range.addEventListener("mousedown", (e) => {
+    if (e.detail !== 1 || !current) return;
+    finishSlider();
+    const history = pendingSetup ?? current.history;
+    firstClick = { history, previous: history.past.at(-1), value: adj()[id] };
+  });
+  onDouble(range, (e) => {
+    if (!current) return;
+    finishSlider();
+    const history = pendingSetup ?? current.history;
+    if (e.type === "dblclick" && firstClick?.history === history) {
+      const start = history.past.indexOf(firstClick.previous) + 1;
+      if (history.past.slice(start).every((step) => step.name === name)) {
+        history.past.length = start;
+        adj()[id] = firstClick.value;
+      }
+    }
+    firstClick = null;
+    edit(name, () => { adj()[id] = 0; });
+  });
 }
 
 // A new angle closes the areas, which no longer fit, but not the crop frame, since straightening and
@@ -1174,44 +1360,52 @@ for (const id of [...SLIDERS, "straighten"]) {
 const SETTLE_PAUSE_MS = 300;
 // Whether a pointer holds a slider, with `release` run when it lets go.
 function holdable(range, release) {
-  let held = false;
-  range.addEventListener("pointerdown", (e) => { if (e.button === 0) held = true; });
-  const end = () => {
-    if (!held) return;
-    held = false;
+  let pointer = null;
+  range.addEventListener("pointerdown", (e) => {
+    if (e.button === 0 && pointer === null) pointer = e.pointerId;
+  });
+  const end = (e) => {
+    if (pointer === null || (e.pointerId != null && e.pointerId !== pointer)) return;
+    pointer = null;
     release();
   };
   for (const type of ["pointerup", "pointercancel", "blur"]) window.addEventListener(type, end);
   // A slider says so itself when a drag commits its value, should the pointer's end go unheard.
   range.addEventListener("change", end);
-  return () => held;
+  range.addEventListener("lostpointercapture", end);
+  return () => pointer !== null;
 }
 let straightenTimer = null, straightenUnmeasured = false;
-function straightenMoved() {
+$("straighten").title = "Double-click to reset";
+$("straighten").addEventListener("input", (e) => straightenMoved(Number(e.target.value)));
+onDouble($("straighten"), () => straightenMoved(0));
+function straightenMoved(angle) {
+  if (!current) return;
+  if (rollBusy()) { syncControls(); return; }
+  beginSetup("Straighten");
+  adj().straighten = angle;
   if (tool && tool !== "crop") setTool(null);
   straightenUnmeasured = true;
   clearTimeout(straightenTimer);
   if (!straightenHeld()) straightenTimer = setTimeout(measureStraightened, SETTLE_PAUSE_MS);
+  changed();
 }
 async function measureStraightened() {
   if (!straightenUnmeasured || !current) return;
   // A custom area keeps its place on the scan while the picture turns under it.
   const custom = hints().base || hints().analysis;
-  // Cleared first, so an angle set while this one is measured still counts as unmeasured.
-  straightenUnmeasured = false;
-  if (!(await measure(custom ? "Colors measured again. Check custom areas in Show areas" : "Colors measured again for the new angle"))) straightenUnmeasured = true;
+  return measure(custom ? "Colors measured again. Check custom areas in Show areas" : "Colors measured again for the new angle");
 }
 // Saved settings must hold what was measured for their angle, so saving and leaving wait for it.
 async function measureSettled() {
-  clearTimeout(straightenTimer);
-  await measureStraightened();
-  await measureCenterSize();
-  await lastMeasure;
+  if (centerSizeUnmeasured) measureCenterSize();
+  else if (straightenUnmeasured) measureStraightened();
+  if ((await lastMeasure) === false) throw new Error("Could not measure the new settings");
 }
 const straightenHeld = holdable($("straighten"), measureStraightened);
 
 for (const look of LOOKS) {
-  $(`look-${look}`).addEventListener("click", () => { if (current) { adj().look = look; changed(0); } });
+  $(`look-${look}`).addEventListener("click", () => edit("Profile", () => { adj().look = look; }));
 }
 
 // While Center size changes, the entire scan shows with the area it would measure, dashed, and
@@ -1226,6 +1420,9 @@ const centerArea = () => {
 // meanwhile.
 function setAreaPercent(percent, settled = false) {
   if (!current) return;
+  if (rollBusy()) { syncControls(); return; }
+  if (!settled) applyOpenCrop();
+  beginSetup("Center size");
   // The default is no choice at all, however it was reached.
   hints().area_percent = percent === current.defaultAreaPercent ? null : percent;
   centerSizeUnmeasured = true;
@@ -1233,7 +1430,6 @@ function setAreaPercent(percent, settled = false) {
   if (settled) { measureCenterSize(); return; }
   // Show areas already draws the area. Any other tool gives way, a crop frame applied first.
   if (tool !== "show" && tool !== "size") {
-    applyOpenCrop();
     setTool("size");
   } else if (fullShown) drawOverlay();
   clearTimeout(areaTimer);
@@ -1245,9 +1441,7 @@ async function measureCenterSize() {
   centerSizeUnmeasured = false;
   // The picture comes back at once, and its colors follow when they're measured.
   if (tool === "size") setTool(null);
-  // A measurement that failed is still owed, so saving or leaving the frame tries it again. One
-  // put off for a roll isn't: the roll measures the frame itself.
-  if ((await setHint("analysis", null)) === false) centerSizeUnmeasured = true;
+  return setHint("analysis", null);
 }
 const centerSizeHeld = holdable($("area-percent"), measureCenterSize);
 $("area-percent").title = "Double-click to reset";
@@ -1279,6 +1473,7 @@ for (const id of [...SLIDERS, "straighten", "area-percent"]) {
   box.addEventListener("blur", () => {
     const v = typed();
     if (!Number.isNaN(v)) set(v);
+    finishSlider();
     restore();
   });
   box.addEventListener("keydown", (e) => {
@@ -1298,14 +1493,12 @@ document.querySelectorAll("input[type=range]").forEach(paintSlider);
 
 // Mirror the image as it is shown now: with an odd quarter turn the stored
 // "mirror, then rotate" order needs the opposite rotation.
-$("flip").addEventListener("click", () => {
-  if (!current) return;
+$("flip").addEventListener("click", () => edit("Mirror", () => {
   const a = adj();
   a.flip_h = !a.flip_h;
   a.rotate = (4 - a.rotate) % 4;
-  changed(0);
-});
-$("rotate").addEventListener("click", () => { if (current) { adj().rotate = (adj().rotate + 1) % 4; changed(0); } });
+}));
+$("rotate").addEventListener("click", () => edit("Rotate", () => { adj().rotate = (adj().rotate + 1) % 4; }));
 
 // Choosing anything else cancels an unfinished drawing. Show areas stays open to show the result.
 // Only another crop choice cancels the crop frame: other tools apply it first.
@@ -1316,8 +1509,8 @@ function finishDrawing() {
   applyOpenCrop();
   cancelDrawing();
 }
-$("crop-full").addEventListener("click", () => { if (current) { cancelDrawing(); setCrop(null); changed(0); } });
-$("crop-frame").addEventListener("click", () => { if (current) { cancelDrawing(); setCrop({ ...current.settings.estimate.area }); changed(0); } });
+$("crop-full").addEventListener("click", () => { if (current) { cancelDrawing(); setCrop(null); } });
+$("crop-frame").addEventListener("click", () => { if (current) { cancelDrawing(); setCrop({ ...current.settings.estimate.area }); } });
 $("crop-draw").addEventListener("click", () => { if (current && tool !== "crop") setTool("crop"); });
 function toggleTool(t) {
   if (!current) return;
@@ -1341,6 +1534,12 @@ $("tool-cancel").addEventListener("click", () => setTool(null));
 $("tool-done").addEventListener("click", () => { if (tool === "crop") applyCrop(); else setTool(null); });
 document.addEventListener("keydown", (e) => {
   if ($("roll-flow").open || $("about").open) return;
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !e.isComposing &&
+      e.key.toLowerCase() === "z" && !e.target.matches("input[type=text], textarea, [contenteditable]")) {
+    e.preventDefault();
+    if (!e.repeat) undo();
+    return;
+  }
   if (e.key === "Escape") {
     // One step back: out of a tool first, and only then away from a message.
     if (tool) setTool(null);
@@ -1388,9 +1587,10 @@ $("reset").addEventListener("click", () => {
   if (!current) return;
   // Black and white keeps its hidden color settings, for if it's switched back to color.
   const bw = filmNow() === "bw";
-  for (const id of SLIDERS) if (!(bw && COLOR_SLIDERS.includes(id))) adj()[id] = 0;
-  adj().look = "neutral";
-  changed(0);
+  edit("Reset", () => {
+    for (const id of SLIDERS) if (!(bw && COLOR_SLIDERS.includes(id))) adj()[id] = 0;
+    adj().look = "neutral";
+  });
   status(bw ? "Tone reset" : "Tone and color reset");
 });
 
@@ -1460,9 +1660,9 @@ $("export").addEventListener("click", async () => {
 async function save(files) {
   if (batch) return;
   try {
-    await measureSettled();
-    await rememberSettings();
+    await rememberSettings(true);
     batch = await ask("/api/export", { files });
+    savingFiles = new Set(files);
     // A save lists its own frames, in place of what an earlier one left.
     unfinished = [];
     withdrawOffer();
@@ -1632,7 +1832,7 @@ async function startRollTask(step, url, body) {
   roll.step = step;
   showRollFlow();
   try {
-    await rememberSettings();
+    await rememberSettings(true);
     batch = await ask(url, body);
     updateSaveButton();
     followBatch();
@@ -1721,13 +1921,17 @@ async function followBatch() {
     rollReadingsDone(finished).catch(rollFailed);
     return;
   }
-  if (inRoll) { $("roll-cancel").disabled = false; closeRollFlow(); }
-  await loadFiles();
   if (finished.task === "roll") {
+    // Keep the dialog up until the open frame has the new measurements. Undo or a
+    // delayed autosave of its previous setup would overwrite the roll's result.
     await reopenAfterRoll();
+    $("roll-cancel").disabled = false;
+    closeRollFlow();
+    await loadFiles();
     status(rollSummary(finished));
     return;
   }
+  await loadFiles();
   // Where DNGs leave through the shell, the frames stay selected: Export… is the next step.
   if (finished.done === finished.total && !shellCan.export) selected.clear();
   showSelection();
@@ -1792,6 +1996,7 @@ function rollBusy() {
 async function setHint(key, rect) {
   if (!current) return;
   if (rollBusy()) return;
+  beginSetup(key === "base" ? "Film base" : "Measured area");
   hints()[key] = rect;
   if (key === "base") hints().base_rgb = null;
   return measure(key === "base" ? (rect ? "Custom film base set" : "Film base set to Detect")
@@ -1800,18 +2005,82 @@ async function setHint(key, rect) {
 
 // The detected type is no choice at all, so choosing it again goes back to detecting.
 // A choice shows at once and holds while it's measured, so a second click compares with it.
-function setFilm(film) {
+async function setFilm(film) {
   if (!current || filmNow() === film) return;
   if (rollBusy()) return;
+  // Leaving a typed angle or center size for a film button commits that edit
+  // first, so Undo can return to the measured frame with its old film type.
+  if (pendingSetup && !current.pendingFilm) {
+    const frame = current;
+    const settled = measureSettled(), id = latestMeasure;
+    try { await settled; } catch { return; }
+    if (frame !== current || id !== latestMeasure || filmNow() === film) return;
+  }
+  beginSetup("Film type");
   hints().film = film === current.filmDetected ? null : film;
   current.pendingFilm = film;
   syncControls();
-  measure(film === "bw" ? "Processing as black and white" : "Processing as color");
+  return measure(film === "bw" ? "Processing as black and white" : "Processing as color");
+}
+
+// While measuring, the new hints and the old estimate don't belong together. Keep the
+// last good setup for a failed or canceled request, without rolling back other adjustments.
+let pendingSetup = null;
+function beginSetup(name) {
+  finishSlider();
+  pendingSetup ??= { name, before: snapshot(), past: [] };
+  ++latestMeasure;
+  updateUndo();
+}
+
+function finishSetup(accepted) {
+  const { name, before, past } = pendingSetup;
+  pendingSetup = null;
+  const history = current.history;
+  const old = before.settings;
+  const settings = current.settings;
+  if (!accepted) {
+    settings.hints = old.hints;
+    adj().straighten = old.adjust.straighten;
+  } else if (settingsKey(old.hints) !== settingsKey(settings.hints) || old.adjust.straighten !== adj().straighten) {
+    pushEdit(history, name, before);
+  }
+  if (!past.length && !sliderEdit) return;
+  // A concurrent slider move, rotation or crop keeps its own place after this setup.
+  // A drag in progress stays one step even if the measurement finishes halfway through.
+  for (const entry of sliderEdit ? [...past, sliderEdit] : past) {
+    const state = entry.before;
+    const a = state.settings.adjust;
+    if (a.crop && sameRect(a.crop, old.estimate.area)) a.crop = { ...settings.estimate.area };
+    a.straighten = adj().straighten;
+    state.settings.hints = structuredClone(settings.hints);
+    state.settings.estimate = settings.estimate;
+    state.warning = current.warning;
+    state.baseFound = current.baseFound;
+    state.filmDetected = current.filmDetected;
+  }
+  history.past = history.past.concat(past).slice(-HISTORY_STEPS);
+}
+
+function cancelSetup() {
+  ++latestMeasure;
+  clearTimeout(areaTimer);
+  clearTimeout(straightenTimer);
+  straightenUnmeasured = centerSizeUnmeasured = false;
+  current.pendingFilm = null;
+  finishSetup(false);
+  if (tool === "size") setTool(null);
+  changed();
 }
 
 // Measures the frame as it's set now. A later call replaces an earlier one still on its way.
 let latestMeasure = 0, lastMeasure = null;
 function measure(done, clearsWarning = false) {
+  // Every measurement includes the current angle and center size.
+  clearTimeout(straightenTimer);
+  clearTimeout(areaTimer);
+  straightenUnmeasured = centerSizeUnmeasured = false;
+  if (tool === "size") setTool(null);
   lastMeasure = measureNow(done, clearsWarning);
   return lastMeasure;
 }
@@ -1833,12 +2102,11 @@ async function measureNow(done, clearsWarning) {
     // A crop on the measured area follows it, checked now because the crop may have changed meanwhile.
     if (adj().crop && sameRect(adj().crop, areaBefore)) adj().crop = { ...estimate.area };
     if (cropDraft && sameRect(cropDraft, areaBefore)) cropDraft = { ...estimate.area };
+    finishSetup(true);
     status(done);
   } catch (e) {
     if (current?.file !== file || id !== latestMeasure) return true;
-    // The frame still converts as it did, so show that.
-    current.pendingFilm = null;
-    syncControls();
+    cancelSetup();
     couldNot("measure", e);
     return false;
   }
@@ -2084,8 +2352,11 @@ let cropDrag = null;  // { pointer, kind: "move" | "draw" | an edge, start: view
 const isCustomCrop = (c) => c && !sameRect(c, current.settings.estimate.area);
 // A custom crop stays with the frame when another crop replaces it, so Custom can bring it back.
 function setCrop(crop) {
-  if (isCustomCrop(adj().crop)) current.settings.custom_crop = adj().crop;
-  adj().crop = crop;
+  edit("Crop", () => {
+    if (adj().crop && sameRect(adj().crop, crop)) return;
+    if (isCustomCrop(adj().crop)) current.settings.custom_crop = adj().crop;
+    adj().crop = crop;
+  });
 }
 function cropToAdjust() {
   const crop = adj().crop;
@@ -2643,4 +2914,4 @@ loadFiles().then(() => {
 }).catch((e) => { $("message").textContent = `Could not list files: ${e.message}`; }).finally(() => toShell("ready"));
 // Reloaded while saving: pick the progress back up.
 ask("/api/export/status").then((s) => { if (s.running) { batch = s; updateSaveButton(); followBatch(); } }).catch(() => {});
-addEventListener("pagehide", () => { rememberSettings(true).catch(() => {}); });
+addEventListener("pagehide", saveOnExit);
