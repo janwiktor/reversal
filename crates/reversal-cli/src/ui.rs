@@ -28,7 +28,8 @@
 //! POST /api/detail   {file, settings, full, negative, part, pixels}   JPEG of a part of the
 //!                                          frame from its full scan, `pixels` across its long
 //!                                          side, for zooming in
-//! POST /api/settings {file, settings, adjust_only}  remember a frame's settings (its sidecar)
+//! POST /api/settings {file, settings, adjust_only, writer, sequence, measure_as}
+//!                                          remember a frame's settings (its sidecar)
 //! POST /api/adjust/copy {adjust, color, files}  give those frames the tone of `adjust`, and
 //!                                          its color too if `color`; their crop, straightening
 //!                                          and turns stay, and no scan is decoded
@@ -170,6 +171,8 @@ struct State {
     /// A folder of license and copyright notices for what an app has built in, to show in About.
     notices: Option<PathBuf>,
     folder: Arc<Folder>,
+    /// Last successful write from each recent page, including its final keepalive request.
+    writes: Vec<([u32; 2], u64)>,
     cache: HashMap<String, Loaded>,
     /// The full scan of the frame on screen, for looking at it closely. A frame keeps it from
     /// being opened, and one that was kept ready to show decodes it again when it's first asked
@@ -255,6 +258,11 @@ struct SaveSettings {
     /// Only the adjustments count: a roll is rewriting the measurements.
     #[serde(default)]
     adjust_only: bool,
+    writer: Option<[u32; 2]>,
+    #[serde(default)]
+    sequence: u64,
+    /// The page is closing before its new setup has been measured.
+    measure_as: Option<invert::Film>,
 }
 
 #[derive(Deserialize)]
@@ -547,6 +555,7 @@ impl State {
             notices: None,
             shown: None,
             folder: Arc::new(Folder::new(dir)),
+            writes: Vec::new(),
             cache: HashMap::new(),
             thumbs: HashMap::new(),
             embedded: HashMap::new(),
@@ -652,7 +661,7 @@ impl State {
             }
             (Method::Post, "/api/settings") => {
                 let job: SaveSettings = read_body(req)?;
-                self.save_settings(&job)
+                self.save_settings(job)
             }
             (Method::Post, "/api/adjust/copy") => {
                 let job: CopyJob = read_body(req)?;
@@ -949,15 +958,42 @@ impl State {
         Ok(())
     }
 
-    fn save_settings(&self, job: &SaveSettings) -> Handled {
-        let listing = self.folder.listing();
+    fn save_settings(&mut self, mut job: SaveSettings) -> Handled {
+        let folder = Arc::clone(&self.folder);
+        let listing = folder.listing();
         listing.resolve(&job.file)?;
+        // A page leaving with an autosave in flight sends its last edit immediately.
+        // The two requests may reach the engine in either order.
+        if let Some(writer) = job.writer {
+            if self
+                .writes
+                .iter()
+                .any(|&(id, n)| id == writer && n >= job.sequence)
+            {
+                return Err((409, "a newer edit has already been saved".to_string()));
+            }
+        }
         let saved = if job.adjust_only {
             self.folder.save_adjustments(&job.file, &job.settings)
         } else {
+            if let Some(film) = job.measure_as {
+                let settings = &mut job.settings;
+                let loaded = self.ensure_loaded(&job.file)?;
+                let small = loaded.small.straighten(settings.adjust.straighten);
+                let (estimate, _) = invert::measure_frame(&small, &settings.hints, Some(film));
+                if settings.adjust.crop == Some(settings.estimate.area) {
+                    settings.adjust.crop = Some(estimate.area);
+                }
+                settings.estimate = estimate;
+            }
             self.folder.save_settings(&job.file, &job.settings)
         };
         saved.map_err(|e| (500, e.to_string()))?;
+        if let Some(writer) = job.writer {
+            self.writes.retain(|&(id, _)| id != writer);
+            self.writes.insert(0, (writer, job.sequence));
+            self.writes.truncate(64);
+        }
         let state = listing.frame_state(&job.file);
         Ok(json_resp(
             200,
@@ -1570,6 +1606,40 @@ mod tests {
 
         server.unblock();
         thread.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn undo_during_autosave_reaches_the_sidecar_and_export() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+
+        let dir = std::env::temp_dir().join(format!("reversal-history-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for file in ["a.dng", "b.dng"] {
+            scan_recording(&dir.join(file), a_shot());
+        }
+        let (server, mut state, port) = bind(dir.clone(), 0).unwrap();
+        let server = Arc::new(server);
+        let serving = server.clone();
+        let thread = std::thread::spawn(move || state.run(&serving));
+        let result = std::process::Command::new("swift")
+            .arg("tests/History.swift")
+            .arg(format!("http://127.0.0.1:{port}/"))
+            .status();
+        server.unblock();
+        thread.join().unwrap();
+        assert!(result.unwrap().success());
+
+        let folder = Folder::new(dir.clone());
+        let sidecar = folder.sidecar("a.dng");
+        for path in [sidecar.clone(), sidecar.with_extension("in-dng.json")] {
+            let bytes = std::fs::read(path).unwrap();
+            let settings: Settings = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(settings.adjust.exposure, 0.0);
+        }
+        let dng = std::fs::read(folder.output_path("a.dng")).unwrap();
+        assert!(String::from_utf8_lossy(&dng).contains("&quot;exposure&quot;:0.0,"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -20,6 +20,7 @@
   <symbol id="i-grip" viewBox="0 0 20 8"><path d="M4 4h.01M10 4h.01M16 4h.01"/></symbol>
   <symbol id="i-up" viewBox="0 0 20 8"><path d="M6 6 10 2l4 4"/></symbol>
   <symbol id="i-hist" viewBox="0 0 16 16"><path d="M1.8 13.2h12.4M2.5 13.2C4 13.2 4.6 5 6.3 5s2 5.2 3.4 5.2 1.6-3.4 2.8-3.4 1.2 6.4 1.8 6.4"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 16 16"><path d="M3 5.5h6.25a3.75 3.75 0 0 1 0 7.5H6M5.3 3.2 3 5.5l2.3 2.3"/></symbol>
   <symbol id="i-rotate" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7L13 5.8M13 2.6v3.2H9.8"/></symbol>
   <symbol id="i-crop" viewBox="0 0 16 16"><path d="M4.2 1.8v9.3c0 .4.3.7.7.7h9.3M1.8 4.2h9.3c.4 0 .7.3.7.7v9.3"/></symbol>
   <!-- A frame cut corner to corner, one half dark: the picture and its negative. -->
@@ -40,6 +41,8 @@
     <button type="button" class="icon btn" id="start-open" title="Rolls, import and more" aria-label="Rolls, import and more" hidden><svg aria-hidden="true"><use href="#i-start"/></svg></button>
     <!-- Opens and closes the frames list, in every layout. -->
     <button type="button" id="frames-toggle" aria-controls="roll" aria-expanded="true" title="Show or hide the frames"><svg aria-hidden="true"><use href="#i-frames"/></svg><span id="file-name">Frames</span></button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" class="icon" id="undo" aria-label="Undo" aria-keyshortcuts="Meta+Z Control+Z" title="Undo" disabled><svg aria-hidden="true"><use href="#i-undo"/></svg></button>
   </div>
   <div id="frame-tools" role="toolbar" aria-label="Frame">
     <button type="button" class="icon" id="rotate" title="Rotate 90°" aria-label="Rotate 90°"><svg aria-hidden="true"><use href="#i-rotate"/></svg></button>
@@ -64,7 +67,7 @@
     <div class="slider"><label for="straighten">Straighten</label><input id="straighten" type="range" min="-10" max="10" step="0.1" value="0"><input class="val" id="straighten-val" type="text" inputmode="decimal" aria-label="Straighten value" value="0.0°"></div>
   </div>
   <div id="save">
-    <button type="button" class="primary" id="export" disabled>Save DNG</button>
+    <button type="button" class="primary" id="export" disabled><span id="export-label">Save DNG</span></button>
     <button type="button" class="icon btn" id="export-dngs" title="Hand the DNGs of the selected frames, or of the open one, to another app" aria-label="Export DNGs" hidden><svg aria-hidden="true"><use href="#i-share"/></svg></button>
     <span class="sr-only" id="save-progress" role="status"></span>
   </div>
