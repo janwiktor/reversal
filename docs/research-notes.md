@@ -206,14 +206,31 @@ The first holder test above had only the D5100 frames, where 85% already clears 
 
 The settings were chosen on these same frames, and the holders tested are opaque. A translucent holder or one that doesn't reach the scan's edge won't be found. A picture with dense areas touching the edge, as on a scan filled edge to edge, can lose them from the measuring. That's why the mask shows in Show areas, and a drawn area replaces it.
 
-### Saturation and demosaic
+### Saturation
 
 Measured against 8 hand-finished scans of one film stock.
 
 | Tested | Effect | Decision |
 | --- | --- | --- |
 | Linear saturation after inversion, against the same correction in density | Color error from 8.66 in density to 7.77 in linear. A calibrated 3×3 matrix is untested | Linear, after inversion |
-| Balancing to the film base before demosaic | Fine color noise down 6.9%, fine luminance detail down 3.2%. Crops looked practically identical | Don't adopt |
+
+### Channel balance for the demosaic
+
+A demosaic takes detail in one channel as a guide to the others, and on color negatives the orange mask leaves the channels far apart. The question is whether multiplying them so that the film base is gray, and dividing that out after the demosaic, gives a better conversion. A first test, on 8 scans of one film stock, measured fine color noise down 6.9% and fine brightness detail down 3.2%, saw practically no difference in crops and rejected it. It had no X-Trans scans and nothing to tell true detail from false.
+
+This one used 131 scans: 94 color ones from Bayer sensors, 18 color ones from X-Trans sensors, 16 black and white, and 3 of misprocessed film, left out of the medians. The known truth is each scan's own mosaic averaged over whole blocks of its pattern (4 by 4, or 6 by 6 for X-Trans), a small picture that no demosaic has touched. Put back on the mosaic, decoded and converted, it shows each decode's error in L\*a\*b\*, before anything is clipped to sRGB. It's sharper per pixel than most scans, so its percentages overstate the gain on a real one. "Fine" is what a 9 by 9 pixel mean leaves. Changes are medians against no balance.
+
+| Tested | Effect | Decision |
+| --- | --- | --- |
+| Film base gray, known truth | Error in color down 26% on Bayer and 56% on X-Trans, no scan worse. In brightness down 19% and 42%, with 4 of 94 Bayer scans worse, by 3–11%, and down 26% on black and white. With shot and read noise added, 25% and 53%, and 18% and 34% | Adopt |
+| Fine brightness detail, known truth | Without balance it's too strong on 74 of 94 Bayer scans, and off by 4.5%. With it, off by 1.4%, though farther off than before on 16. X-Trans is off by 1.1% either way | Most of what the first test counted as lost detail was false |
+| The camera's own white balance instead | Error in color down 24% and 37%, in brightness 24% and 37%, but true fine detail about 4% weaker, and color up to 15% worse on 2 scans | Reject |
+| The picture's median gray instead, on an earlier version of the truth | Behind the film base, with 25 Bayer scans worse in brightness | Reject |
+| Finding the base: from a first full decode, or from the mosaic averaged over blocks | The gains from the mosaic differ by 0.09% (median) and 0.9% (90th percentile). Two scans differ by more than 5%. On one of them the decode had taken bare light for film base, and the mosaic's reading matches the rest of the roll. On 81 more scans, 0.06% and 0.5% | The mosaic, which adds about a seventh to a decode, where decoding twice doubles it |
+| Gains that are off, on 12 scans | At 10% and 25% off, almost as good as exact ones. At 60%, error in color still down 14% on Bayer and 45% on X-Trans. The wrong way round, up 57% and 120%. At 4 on red and 1/4 on blue, 2.7 times the error | Limit them to 1/4–4. The scans need 0.6–3.3 |
+| As built, on real scans | Fine color down 9% on Bayer and 36% on X-Trans, no scan worse. Fine brightness down 3% and up 2%, and down 5% on black and white. Color error 5.29 and 5.34 on 23 D5100 frames, 8.00 and 8.02 on the 49 wider ones. The same film type on all 131 | Adopt |
+| Previews, before and after | 10 of 131 move by more than 1 ΔE2000, the most by 10, where the bare light above is no longer taken for film base, and by 3.4 otherwise. On all 10 the base detection settled on another patch of film, though the scan had hardly changed | Accept. The detection's sensitivity to such small changes isn't new |
+| Time | With the apps' LibRaw, a decode from 1.26 to 1.44 s at 61 megapixels and from 0.47 to 0.53 s at 16. A whole conversion of the larger one takes 2.6 s in place of 2.4 s. Its peak memory is the same on Bayer and 9% higher on X-Trans | Accept |
 
 ### Black and white
 
