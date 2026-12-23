@@ -97,9 +97,16 @@ are multiplied by
 k_c = \frac{T_{\text{base},G}}{T_{\text{base},c}}, \qquad \tfrac{1}{4} \le k_c \le 4
 ```
 
-all scaled so that the largest is 1 and nothing clips, then demosaiced, and divided by the same gains.
-Levels come out as before, so the steps below don't change, and a base misread here can cost fine
-detail but doesn't shift the colors. A file without a mosaic, such as a linear DNG, is left alone.
+all scaled so that the largest is 1, then demosaiced, and divided by the same gains. So the steps
+below don't change, and a base misread here can cost fine detail but doesn't shift the colors. A file
+without a Bayer or X-Trans mosaic, such as a linear DNG, is left alone.
+
+Levels come out as they went in, but for two limits. The decoder works in 16-bit whole numbers, so a
+channel that was scaled down is stored more coarsely: in steps of up to 4.4 of 65535 on the test
+scans, about one step of a 14-bit sensor, and of 16 at the limits above. And a sensor can read a little
+above its white, by up to 3.4% on these scans. Such a sample is cut to white before the demosaic in the
+channel with the largest gain, but only after it in the others, so there it can brighten the pixels
+beside it. This is light that no film held back, clipped either way.
 
 - **Against a known truth:** each scan's own mosaic, averaged over blocks, gives a small picture that no demosaic has touched. Put back on the mosaic and decoded, its error in color falls by 26% (median of 94 color Bayer scans) and 56% (18 X-Trans), with no scan worse. Its error in brightness falls by 19% and 42%, with 4 Bayer scans worse, by 3 to 11%.
 - **On the scans themselves:** color noise and detail at the scale of a few pixels fall by 9% and 36%, with no scan worse. Color error against the references stays level, 5.29 and 5.34 on one camera's frames, 8.00 and 8.02 on the wider test set.
