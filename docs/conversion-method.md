@@ -1,6 +1,6 @@
 # Reversal: Conversion Method
 
-*Technical whitepaper · engine 0.9.0, conversion model 8 · December 2026*
+*Technical whitepaper · engine 0.10.0, conversion model 9 · December 2026*
 
 *Author note: this is a working draft that documents current conversion model Reversal uses, and the testing done to validate its performance. As of November 2026, the sample size of scans, film stocks, cameras and light sources used, is very limited. My intention is to expand the scope of tests and publish the dataset alongside the paper as I gain confidence in the method. - Jan*
 
@@ -193,7 +193,7 @@ frame's fit is pulled lightly toward an average across cameras. The curve's form
 procedure are Reversal's own.
 
 ```math
-D_c(g) = \text{bend}_c \cdot g^2 + \text{slope}_c \cdot g \qquad 0 \le g \le \text{top}
+D_c(g) = \text{bend}_c \cdot g^2 + \text{slope}_c \cdot g + \text{step}_c \left(1 - e^{-g/0.05}\right) \qquad 0 \le g \le \text{top}
 ```
 
 Above `top`, the curve continues as a straight line close to its tangent (Appendix A). The fit
@@ -212,11 +212,21 @@ narrows from ±0.15 to ±0.04 density. Each pass fits the median of each bin hol
 pixels, with every bin counting equally and a weak penalty on moving away from the average curves.
 `top` is the 97th percentile of green density among the final near-neutral pixels.
 
+The step covers what one bend through the base can't. On some films, red density starts later than
+green's right beside the base and blue's starts earlier, so neutral shadows there have less red
+density and more blue than the curve allows, and come out cyan or blue. The step moves the curve to
+one side within about 0.15 of the base and leaves its shape above. The last two of the five passes
+fit it together with bend and slope, with a stronger pull toward no step. It goes one way per layer,
+red down and blue up, by at most 0.04. The curve must also rise from the base with a slope of at
+least 0.2, which keeps it invertible and keeps grain in the deepest shadows from turning into color
+noise. The starting curves have no step. Of 112 test frames, 38 get none and 49 get one of 0.02 or
+more in at least one layer.
+
 ![Gray curves](images/conversion-method/04-gray-curves.svg)
 
 **Figure 4. Gray curves.** For a neutral, red density grows more slowly than green. Blue follows
 green near the base and grows faster with density. The dashed line is green against itself.
-Plotted are the starting curves with an illustrative `top` of 1.0; each frame's own fit moves them.
+Plotted are the starting curves, which have no step, with an illustrative `top` of 1.0; each frame's own fit moves them.
 
 **Tested against the alternatives** (main test set, color error unless stated):
 
@@ -229,6 +239,8 @@ Plotted are the starting curves with an illustrative `top` of 1.0; each frame's 
 - **One curve per roll instead of per frame:** 8.8–12.5 against about 8.
 - **Leaving foliage or sky hues out of the search:** 7.57–7.97 against 7.55, and foliage turned teal on two forest frames. With a guard that keeps foliage when it is over 15% of a pass's candidate pixels, 7.38 with 11 frames better and 3 worse, but nearby settings gave 7.33–7.55 and one frame carried almost 40% of the gain; not adopted.
 - **Starting curves from more cameras:** until model 8 the starting curves were the average of the D5100 rolls: bend −0.2008 and slope 0.9564 for red, +0.1883 and 0.8340 for blue. Across the wider test set the fitted curves put a neutral's blue density at 1.19 where green is 1, against 1.02 for that start, and much the same for every camera maker. With the average of both sets as the start, color error fell from 7.30 to 6.79 on the main test set and from 10.23 to 9.53 on the wider one, with the crosstalk correction unchanged. Starting curves averaged from the wider set alone improved the main test set as much, though that set had no part in them. Frames with little neutral content lean on the start most: two frames dominated by foliage scored worse by about 3.
+- **A step beside the base,** new in model 9: color error on the wider test set fell from 8.44 to 8.00, with 13 of 49 frames better by more than 0.5 and 4 worse, and stayed level on 23 D5100 frames, the main test set and one more (5.24 and 5.29). One roll of Ektar 100 gains most, from 13.03 to 10.92, and the other 43 frames go from 7.81 to 7.59. By eye, on the 60 frames that visibly changed, 27 were preferred with the step, 4 without, and 29 showed no preference. They were judged before the minimum slope below was added, which visibly moves 8 frames, all toward model 8.
+- **The step's limits:** free to go either way, it made 18 of 23 D5100 frames worse, and their color error rose from 5.34 to 6.34 (measured in drawn areas). Fitted from the first pass on, it led the search away from gray on a scan made with light filtered against the orange mask, from 11.4 to 18.6. Without the minimum slope the wider set scores 7.87, but on 7 of 131 frames the red curve fell below 0 beside the base, and the deepest shadows broke into speckles.
 
 The search band and the exposure anchor's mix (step 7) were chosen after seeing the two harder
 rolls, so their scores there are optimistic.
@@ -488,7 +500,7 @@ are Reversal's own and rest on the tests summarized above.
 | Step | Established in the literature | Reversal's own choice |
 | --- | --- | --- |
 | 3. Density above base | Density as the log of transmittance relative to minimum density; densities of superimposed dyes add (Giorgianni & Madden, 2008; Hunt, 2004; James, 1977) | Camera channels as the density response, instead of Status M or printing density |
-| 4. Gray curves | Layers have different characteristic curves (Eastman Kodak Company, 2026); gray balance as a function of green density, estimated from near-neutral scene pixels (Terashita, 2000a, 2000b); per-frame balance from the frame's own densities (Yamana, 1995) | Quadratic with one bend through the base, fitted per frame; narrowing band; light pull toward an average across cameras |
+| 4. Gray curves | Layers have different characteristic curves (Eastman Kodak Company, 2026); gray balance as a function of green density, estimated from near-neutral scene pixels (Terashita, 2000a, 2000b); per-frame balance from the frame's own densities (Yamana, 1995) | Quadratic with one bend through the base and a small one-way step beside it, fitted per frame; narrowing band; light pull toward an average across cameras |
 | 5. Crosstalk | Linear masking of unwanted dye absorptions in density, the same form (Hanson & Brewer, 1954, 1955; Hunt, 2004; Yule, 1967); scanner sensitivity shifted toward a dye's peak (Moore et al., 1991) | Matrix values, fitted across 27 cameras, acting on red–green and blue–green differences |
 | 6. Toe | Toe region of the characteristic curve; toe contrast as a ratio to mid-scale (Brewer et al., 1998; Hurter & Driffield, 1890; James, 1977) | Exponential form and its constants 0.3, 0.35 and −0.3 |
 | 7. Back to linear | Antilog of density over negative gamma, as in Cineon (Kennel, 1995; Kennel & Snider, 1993) | γ = 0.7 instead of the conventional 0.6; anchor from the 99th percentile and the mean; black point at half the frame's darkest light |
@@ -500,6 +512,7 @@ No source found gives the specific curve shapes or constants of steps 4 to 7 for
 ## 8. Known limits
 
 - **Frames with little neutral content.** The gray curves lean on their starting values when a frame holds few neutrals. A frame dominated by foliage can shift in hue, and on a scan whose film base is misread, or a strip holding several pictures, the gray search can settle on the wrong curves and leave a strong cast.
+- **Casts right beside the base.** The step in the gray curves is limited, so some thin frames keep part of a blue or purple cast in their shadows. Its limits were set after seeing the test frames, and most of its gain comes from one roll.
 - **Few frames per camera.** The crosstalk correction and the starting curves were fitted across 27 cameras, most with one to five frames, and the color chart frames come from two cameras.
 - **Scores rest on one reference look.** The reference scans are based on subjective evaluation and converted using standard image processing software, and the 14 original frames were used both to fit the model and to score it.
 - **Holder detection** needs an opaque holder that reaches the scan's edge. A picture with dense areas touching the edge, as on a scan filled edge to edge, can lose them from the measuring; a drawn area replaces the mask.
@@ -515,10 +528,11 @@ Further detail on the product and on each test is in the [Product Spec](spec.md)
 ## Appendix A. Formulas
 
 Everything below is per pixel, on linear camera RGB `T` and the frame's film base `T_base`, with the
-constants of engine 0.9.0.
+constants of engine 0.10.0.
 
 **Equivalent density (step 4).** With `D` the red or blue density above base and that channel's
-curve `f(g) = bend·g² + slope·g`, the equivalent green density is
+curve `f(g) = bend·g² + slope·g + step·(1 − e^(−g/0.05))`, the equivalent green density without a
+step is
 
 ```math
 E = \begin{cases}
@@ -532,6 +546,10 @@ D \cdot r(\text{top}/20) & D < 0 \\
 For a curve that bends down (`bend < 0`), `top` is limited to 0.9 times its turning point,
 `−slope / (2·bend)`, so the curve stays invertible. Green's equivalent density is its own density.
 
+With a step, the middle case is the root of `f(E) = D`. From `E = 0.4` up the step is complete, so
+the same formula gives it for `D − step`. Below that it takes six rounds of Newton's method from that
+value, worked out once per frame at 512 even steps of `D` and read in between with straight lines.
+
 **Gray-curve fit (step 4).** Each pass fits `bend` and `slope` for red and blue separately, by least
 squares over the bin medians `(g_i, d_i)`, each weighted by `w = 0.25`, with a ridge penalty
 `λ = 0.003` toward the starting curve `(bend₀, slope₀)`:
@@ -539,6 +557,11 @@ squares over the bin medians `(g_i, d_i)`, each weighted by `w = 0.25`, with a r
 ```math
 \min_{\text{bend},\,\text{slope}} \sum_i w^2 \left(d_i - \text{bend}\,g_i^2 - \text{slope}\,g_i\right)^2 + \lambda\left[(\text{bend} - \text{bend}_0)^2 + (\text{slope} - \text{slope}_0)^2\right]
 ```
+
+The last two passes also fit `step`, as a third term `step·(1 − e^(−g_i/0.05))` with a penalty of
+0.03 on `step²`. It is then limited to between −0.04 and 0 for red and between 0 and 0.04 for blue,
+and brought closer to 0 where needed, so that the curve's slope at the base, `slope + step/0.05`, is
+at least 0.2. `bend` and `slope` are fitted again with the step fixed at that value.
 
 Bin edges are 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2,
 1.3, 1.45 and 1.7. A pass with fewer than 4 bins of at least 40 pixels ends the fit, keeping the

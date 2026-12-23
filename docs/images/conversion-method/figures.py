@@ -5,7 +5,7 @@
     python3 docs/images/conversion-method/figures.py
 
 Standard library only. Every curve is computed from the engine's own formulas and constants,
-copied below from crates/reversal-core/src (engine 0.9.0, conversion model 8). When the engine
+copied below from crates/reversal-core/src (engine 0.10.0, conversion model 9). When the engine
 changes, update the constants here and run the script again.
 
 Each SVG carries its own styles and a white background, so it reads the same wherever it is shown
@@ -227,7 +227,7 @@ def fig_density():
 def gray_density(bend, slope, top, g):
     """Red or blue density of a neutral at green density g, as GrayCurve::equivalent inverts it:
     the quadratic up to `top`, then a straight line whose slope is the curve's at about 0.95 · top,
-    kept within 1/1.6 to 1/0.6."""
+    kept within 1/1.6 to 1/0.6. The starting curves have no step beside the base."""
     if bend < 0:
         top = min(top, 0.9 * -slope / (2 * bend))
     if g <= top:
