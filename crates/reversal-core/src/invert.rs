@@ -90,8 +90,8 @@ const GRAY_STEP_PULL: f32 = 0.03;
 /// How far the red and the blue curve may step, in density. Free to step either way, the fit made
 /// color worse on 18 of 23 frames from one camera.
 const GRAY_STEP_RANGES: [[f32; 2]; 2] = [[-0.04, 0.0], [0.0, 0.04]];
-/// The least a curve rises at the base, with its step and past it. A flatter one would turn grain in
-/// the deepest shadows into large differences in color, and a falling one couldn't be inverted.
+/// The least a curve rises at the base, with its step and without it. A flatter one would turn grain
+/// in the deepest shadows into large differences in color, and a falling one couldn't be inverted.
 const GRAY_MIN_SLOPE: f32 = 0.2;
 /// Rounds at the end of the search that fit the step. From the first round on, it can lead the
 /// search away from gray, as on a scan made with light filtered against the orange mask.
