@@ -79,12 +79,31 @@ comparison, not across comparisons.
 LibRaw (LibRaw LLC, n.d.) reads camera raw and DNG files (NEF, CR2, CR3, ARW, RAF, RW2, ORF, PEF and
 others) into linear camera RGB at 16 bits, with AHD demosaicing and gamma 1. An X-Trans sensor's
 mosaic is demosaiced with one pass of the Markesteijn method. Nothing that renders
-color is applied: no camera matrix, no automatic brightness, and all channel multipliers are 1. The
+color is applied: no camera matrix, no automatic brightness and no white balance. The
 camera's color profile describes scenes, not dye layers, so it is not used. The decoder's scaling
 is fixed, so every frame of a roll is decoded to the same levels and frames stay comparable. Each
 frame's shutter time, ISO and aperture are read too, for sharing a film base across a roll. The
 file's date and focal length are read with them, and the five are written to the DNG's EXIF,
 each where the file records it.
+
+**Level channels for the demosaic.** Both methods take detail in one channel as a guide to the
+others, which holds when the channels record a neutral at about the same level. The orange mask
+leaves them far apart: across the test scans, clear film needs gains of 0.6 to 2.2 on red and 1.0 to
+3.3 on blue to match green. So the film base is found first (step 2) on the mosaic itself, averaged
+over blocks of 4 by 4 pixels, or 6 by 6 for X-Trans, where no channel needs interpolating. The channels
+are multiplied by
+
+```math
+k_c = \frac{T_{\text{base},G}}{T_{\text{base},c}}, \qquad \tfrac{1}{4} \le k_c \le 4
+```
+
+all scaled so that the largest is 1 and nothing clips, then demosaiced, and divided by the same gains.
+Levels come out as before, so the steps below don't change, and a base misread here can cost fine
+detail but doesn't shift the colors. A file without a mosaic, such as a linear DNG, is left alone.
+
+- **Against a known truth:** each scan's own mosaic, averaged over blocks, gives a small picture that no demosaic has touched. Put back on the mosaic and decoded, its error in color falls by 26% (median of 94 color Bayer scans) and 56% (18 X-Trans), with no scan worse. Its error in brightness falls by 19% and 42%, with 4 Bayer scans worse, by 3 to 11%.
+- **On the scans themselves:** color noise and detail at the scale of a few pixels fall by 9% and 36%, with no scan worse. Color error against the references stays level, 5.29 and 5.34 on one camera's frames, 8.00 and 8.02 on the wider test set.
+- **Gains that are off,** tested on 12 scans: up to 25% off they do almost as well as exact ones, and 60% off still better than none on most scans. The wrong way round, they raise the error in color by 57% on Bayer and 120% on X-Trans, so the limit of 4 is a backstop and doesn't catch every misreading.
 
 The camera's own channel sensitivities therefore define density here. Film work otherwise measures
 density through standardized spectral responses, such as Status M (International Organization for

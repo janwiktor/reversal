@@ -27,7 +27,7 @@ A negative scan is not a scene: it is three dye layers measured through a backli
 | --- | --- |
 | Formats | NEF, NRW, CR2, CR3, ARW, RAF, RW2, ORF, PEF, SRW, DNG |
 | Decoding | Linear camera RGB, 16-bit, AHD demosaic (one pass of the Markesteijn method for X-Trans sensors), gamma 1 |
-| Applied by the decoder | Nothing that renders color: no camera matrix, no auto brightness, unit channel multipliers, highlights clipped |
+| Applied by the decoder | Nothing that renders color: no camera matrix, no auto brightness, highlights clipped. For the demosaic alone, the channels are made level at the film base, and set back after it |
 | Levels | The same scale for every frame of a roll, so frames stay comparable |
 | Unsupported camera | The user converts to DNG first with Adobe DNG Converter |
 
@@ -91,7 +91,7 @@ Conversion happens in density and writes a scene-linear positive. Film records l
 
 ### Pipeline
 
-1. **Decode.** Raw file to linear camera RGB.
+1. **Decode.** Raw file to linear camera RGB. The orange mask leaves the channels far apart, blue lowest of all, and a demosaic takes detail in one as a guide to the others. So the film base is read from the mosaic first, the channels are made level there, and that is undone after the demosaic.
 2. **Measure.** Film base and measured area set what the steps below use; see Automatic measurement.
 3. **Density above base.** Per channel, density is the negative log of the signal relative to the film base. This removes the orange mask, and also makes input white balance irrelevant.
 4. **Gray curves.** Per frame, red and blue map onto green density with a one-bend curve through the base, so neutrals stay neutral at every density. Right beside the base the curve can also step to one side by a little, because on some films the layers don't start together and neutral shadows would come out cyan or blue.
