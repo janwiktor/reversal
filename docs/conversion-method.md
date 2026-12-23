@@ -559,12 +559,14 @@ squares over the bin medians `(g_i, d_i)`, each weighted by `w = 0.25`, with a r
 \min_{\text{bend},\,\text{slope}} \sum_i w^2 \left(d_i - \text{bend}\,g_i^2 - \text{slope}\,g_i\right)^2 + \lambda\left[(\text{bend} - \text{bend}_0)^2 + (\text{slope} - \text{slope}_0)^2\right]
 ```
 
-The last two passes also fit `step`, as a third term `step·(1 − e^(−g_i/0.05))` with a penalty of
-0.03 on `step²`. It is then limited to between −0.04 and 0 for red and between 0 and 0.04 for blue,
-and brought closer to 0 where needed, so that the curve's slope is at least 0.2 both at the base,
-where it is `slope + step/0.05`, and past the step, where the step adds nothing. `bend` and `slope`
-are fitted again with the step fixed at that value. In any pass, should `slope` come out under 0.2
-without a step, it is held at 0.2, only `bend` is fitted, and there is no step.
+The last two passes also fit `step`, as a third term `step·(1 − e^(−min(g_i, 0.4)/0.05))` with a
+penalty of 0.03 on `step²`. It is then limited to between −0.04 and 0 for red and between 0 and 0.04
+for blue, and brought closer to 0 where needed, so that two values are at least 0.2: the curve's slope
+at the base, `slope + step/0.05`, and `slope` itself, which it would have there without the step.
+`bend` and `slope` are fitted again with the step fixed at that value. In any pass, should `slope` come
+out under 0.2 without a step, it is held at 0.2, only `bend` is fitted, and there is no step. Farther
+from the base the slope is `slope + 2·bend·g`, which can fall below 0.2 where `bend` is negative. It
+stays above 0 up to `top`.
 
 Bin edges are 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2,
 1.3, 1.45 and 1.7. A pass with fewer than 4 bins of at least 40 pixels ends the fit, keeping the
