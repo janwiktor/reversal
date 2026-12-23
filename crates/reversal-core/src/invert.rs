@@ -83,16 +83,16 @@ const GRAY_BIN_WEIGHT: f32 = 0.25;
 /// so a curve may also step to one side there. The step is complete to 95% at three times this
 /// green density, the first the fit sees.
 const GRAY_STEP_DENSITY: f32 = 0.05;
-/// Past this green density the step is complete, for all it matters to a color.
+/// From this green density on the step counts as complete: 1 − e^−8 of it.
 const GRAY_STEP_REACH: f32 = 8.0 * GRAY_STEP_DENSITY;
 /// Pull of the step toward none.
 const GRAY_STEP_PULL: f32 = 0.03;
 /// How far the red and the blue curve may step, in density. Free to step either way, the fit made
 /// color worse on 18 of 23 frames from one camera.
 const GRAY_STEP_RANGES: [[f32; 2]; 2] = [[-0.04, 0.0], [0.0, 0.04]];
-/// The least a curve with a step rises at the base. A flatter one would turn grain in the deepest
-/// shadows into large differences in color, and a falling one couldn't be inverted.
-const GRAY_STEP_MIN_SLOPE: f32 = 0.2;
+/// The least a curve rises at the base, with its step and past it. A flatter one would turn grain in
+/// the deepest shadows into large differences in color, and a falling one couldn't be inverted.
+const GRAY_MIN_SLOPE: f32 = 0.2;
 /// Rounds at the end of the search that fit the step. From the first round on, it can lead the
 /// search away from gray, as on a scan made with light filtered against the orange mask.
 const GRAY_STEP_ROUNDS: usize = 2;
@@ -227,7 +227,7 @@ pub struct GrayCurve {
 
 /// Share of a gray curve's step that is done at green density `g`.
 fn step_share(g: f32) -> f32 {
-    1.0 - (-g.max(0.0) / GRAY_STEP_DENSITY).exp()
+    1.0 - (-g.clamp(0.0, GRAY_STEP_REACH) / GRAY_STEP_DENSITY).exp()
 }
 
 impl GrayCurve {
@@ -238,12 +238,14 @@ impl GrayCurve {
     /// Green density of a neutral with density `d` in this channel.
     #[inline]
     pub fn equivalent(&self, d: f32) -> f32 {
-        // A falling curve must stay invertible: stop short of its turning point.
+        // A falling curve must stay invertible: stop short of its turning point. One that falls
+        // from the base on, which only an edited settings file can hold, is straight throughout.
         let top = if self.bend < 0.0 {
             self.top.min(0.9 * -self.slope / (2.0 * self.bend))
         } else {
             self.top
-        };
+        }
+        .max(0.0);
         let rate = |g: f32| (1.0 / (self.bend * g + self.slope).max(1e-3)).clamp(0.6, 1.6);
         let end = self.value(top);
         if d < 0.0 {
@@ -253,7 +255,7 @@ impl GrayCurve {
         } else {
             // Past the step, the curve is the quadratic moved by it. Its root, in the form that
             // stays stable as bend → 0:
-            let moved = (d - self.step).max(0.0);
+            let moved = (d - self.step * step_share(GRAY_STEP_REACH)).max(0.0);
             let root = (self.slope * self.slope + 4.0 * self.bend * moved)
                 .max(0.0)
                 .sqrt();
@@ -261,19 +263,34 @@ impl GrayCurve {
             if self.step == 0.0 || g >= GRAY_STEP_REACH {
                 g
             } else {
-                self.solve_step(d, g).clamp(0.0, top)
+                self.solve_step(d, g, top)
             }
         }
     }
 
-    /// Green density where the curve reaches `d`, by Newton's method from `g`, its value with the
-    /// step complete. The curve bends one way beside the base, so from there it never overshoots.
-    fn solve_step(&self, d: f32, mut g: f32) -> f32 {
-        for _ in 0..6 {
-            let to_come = self.step * (-g / GRAY_STEP_DENSITY).exp();
-            let over = (self.bend * g + self.slope) * g + self.step - to_come - d;
-            let rise = 2.0 * self.bend * g + self.slope + to_come / GRAY_STEP_DENSITY;
-            g -= over / rise.max(0.5 * GRAY_STEP_MIN_SLOPE);
+    /// Green density up to `top` where the curve reaches `d`, by Newton's method from `g`, its value
+    /// with the step complete. It stays between densities known to be too low and too high, so it
+    /// settles on any curve that rises, however flat.
+    fn solve_step(&self, d: f32, g: f32, top: f32) -> f32 {
+        let (mut low, mut high) = (0.0, top);
+        let mut g = g.clamp(low, high);
+        for _ in 0..40 {
+            let over = self.value(g) - d;
+            if over > 0.0 {
+                high = g;
+            } else {
+                low = g;
+            }
+            let step_rise = self.step / GRAY_STEP_DENSITY * (-g / GRAY_STEP_DENSITY).exp();
+            let mut next = g - over / (2.0 * self.bend * g + self.slope + step_rise);
+            if !(low..=high).contains(&next) {
+                next = 0.5 * (low + high);
+            }
+            let moved = (next - g).abs();
+            g = next;
+            if moved < 1e-7 {
+                break;
+            }
         }
         g
     }
@@ -1063,7 +1080,8 @@ fn fit_pulled<const N: usize>(
 }
 
 /// One layer's gray curve through `points` of green density and its own, pulled toward `start`
-/// (bend, slope). With `step_range`, the curve may also step beside the base, that far.
+/// (bend, slope). With `step_range`, the curve may also step beside the base, that far. It rises
+/// from the base by [`GRAY_MIN_SLOPE`] at least.
 fn fit_curve(points: &[(f32, f32)], start: [f32; 2], step_range: Option<[f32; 2]>) -> GrayCurve {
     let off_start = |g: f32, d: f32| d - (start[0] * g + start[1]) * g;
     let with_step = |step: f32| {
@@ -1079,6 +1097,19 @@ fn fit_curve(points: &[(f32, f32)], start: [f32; 2], step_range: Option<[f32; 2]
         }
     };
     let plain = with_step(0.0);
+    if plain.slope < GRAY_MIN_SLOPE {
+        // No film's layers do this, but the near-neutral pixels of an odd frame can. Hold the slope
+        // and fit the bend alone.
+        let rows = points
+            .iter()
+            .map(|&(g, d)| ([g * g], off_start(g, d) - (GRAY_MIN_SLOPE - start[1]) * g));
+        let [bend] = fit_pulled(rows, [GRAY_PULL]);
+        return GrayCurve {
+            bend: start[0] + bend,
+            slope: GRAY_MIN_SLOPE,
+            ..plain
+        };
+    }
     let Some([low, high]) = step_range else {
         return plain;
     };
@@ -1087,14 +1118,15 @@ fn fit_curve(points: &[(f32, f32)], start: [f32; 2], step_range: Option<[f32; 2]
         .map(|&(g, d)| ([g * g, g, step_share(g)], off_start(g, d)));
     let [_, _, step] = fit_pulled(rows, [GRAY_PULL, GRAY_PULL, GRAY_STEP_PULL]);
     let stepped = with_step(step.clamp(low, high));
-    let rise = |c: &GrayCurve| c.slope + c.step / GRAY_STEP_DENSITY;
-    if rise(&stepped) >= GRAY_STEP_MIN_SLOPE {
+    // A step up makes the curve steeper at the base only, so past it the slope has to do.
+    let rise = |c: &GrayCurve| c.slope + c.step.min(0.0) / GRAY_STEP_DENSITY;
+    if rise(&stepped) >= GRAY_MIN_SLOPE {
         return stepped;
     }
-    // The fitted slope, and so the rise at the base, is linear in the step: take the share of it
-    // that leaves the curve just steep enough.
-    let share = (rise(&plain) - GRAY_STEP_MIN_SLOPE) / (rise(&plain) - rise(&stepped));
-    with_step(stepped.step * share.max(0.0))
+    // The fitted slope, and so the rise, is linear in a step one way: take the share of it that
+    // leaves the curve just steep enough.
+    let share = (plain.slope - GRAY_MIN_SLOPE) / (plain.slope - rise(&stepped));
+    with_step(stepped.step * share)
 }
 
 /// Gray curves of one frame from density-above-base pixels, without any reference: repeatedly
@@ -1575,10 +1607,10 @@ pub fn differs_from_roll(frame_base: [f32; 3], roll: [f32; 3]) -> bool {
     (0..3).any(|c| (frame_base[c] / roll[c].max(1e-6) - 1.0).abs() > ROLL_BASE_TOLERANCE)
 }
 
-/// Scene-linear positive for one pixel of linear camera RGB, before saturation. Black and white
-/// comes out the same in all three channels, with only exposure applied.
-#[inline]
-pub fn positive(rgb: [f32; 3], e: &Estimate, a: &Adjust) -> [f32; 3] {
+/// [`positive_with`] for one pixel on its own. Working out a frame's constants costs far more than a
+/// pixel, so only tests do this.
+#[cfg(test)]
+fn positive(rgb: [f32; 3], e: &Estimate, a: &Adjust) -> [f32; 3] {
     positive_with(rgb, e, &FrameConstants::new(e, a))
 }
 
@@ -1608,7 +1640,8 @@ impl FrameConstants {
     }
 }
 
-/// [`positive`] with its per-frame constants already worked out, for converting whole images.
+/// Scene-linear positive for one pixel of linear camera RGB, before saturation. Black and white
+/// comes out the same in all three channels, with only exposure applied.
 #[inline]
 fn positive_with(rgb: [f32; 3], e: &Estimate, frame: &FrameConstants) -> [f32; 3] {
     let d = [0, 1, 2].map(|c| density_above_base(rgb[c], e.base_rgb[c]));
@@ -2143,12 +2176,102 @@ mod tests {
 
     #[test]
     fn the_table_for_whole_images_gives_what_the_curve_does() {
-        for curve in CURVES.into_iter().chain(STEPPED) {
+        // The last one rises from the base as little as a fit allows, so it's the most curved.
+        let flattest = GrayCurve {
+            slope: 1.0,
+            step: -0.04,
+            ..CURVES[0]
+        };
+        for curve in CURVES.into_iter().chain(STEPPED).chain([flattest]) {
             let inverse = GrayInverse::new(curve);
-            for i in -200..2000 {
-                let d = i as f32 * 0.001;
+            for i in -2000..20000 {
+                let d = i as f32 * 0.0001;
                 let (got, want) = (inverse.equivalent(d), curve.equivalent(d));
-                assert!((got - want).abs() < 5e-5, "{got} for {want} at {d}");
+                assert!((got - want).abs() < 1e-4, "{got} for {want} at {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_curve_with_a_step_never_turns_back_where_its_parts_meet() {
+        let curve = |bend, slope, top, step| GrayCurve {
+            bend,
+            slope,
+            top,
+            step,
+        };
+        let curves = [
+            curve(0.0, 1.0, 1.0, 0.04),
+            curve(0.0, 1.0, 1.0, -0.04),
+            // They end where the step does, and before it.
+            curve(0.0, 1.0, 0.4, -0.04),
+            curve(0.1, 1.0, 0.25, 0.04),
+            // Rises only by its step, so the last of it is nearly flat.
+            curve(0.0, 0.001, 0.25, 0.04),
+        ];
+        for curve in curves.into_iter().chain(STEPPED) {
+            let inverse = GrayInverse::new(curve);
+            for join in [0.0, curve.value(curve.top.min(0.4)), curve.value(curve.top)] {
+                let around: Vec<f32> = (-50..=50).map(|i| join + i as f32 * 1e-6).collect();
+                for pair in around.windows(2) {
+                    // As close as single precision gets on a nearly flat curve.
+                    let noise = 1e-6 + 2e-7 / curve.slope;
+                    let (a, b) = (curve.equivalent(pair[0]), curve.equivalent(pair[1]));
+                    assert!(b >= a - noise, "{curve:?}: {a} then {b} at {}", pair[0]);
+                    let (a, b) = (inverse.equivalent(pair[0]), inverse.equivalent(pair[1]));
+                    assert!(b >= a - noise, "{curve:?}: {a} then {b} at {}", pair[0]);
+                }
+            }
+            let end = curve.equivalent(curve.value(curve.top));
+            assert!((end - curve.top).abs() < 1e-3, "{end} for {}", curve.top);
+        }
+    }
+
+    #[test]
+    fn a_saved_curve_that_makes_no_sense_still_converts() {
+        // Edited by hand: falling from the base on, flat, or ending at or below it.
+        for (bend, slope, top, step) in [
+            (-0.15, -0.1, 1.2, 0.03),
+            (-0.15, -0.1, 1.2, -0.03),
+            (0.2, -0.5, 1.0, -0.04),
+            (0.0, 0.0, 1.0, 0.04),
+            (0.1, 0.9, 0.0, 0.04),
+            (0.1, 0.9, -1.0, -0.04),
+            (1e30, -1e30, 1e30, 1e30),
+        ] {
+            let inverse = GrayInverse::new(GrayCurve {
+                bend,
+                slope,
+                top,
+                step,
+            });
+            for d in [-0.5, 0.0, 1e-6, 0.01, 0.1, 0.5, 2.0] {
+                assert!(!inverse.equivalent(d).is_nan(), "{bend} {slope} at {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fit_rises_from_the_base_whatever_the_pixels() {
+        // Pixels that fall away from the base, as no film's layers do, and rise steeply later.
+        for sign in [1.0, -1.0] {
+            let points: Vec<_> = (0..12)
+                .map(|i| 0.17 + 0.09 * i as f32)
+                .map(|g| (g, (0.8 * g - 0.1) * g + sign * 0.03 * step_share(g)))
+                .collect();
+            for (layer, start) in GRAY_PRIOR.into_iter().enumerate() {
+                for range in [None, Some(GRAY_STEP_RANGES[layer])] {
+                    let curve = fit_curve(&points, start, range);
+                    assert!(
+                        curve.slope >= 0.2 && rise_at_base(&curve) >= 0.2,
+                        "{curve:?}"
+                    );
+                    let samples: Vec<f32> =
+                        (0..=100).map(|i| curve.value(i as f32 * 0.01)).collect();
+                    assert!(samples.windows(2).all(|w| w[1] > w[0]), "{curve:?}");
+                    // Still the best such curve, so it ends up near the pixels.
+                    assert!((curve.value(1.0) - 0.7).abs() < 0.12, "{curve:?}");
+                }
             }
         }
     }
