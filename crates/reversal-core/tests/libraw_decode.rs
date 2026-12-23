@@ -20,6 +20,8 @@ const COLUMNS: usize = 4;
 const ROWS: usize = 2;
 /// Levels of a 14-bit sensor, written into the file and undone by LibRaw.
 const BLACK_LEVEL: u16 = 256;
+/// Black on a sensor that keeps it far from 0. Taken for light, it would hide much of the mask.
+const HIGH_BLACK_LEVEL: u16 = 4096;
 const WHITE_LEVEL: u16 = 16383;
 /// Orange film base as linear transmittance. Red stays under the white level but above 75% of
 /// it, where LibRaw's default would rescale a frame to its own brightest pixel.
@@ -104,12 +106,18 @@ struct Sensor {
     width: usize,
     height: usize,
     mosaic: &'static [&'static [u8]],
+    black_level: u16,
+    /// Whether the file says that its camera, a Nikon, blended several exposures into it. LibRaw
+    /// takes such a file as white balanced already.
+    multiple_exposure: bool,
 }
 
 const BAYER: Sensor = Sensor {
     width: WIDTH,
     height: HEIGHT,
     mosaic: &[&[0, 1], &[1, 2]], // RGGB
+    black_level: BLACK_LEVEL,
+    multiple_exposure: false,
 };
 
 /// The 6 by 6 X-Trans mosaic, on a sensor of the 512 pixels a side that LibRaw's method for
@@ -125,18 +133,19 @@ const XTRANS: Sensor = Sensor {
         &[2, 1, 2, 0, 1, 0],
         &[1, 0, 1, 1, 2, 1],
     ],
+    ..BAYER
 };
 
 /// A scene as a sensor records it, in 16-bit little-endian samples. Scene value 1 is the
 /// white level; a sensor can read somewhat above it.
 fn mosaic_bytes(sensor: &Sensor, scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
-    let range = (WHITE_LEVEL - BLACK_LEVEL) as f32;
+    let range = (WHITE_LEVEL - sensor.black_level) as f32;
     let mut bytes = Vec::with_capacity(sensor.width * sensor.height * 2);
     for y in 0..sensor.height {
         let row = sensor.mosaic[y % sensor.mosaic.len()];
         for x in 0..sensor.width {
             let channel = row[x % row.len()] as usize;
-            let level = scene(x, y)[channel] * range + BLACK_LEVEL as f32;
+            let level = scene(x, y)[channel] * range + sensor.black_level as f32;
             bytes.extend_from_slice(&(level.round() as u16).to_le_bytes());
         }
     }
@@ -184,6 +193,11 @@ fn raw_dng_of(sensor: &Sensor, scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<
     let pattern = sensor.mosaic.concat();
     let repeat = [sensor.mosaic.len() as u16, sensor.mosaic[0].len() as u16];
     let (width, height, count) = (sensor.width, sensor.height, pattern.len() as u32);
+    let (make, as_shot_neutral) = if sensor.multiple_exposure {
+        ("NIKON CORPORATION", [500, 800, 700])
+    } else {
+        ("Reversal", [500, 1000, 700])
+    };
     let mut tags = vec![
         long(254, 0), // NewSubfileType: main image
         shorts(256, &[width as u16]),
@@ -191,7 +205,7 @@ fn raw_dng_of(sensor: &Sensor, scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<
         shorts(258, &[16]),    // BitsPerSample
         shorts(259, &[1]),     // Compression: none
         shorts(262, &[32803]), // PhotometricInterpretation: CFA
-        ascii(271, "Reversal"),
+        ascii(271, make),
         ascii(272, "Test Sensor"),
         long(273, HEADER_LEN as u32), // StripOffsets: pixels follow the header
         shorts(274, &[1]),            // Orientation: as stored
@@ -204,24 +218,28 @@ fn raw_dng_of(sensor: &Sensor, scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<
         tag(50706, 1, 4, vec![1, 4, 0, 0]),   // DNGVersion
         tag(50707, 1, 4, vec![1, 1, 0, 0]),   // DNGBackwardVersion
         ascii(50708, "Reversal Test Sensor"), // UniqueCameraModel
-        shorts(50714, &[BLACK_LEVEL]),        // BlackLevel
+        shorts(50714, &[sensor.black_level]), // BlackLevel
         shorts(50717, &[WHITE_LEVEL]),        // WhiteLevel
         thousandths(
             50721, // ColorMatrix1: XYZ to camera
             10,
             &[900, -300, -100, -400, 1200, 200, -100, 200, 600],
         ),
-        thousandths(50728, 5, &[500, 1000, 700]), // AsShotNeutral
-        shorts(50778, &[21]),                     // CalibrationIlluminant1: D65
+        thousandths(50728, 5, &as_shot_neutral), // AsShotNeutral
+        shorts(50778, &[21]),                    // CalibrationIlluminant1: D65
     ];
     // How the camera exposed it, where cameras record it: in an EXIF IFD after the main one.
-    let exif = [
+    let mut exif = vec![
         thousandths(33434, 5, &[250]),   // ExposureTime: 1/4 s
         thousandths(33437, 5, &[8000]),  // FNumber: f/8
         shorts(34855, &[200]),           // ISO
         ascii(36867, TAKEN),             // DateTimeOriginal
         thousandths(37386, 5, &[60000]), // FocalLength: 60 mm
     ];
+    if sensor.multiple_exposure {
+        let note = nikon_multiple_exposure_note();
+        exif.push(tag(37500, 7, note.len() as u32, note)); // MakerNote
+    }
     let ifd_offset = HEADER_LEN + pixels.len();
     tags.push(long(34665, 0)); // ExifIFD, placed once the main IFD's size is known
     tags.sort_by_key(|t| t.0);
@@ -235,6 +253,20 @@ fn raw_dng_of(sensor: &Sensor, scene: impl Fn(usize, usize) -> [f32; 3]) -> Vec<
     file.extend_from_slice(&ifd(&tags, ifd_offset));
     file.extend_from_slice(&ifd(&exif, exif_offset));
     file
+}
+
+/// A Nikon's MakerNote with one tag, MultiExposure: version, mode 1 for a multiple exposure, number
+/// of shots and automatic gain. After its name comes a TIFF file of its own.
+fn nikon_multiple_exposure_note() -> Vec<u8> {
+    const HEADER_LEN: u32 = 8;
+    let mut value = b"0100".to_vec();
+    [1u32, 2, 1]
+        .iter()
+        .for_each(|v| value.extend_from_slice(&v.to_le_bytes()));
+    let mut note = b"Nikon\0\x02\x10\0\0II*\0".to_vec();
+    note.extend_from_slice(&HEADER_LEN.to_le_bytes());
+    note.extend_from_slice(&ifd(&[tag(0xb0, 7, 16, value)], HEADER_LEN as usize));
+    note
 }
 
 /// One IFD that starts at `offset` in the file, with the values too long to fit in its entries
@@ -385,6 +417,25 @@ fn clipped_sensor_values_stop_at_white_and_leave_the_other_channels_alone() {
     }
 }
 
+/// LibRaw divides the gains of a multiple exposure by the camera's white balance, on top of what it
+/// was asked to do. The balance is undone as it was applied, so nothing of either is left.
+#[test]
+fn a_multiple_exposure_comes_out_as_the_sensor_recorded_it() {
+    let dir = TempDir::new("decode-multiple-exposure");
+    let camera = Sensor {
+        multiple_exposure: true,
+        ..BAYER
+    };
+    let flat: [f32; 3] = [0.8, 0.5, 0.25];
+    let path = dir.write("twice.dng", &raw_dng_of(&camera, |_, _| flat));
+    let scan = decode(&path).unwrap();
+    for x in (PATCH_MARGIN..WIDTH - PATCH_MARGIN).step_by(7) {
+        for y in [HEIGHT / 2, HEIGHT / 2 + 1] {
+            assert_close(scan.get(x, y), flat, TOLERANCE, &format!("at ({x}, {y})"));
+        }
+    }
+}
+
 /// Fine detail on film: a strip of clear film along the left edge, and beside it concentric ripples
 /// from 0.05 to 0.95 of its light, tightening toward the corners.
 fn ripples(sensor: &Sensor, x: usize, y: usize) -> f32 {
@@ -461,12 +512,20 @@ fn fine_detail_from_an_xtrans_sensor_comes_out_as_one_pass_demosaics_it() {
 #[test]
 fn an_orange_mask_costs_no_fine_detail() {
     let dir = TempDir::new("decode-mask");
-    for sensor in [&BAYER, &XTRANS] {
+    let high_black = Sensor {
+        black_level: HIGH_BLACK_LEVEL,
+        ..BAYER
+    };
+    for (name, sensor) in [
+        ("Bayer", &BAYER),
+        ("X-Trans", &XTRANS),
+        ("high black", &high_black),
+    ] {
         let [gray, orange] =
             [GRAY_BASE, FILM_BASE].map(|base| ripples_mean_error(&dir, sensor, base));
         assert!(
             (orange - gray).abs() < 0.1 * gray,
-            "mean error {orange} with a mask, {gray} without"
+            "{name}: mean error {orange} with a mask, {gray} without"
         );
     }
 }
