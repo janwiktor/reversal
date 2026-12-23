@@ -142,9 +142,11 @@ struct IParams {
     is_foveon: c_uint,
     colors: c_int,
     filters: c_uint,
+    /// The channel of each pixel in an X-Trans mosaic, by row: 0 red, 1 green, 2 blue.
+    xtrans: [[c_char; 6]; 6],
 }
 
-/// `LIBRAW_XTRANS`: what `filters` holds for a sensor with the 6 by 6 X-Trans mosaic.
+/// `LIBRAW_XTRANS`: what `filters` holds for any mosaic of 6 by 6, which is X-Trans in practice.
 const FILTERS_XTRANS: c_uint = 9;
 
 /// LibRaw's demosaic setting for a mosaic. Its numbers name methods for Bayer sensors: 3 is
@@ -168,28 +170,29 @@ struct MosaicBlock {
     counts: [u32; 3],
 }
 
-/// The block of a mosaic, from LibRaw's `colors` and `filters`: about the size of the analysis
-/// image's pixels, so that a film base is found in both alike. `None` for a file without a
-/// mosaic, whose colors are complete already, and for the odd ones of a few old cameras.
-fn mosaic_block(colors: c_int, filters: c_uint) -> Option<MosaicBlock> {
+/// The block of a mosaic, from LibRaw's `colors`, `filters` and `xtrans`: about the size of the
+/// analysis image's pixels, so that a film base is found in both alike. `None` for a file without
+/// a mosaic, whose colors are complete already, and for any mosaic but Bayer and X-Trans.
+fn mosaic_block(colors: c_int, filters: c_uint, xtrans: &[[c_char; 6]; 6]) -> Option<MosaicBlock> {
     if colors != 3 {
         return None;
     }
     if filters == FILTERS_XTRANS {
-        return Some(MosaicBlock {
-            side: 6,
-            counts: [8, 20, 8],
-        });
+        let counts = [0, 1, 2].map(|c| xtrans.iter().flatten().filter(|&&p| p == c).count() as u32);
+        return (counts == [8, 20, 8]).then_some(MosaicBlock { side: 6, counts });
     }
     // Two bits for each pixel of 8 rows by 2: 0 red, 1 or 3 green, 2 blue. A Bayer mosaic
-    // repeats every two rows, so its four bytes are alike.
+    // repeats every two rows, so its four bytes are alike, and its greens stand corner to corner.
     let square = filters & 0xff;
-    let mut counts = [0; 3];
-    for i in 0..4 {
-        counts[[0, 1, 2, 1][(square >> (2 * i) & 3) as usize]] += 4;
-    }
-    (filters == square * 0x0101_0101 && counts == [4, 8, 4])
-        .then_some(MosaicBlock { side: 4, counts })
+    let [a, b, c, d] = [0, 2, 4, 6].map(|bit| [0, 1, 2, 1][(square >> bit & 3) as usize]);
+    let is_bayer = matches!(
+        [a, b, c, d],
+        [0, 1, 1, 2] | [2, 1, 1, 0] | [1, 0, 2, 1] | [1, 2, 0, 1]
+    );
+    (filters == square * 0x0101_0101 && is_bayer).then_some(MosaicBlock {
+        side: 4,
+        counts: [4, 8, 4],
+    })
 }
 
 /// The mean of each channel over whole blocks of a mosaic, with `white` at 1: a small picture of
@@ -219,17 +222,17 @@ fn block_means(mosaic: &[[u16; 4]], width: usize, white: u16, block: &MosaicBloc
     means
 }
 
-/// Gains for the channels of the mosaic in an unpacked file, under which its film base is gray,
-/// or 1 for each where there is no mosaic to balance.
+/// Gains for the channels of the mosaic in an unpacked file, under which its film base is gray.
+/// `None` where there is no mosaic to balance.
 ///
 /// # Safety
 /// `lr` is a LibRaw handle with a file unpacked.
-unsafe fn film_base_gains(lr: *mut c_void) -> Result<[f32; 3], DecodeError> {
+unsafe fn film_base_gains(lr: *mut c_void) -> Result<Option<[f32; 3]>, DecodeError> {
     let block = libraw_get_iparams(lr)
         .as_ref()
-        .and_then(|p| mosaic_block(p.colors, p.filters));
+        .and_then(|p| mosaic_block(p.colors, p.filters, &p.xtrans));
     let Some(block) = block else {
-        return Ok([1.0; 3]);
+        return Ok(None);
     };
     // Processing starts over from the unpacked file, so this copy changes nothing in it, and it
     // takes the memory that processing uses for its own.
@@ -240,11 +243,11 @@ unsafe fn film_base_gains(lr: *mut c_void) -> Result<[f32; 3], DecodeError> {
     let (w, h) = (size(libraw_get_iwidth(lr)), size(libraw_get_iheight(lr)));
     let white = u16::try_from(libraw_get_color_maximum(lr)).unwrap_or(0);
     if image.is_null() || white == 0 || w < block.side || h < block.side {
-        return Ok([1.0; 3]);
+        return Ok(None);
     }
     let mosaic = std::slice::from_raw_parts(image, w * h);
     let means = block_means(mosaic, w, white, &block);
-    Ok(invert::demosaic_gains(&means))
+    Ok(Some(invert::demosaic_gains(&means)))
 }
 
 #[link(name = "raw")]
@@ -274,6 +277,7 @@ extern "C" {
     fn libraw_get_iheight(lr: *mut c_void) -> c_int;
     fn libraw_get_iwidth(lr: *mut c_void) -> c_int;
     fn libraw_get_color_maximum(lr: *mut c_void) -> c_int;
+    fn libraw_get_pre_mul(lr: *mut c_void, index: c_int) -> c_float;
 }
 
 #[derive(Debug)]
@@ -472,16 +476,26 @@ pub fn decode_with_shot(path: &Path) -> Result<(Rgb32, Shot), DecodeError> {
         // A demosaic takes detail in one channel as a guide to the others, and the orange mask
         // leaves them far apart, so it works on channels that are level at the film base.
         let gains = film_base_gains(lr)?;
-        for (i, c) in (0..).zip([0, 1, 2, 1]) {
-            libraw_set_user_mul(lr, i, gains[c]);
+        // The fourth is a Bayer mosaic's second green: at 0 it follows the first.
+        let [r, g, b] = gains.unwrap_or([1.0; 3]);
+        let second_green = if gains.is_some() { 0.0 } else { 1.0 };
+        for (i, gain) in (0..).zip([r, g, b, second_green]) {
+            libraw_set_user_mul(lr, i, gain);
         }
-        let largest_gain = gains.into_iter().fold(0.0, f32::max);
-        if gains != [1.0; 3] {
-            // Still no rebuilding: this scales by the largest gain, so that none is above 1 and
-            // nothing clips that the sensor recorded.
+        if gains.is_some() {
+            // Still no rebuilding: this scales the gains so that the largest is 1, and nothing
+            // clips that the sensor recorded. A sensor can read a little above its white, by up to
+            // 3.4% on the scans tested. Such a sample clips before the demosaic in the channel
+            // with the largest gain, and after it in the others.
             libraw_set_highlight(lr, 1);
         }
         check(libraw_dcraw_process(lr), "process")?;
+        // What to undo is what LibRaw applied: for a multiple exposure of some cameras it also
+        // divides by the camera's own white balance.
+        let undo = match gains {
+            Some(_) => [0, 1, 2].map(|c| 1.0 / libraw_get_pre_mul(lr, c)),
+            None => [1.0; 3],
+        };
         let mut err = 0;
         let img = libraw_dcraw_make_mem_image(lr, &mut err);
         // The image is a copy of its own, so LibRaw's buffers can go before ours is made. Kept
@@ -506,8 +520,7 @@ pub fn decode_with_shot(path: &Path) -> Result<(Rgb32, Shot), DecodeError> {
             )))
         } else {
             let samples = std::slice::from_raw_parts((*img).data.as_ptr() as *const u16, w * h * 3);
-            // Interpolated values can pass white in a channel that was scaled down.
-            let undo = gains.map(|g| largest_gain / g);
+            // A channel that was scaled down can pass white, where the sensor or the demosaic did.
             let mut data = vec![0.0; samples.len()];
             for_each_part(&mut data, 3, |start, part| {
                 let from = samples[start..].as_chunks::<3>().0;
@@ -555,8 +568,11 @@ mod tests {
         assert!(!starts_as_crw(b"II\x1a\0"));
     }
 
+    /// What LibRaw leaves in `xtrans` for a sensor that isn't X-Trans.
+    const NO_MAP: [[c_char; 6]; 6] = [[0; 6]; 6];
+
     #[test]
-    fn only_a_full_mosaic_of_three_colors_is_balanced() {
+    fn only_a_bayer_or_xtrans_mosaic_is_balanced() {
         // The four ways a Bayer mosaic can start, with the second green as 1 or as 3.
         for filters in [
             0x9494_9494,
@@ -572,20 +588,39 @@ mod tests {
                 side: 4,
                 counts: [4, 8, 4],
             };
-            assert_eq!(mosaic_block(3, filters), Some(bayer), "{filters:x}");
+            assert_eq!(
+                mosaic_block(3, filters, &NO_MAP),
+                Some(bayer),
+                "{filters:x}"
+            );
         }
-        assert_eq!(mosaic_block(3, FILTERS_XTRANS).unwrap().counts, [8, 20, 8]);
+        let mut xtrans = [
+            [1, 2, 1, 1, 0, 1],
+            [0, 1, 0, 2, 1, 2],
+            [1, 2, 1, 1, 0, 1],
+            [1, 0, 1, 1, 2, 1],
+            [2, 1, 2, 0, 1, 0],
+            [1, 0, 1, 1, 2, 1],
+        ];
+        let block = mosaic_block(3, FILTERS_XTRANS, &xtrans).unwrap();
+        assert_eq!((block.side, block.counts), (6, [8, 20, 8]));
+        // LibRaw calls any mosaic of 6 by 6 X-Trans, such as this one with a red pixel for a blue.
+        xtrans[0][1] = 0;
+        assert_eq!(mosaic_block(3, FILTERS_XTRANS, &xtrans), None);
         // No mosaic, as in a linear DNG, a mosaic of 16 by 16, one with rows of its own, one with
-        // too much red, and four colors.
+        // too much red, two with greens side by side and above each other, and four colors.
         for (colors, filters) in [
             (3, 0),
             (3, 1),
             (3, 0x9494_9461),
             (3, 0x8484_8484),
+            (3, 0x5858_5858),
+            (3, 0x6464_6464),
             (4, 0xb4b4_b4b4),
             (1, 0),
         ] {
-            assert_eq!(mosaic_block(colors, filters), None, "{colors} {filters:x}");
+            let block = mosaic_block(colors, filters, &NO_MAP);
+            assert_eq!(block, None, "{colors} {filters:x}");
         }
     }
 
@@ -603,7 +638,7 @@ mod tests {
                 px
             })
             .collect();
-        let block = mosaic_block(3, 0xb4b4_b4b4).unwrap();
+        let block = mosaic_block(3, 0xb4b4_b4b4, &NO_MAP).unwrap();
         let means = block_means(&mosaic, width, 1000, &block);
         assert_eq!((means.width, means.height), (2, 2));
         for (i, px) in means.pixels().enumerate() {
