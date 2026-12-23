@@ -94,7 +94,7 @@ Conversion happens in density and writes a scene-linear positive. Film records l
 1. **Decode.** Raw file to linear camera RGB.
 2. **Measure.** Film base and measured area set what the steps below use; see Automatic measurement.
 3. **Density above base.** Per channel, density is the negative log of the signal relative to the film base. This removes the orange mask, and also makes input white balance irrelevant.
-4. **Gray curves.** Per frame, red and blue map onto green density with a one-bend curve through the base, so neutrals stay neutral at every density.
+4. **Gray curves.** Per frame, red and blue map onto green density with a one-bend curve through the base, so neutrals stay neutral at every density. Right beside the base the curve can also step to one side by a little, because on some films the layers don't start together and neutral shadows would come out cyan or blue.
 5. **Crosstalk.** A fixed correction on the red–green and blue–green density differences. Neutrals pass unchanged. It was fitted to frames from 27 cameras and to frames of a color chart.
 6. **Toe.** A small toe shared by all channels, expanded near the base.
 7. **Back to linear.** Exposure anchor and film gamma turn density into scene-linear RGB. A color frame then sets its own black point: half of its darkest light is subtracted from every channel, since film base is black only for a frame with deep shadows. The exposure and color sliders follow as per-channel gains in stops.
