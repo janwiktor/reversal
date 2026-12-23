@@ -30,7 +30,7 @@ use crate::render::{Look, Tone};
 pub const GAMMA_REF: f32 = 0.7;
 /// Version of the conversion model. Bump when the inversion, `BASE_SATURATION`, the
 /// DNG's stored scale or the tone curve change, since old settings then render differently.
-pub const MODEL_VERSION: u32 = 8;
+pub const MODEL_VERSION: u32 = 9;
 /// Built-in saturation (linear, around Rec.2020 luminance). Fitted together with `CROSSTALK`,
 /// which adds chroma of its own.
 pub const BASE_SATURATION: f32 = 0.97;
@@ -79,6 +79,23 @@ const GRAY_MIN_BIN_PIXELS: usize = 40;
 /// Bins count equally: each density range is its own evidence for gray, however many
 /// pixels of it a scene happens to contain.
 const GRAY_BIN_WEIGHT: f32 = 0.25;
+/// Right beside the base, red density starts later than green's and blue's earlier on some films,
+/// so a curve may also step to one side there. The step is complete to 95% at three times this
+/// green density, the first the fit sees.
+const GRAY_STEP_DENSITY: f32 = 0.05;
+/// Past this green density the step is complete, for all it matters to a color.
+const GRAY_STEP_REACH: f32 = 8.0 * GRAY_STEP_DENSITY;
+/// Pull of the step toward none.
+const GRAY_STEP_PULL: f32 = 0.03;
+/// How far the red and the blue curve may step, in density. Free to step either way, the fit made
+/// color worse on 18 of 23 frames from one camera.
+const GRAY_STEP_RANGES: [[f32; 2]; 2] = [[-0.04, 0.0], [0.0, 0.04]];
+/// The least a curve with a step rises at the base. A flatter one would turn grain in the deepest
+/// shadows into large differences in color, and a falling one couldn't be inverted.
+const GRAY_STEP_MIN_SLOPE: f32 = 0.2;
+/// Rounds at the end of the search that fit the step. From the first round on, it can lead the
+/// search away from gray, as on a scan made with light filtered against the orange mask.
+const GRAY_STEP_ROUNDS: usize = 2;
 
 /// Density crosstalk between the dye layers and the sensor, fitted to frames from 27 cameras
 /// and to color charts: fitted without any one camera, it comes out the same. Rows give new
@@ -196,17 +213,26 @@ pub struct Hints {
 }
 
 /// Red or blue density as a function of green density for a neutral:
-/// `D = bend · g² + slope · g` up to `top`, a straight tangent above, through the base.
+/// `D = bend · g² + slope · g + step · (1 − e^(−g / 0.05))` up to `top`, a straight tangent above,
+/// through the base.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct GrayCurve {
     pub bend: f32,
     pub slope: f32,
     pub top: f32,
+    /// How far the curve moves to one side beside the base, in density.
+    #[serde(default)]
+    pub step: f32,
+}
+
+/// Share of a gray curve's step that is done at green density `g`.
+fn step_share(g: f32) -> f32 {
+    1.0 - (-g.max(0.0) / GRAY_STEP_DENSITY).exp()
 }
 
 impl GrayCurve {
     fn value(&self, g: f32) -> f32 {
-        (self.bend * g + self.slope) * g
+        (self.bend * g + self.slope) * g + self.step * step_share(g)
     }
 
     /// Green density of a neutral with density `d` in this channel.
@@ -225,12 +251,68 @@ impl GrayCurve {
         } else if d > end {
             top + (d - end) * rate(1.9 * top)
         } else {
-            // Root of the quadratic, in the form that stays stable as bend → 0.
-            let root = (self.slope * self.slope + 4.0 * self.bend * d)
+            // Past the step, the curve is the quadratic moved by it. Its root, in the form that
+            // stays stable as bend → 0:
+            let moved = (d - self.step).max(0.0);
+            let root = (self.slope * self.slope + 4.0 * self.bend * moved)
                 .max(0.0)
                 .sqrt();
-            2.0 * d / (self.slope + root).max(1e-6)
+            let g = 2.0 * moved / (self.slope + root).max(1e-6);
+            if self.step == 0.0 || g >= GRAY_STEP_REACH {
+                g
+            } else {
+                self.solve_step(d, g).clamp(0.0, top)
+            }
         }
+    }
+
+    /// Green density where the curve reaches `d`, by Newton's method from `g`, its value with the
+    /// step complete. The curve bends one way beside the base, so from there it never overshoots.
+    fn solve_step(&self, d: f32, mut g: f32) -> f32 {
+        for _ in 0..6 {
+            let to_come = self.step * (-g / GRAY_STEP_DENSITY).exp();
+            let over = (self.bend * g + self.slope) * g + self.step - to_come - d;
+            let rise = 2.0 * self.bend * g + self.slope + to_come / GRAY_STEP_DENSITY;
+            g -= over / rise.max(0.5 * GRAY_STEP_MIN_SLOPE);
+        }
+        g
+    }
+}
+
+/// A gray curve ready to turn many densities into equivalent ones: solving its step for every
+/// pixel would make a conversion half as long again, so that part is read from a table.
+struct GrayInverse {
+    curve: GrayCurve,
+    /// Density the table reaches up to; 0 without a step.
+    reach: f32,
+    /// [`GrayCurve::equivalent`] at even steps from 0 to `reach`.
+    table: [f32; Self::CELLS + 1],
+}
+
+impl GrayInverse {
+    const CELLS: usize = 512;
+
+    fn new(curve: GrayCurve) -> Self {
+        let reach = if curve.step == 0.0 {
+            0.0
+        } else {
+            curve.value(curve.top.min(GRAY_STEP_REACH)).max(0.0)
+        };
+        GrayInverse {
+            curve,
+            reach,
+            table: std::array::from_fn(|i| curve.equivalent(reach * i as f32 / Self::CELLS as f32)),
+        }
+    }
+
+    #[inline]
+    fn equivalent(&self, d: f32) -> f32 {
+        if d <= 0.0 || d >= self.reach {
+            return self.curve.equivalent(d);
+        }
+        let at = d / self.reach * Self::CELLS as f32;
+        let i = (at as usize).min(Self::CELLS - 1);
+        self.table[i] + (self.table[i + 1] - self.table[i]) * (at - i as f32)
     }
 }
 
@@ -946,24 +1028,73 @@ fn in_band(px: &[f32; 3], gray: &[GrayCurve; 2], band: f32) -> bool {
     (px[0] - gray[0].value(px[1])).abs() < band && (px[2] - gray[1].value(px[1])).abs() < band
 }
 
-/// Weighted fit of `bend, slope` to (x, y), pulled toward `prior`.
-fn fit_pulled(points: &[(f32, f32)], prior: [f32; 2]) -> [f32; 2] {
-    let w2 = GRAY_BIN_WEIGHT * GRAY_BIN_WEIGHT;
-    let (mut aa, mut ab, mut bb, mut ra, mut rb) = (GRAY_PULL, 0.0, GRAY_PULL, 0.0, 0.0);
-    for &(x, y) in points {
-        let (a, b) = (x * x, x);
-        let residual = y - (prior[0] * a + prior[1] * b);
-        aa += w2 * a * a;
-        ab += w2 * a * b;
-        bb += w2 * b * b;
-        ra += w2 * a * residual;
-        rb += w2 * b * residual;
+/// Least-squares weights of `N` terms that add up to a value, each pulled toward 0 by `pull`.
+/// `rows` holds a bin's terms and its value.
+fn fit_pulled<const N: usize>(
+    rows: impl Iterator<Item = ([f32; N], f32)>,
+    pull: [f32; N],
+) -> [f32; N] {
+    let w2 = (GRAY_BIN_WEIGHT * GRAY_BIN_WEIGHT) as f64;
+    let mut normal = [[0.0f64; N]; N];
+    let mut right = [0.0f64; N];
+    for i in 0..N {
+        normal[i][i] = pull[i] as f64;
     }
-    let det = aa * bb - ab * ab;
-    [
-        prior[0] + (bb * ra - ab * rb) / det,
-        prior[1] + (aa * rb - ab * ra) / det,
-    ]
+    for (terms, value) in rows {
+        for i in 0..N {
+            for j in 0..N {
+                normal[i][j] += w2 * terms[i] as f64 * terms[j] as f64;
+            }
+            right[i] += w2 * terms[i] as f64 * value as f64;
+        }
+    }
+    // Gauss-Jordan elimination. The pulls keep every pivot above 0.
+    for i in 0..N {
+        let (pivot, value) = (normal[i], right[i]);
+        for r in (0..N).filter(|&r| r != i) {
+            let factor = normal[r][i] / pivot[i];
+            for (cell, p) in normal[r].iter_mut().zip(pivot) {
+                *cell -= factor * p;
+            }
+            right[r] -= factor * value;
+        }
+    }
+    std::array::from_fn(|i| (right[i] / normal[i][i]) as f32)
+}
+
+/// One layer's gray curve through `points` of green density and its own, pulled toward `start`
+/// (bend, slope). With `step_range`, the curve may also step beside the base, that far.
+fn fit_curve(points: &[(f32, f32)], start: [f32; 2], step_range: Option<[f32; 2]>) -> GrayCurve {
+    let off_start = |g: f32, d: f32| d - (start[0] * g + start[1]) * g;
+    let with_step = |step: f32| {
+        let rows = points
+            .iter()
+            .map(|&(g, d)| ([g * g, g], off_start(g, d) - step * step_share(g)));
+        let [bend, slope] = fit_pulled(rows, [GRAY_PULL; 2]);
+        GrayCurve {
+            bend: start[0] + bend,
+            slope: start[1] + slope,
+            top: 1.0,
+            step,
+        }
+    };
+    let plain = with_step(0.0);
+    let Some([low, high]) = step_range else {
+        return plain;
+    };
+    let rows = points
+        .iter()
+        .map(|&(g, d)| ([g * g, g, step_share(g)], off_start(g, d)));
+    let [_, _, step] = fit_pulled(rows, [GRAY_PULL, GRAY_PULL, GRAY_STEP_PULL]);
+    let stepped = with_step(step.clamp(low, high));
+    let rise = |c: &GrayCurve| c.slope + c.step / GRAY_STEP_DENSITY;
+    if rise(&stepped) >= GRAY_STEP_MIN_SLOPE {
+        return stepped;
+    }
+    // The fitted slope, and so the rise at the base, is linear in the step: take the share of it
+    // that leaves the curve just steep enough.
+    let share = (rise(&plain) - GRAY_STEP_MIN_SLOPE) / (rise(&plain) - rise(&stepped));
+    with_step(stepped.step * share.max(0.0))
 }
 
 /// Gray curves of one frame from density-above-base pixels, without any reference: repeatedly
@@ -974,13 +1105,13 @@ fn fit_gray(density: &[[f32; 3]]) -> [GrayCurve; 2] {
         .filter(|p| p[1] > GRAY_MIN_DENSITY)
         .copied()
         .collect();
-    let curve = |c: [f32; 2], top: f32| GrayCurve {
-        bend: c[0],
-        slope: c[1],
-        top,
-    };
-    let mut gray = GRAY_PRIOR.map(|c| curve(c, 1.0));
-    for band in GRAY_BANDS {
+    let mut gray = GRAY_PRIOR.map(|[bend, slope]| GrayCurve {
+        bend,
+        slope,
+        top: 1.0,
+        step: 0.0,
+    });
+    for (round, band) in GRAY_BANDS.into_iter().enumerate() {
         let mut bins = vec![Vec::new(); GRAY_BIN_EDGES.len() - 1];
         for p in dense.iter().filter(|p| in_band(p, &gray, band)) {
             let i = GRAY_BIN_EDGES.partition_point(|&e| e <= p[1]);
@@ -997,10 +1128,12 @@ fn fit_gray(density: &[[f32; 3]]) -> [GrayCurve; 2] {
             break;
         }
         let points = |c: usize| medians.iter().map(|m| (m[1], m[c])).collect::<Vec<_>>();
-        gray = [
-            curve(fit_pulled(&points(0), GRAY_PRIOR[0]), 1.0),
-            curve(fit_pulled(&points(2), GRAY_PRIOR[1]), 1.0),
-        ];
+        let stepping = round + GRAY_STEP_ROUNDS >= GRAY_BANDS.len();
+        let fit = |layer: usize, c: usize| {
+            let range = stepping.then_some(GRAY_STEP_RANGES[layer]);
+            fit_curve(&points(c), GRAY_PRIOR[layer], range)
+        };
+        gray = [fit(0, 0), fit(1, 2)];
     }
     let band = GRAY_BANDS[GRAY_BANDS.len() - 1];
     let mut near: Vec<f32> = dense
@@ -1020,7 +1153,7 @@ fn fit_gray(density: &[[f32; 3]]) -> [GrayCurve; 2] {
 
 /// `E` of a density-above-base pixel: gray curves, then crosstalk.
 #[inline]
-fn equivalent_density(d: [f32; 3], gray: &[GrayCurve; 2]) -> [f32; 3] {
+fn equivalent_density(d: [f32; 3], gray: &[GrayInverse; 2]) -> [f32; 3] {
     let green = d[1];
     let x = gray[0].equivalent(d[0]) - green;
     let y = gray[1].equivalent(d[2]) - green;
@@ -1035,10 +1168,11 @@ fn equivalent_density(d: [f32; 3], gray: &[GrayCurve; 2]) -> [f32; 3] {
 /// Exposure from the highlights and the scene average together: highlights alone misjudge
 /// frames with small bright lights, the average alone misjudges low-key frames.
 fn fit_anchor(density: &[[f32; 3]], gray: &[GrayCurve; 2]) -> f32 {
+    let gray = gray.map(GrayInverse::new);
     anchor_of(
         density
             .iter()
-            .map(|&d| (equivalent_density(d, gray)[1], d[1])),
+            .map(|&d| (equivalent_density(d, &gray)[1], d[1])),
         ANCHOR_OFFSET_COLOR,
     )
 }
@@ -1046,10 +1180,11 @@ fn fit_anchor(density: &[[f32; 3]], gray: &[GrayCurve; 2]) -> f32 {
 /// Light of a color frame's darkest picture, with the anchor's at 1: of a low percentile of E_g,
 /// so that a few stray pixels don't set it.
 fn fit_black(density: &[[f32; 3]], gray: &[GrayCurve; 2], anchor: f32) -> f32 {
+    let gray = gray.map(GrayInverse::new);
     let mut e: Vec<f32> = density
         .iter()
         .filter(|d| d[1] > BARE_FILM_DENSITY)
-        .map(|&d| equivalent_density(d, gray)[1])
+        .map(|&d| equivalent_density(d, &gray)[1])
         .collect();
     if e.is_empty() {
         return 0.0;
@@ -1100,6 +1235,7 @@ const SILVER_GRAY: [GrayCurve; 2] = [GrayCurve {
     bend: 0.0,
     slope: 1.0,
     top: 1.0,
+    step: 0.0,
 }; 2];
 
 /// How much each channel counts in a black and white density: in proportion to the light it
@@ -1443,7 +1579,7 @@ pub fn differs_from_roll(frame_base: [f32; 3], roll: [f32; 3]) -> bool {
 /// comes out the same in all three channels, with only exposure applied.
 #[inline]
 pub fn positive(rgb: [f32; 3], e: &Estimate, a: &Adjust) -> [f32; 3] {
-    positive_with(rgb, e, gains_ev(e.film, a), silver_weights(e.base_rgb))
+    positive_with(rgb, e, &FrameConstants::new(e, a))
 }
 
 /// Per-channel gains in stops from the sliders, as a film type takes them: black and white takes
@@ -1455,9 +1591,26 @@ fn gains_ev(film: Film, a: &Adjust) -> [f32; 3] {
     }
 }
 
+/// What converting a pixel needs that is the same for the whole frame.
+struct FrameConstants {
+    gains_ev: [f32; 3],
+    silver_weights: [f32; 3],
+    gray: [GrayInverse; 2],
+}
+
+impl FrameConstants {
+    fn new(e: &Estimate, a: &Adjust) -> Self {
+        FrameConstants {
+            gains_ev: gains_ev(e.film, a),
+            silver_weights: silver_weights(e.base_rgb),
+            gray: e.gray.map(GrayInverse::new),
+        }
+    }
+}
+
 /// [`positive`] with its per-frame constants already worked out, for converting whole images.
 #[inline]
-fn positive_with(rgb: [f32; 3], e: &Estimate, gains_ev: [f32; 3], weights: [f32; 3]) -> [f32; 3] {
+fn positive_with(rgb: [f32; 3], e: &Estimate, frame: &FrameConstants) -> [f32; 3] {
     let d = [0, 1, 2].map(|c| density_above_base(rgb[c], e.base_rgb[c]));
     // The black point comes off before the sliders' gains, so they keep black where it is. The
     // anchor's light stays at 1.
@@ -1467,10 +1620,10 @@ fn positive_with(rgb: [f32; 3], e: &Estimate, gains_ev: [f32; 3], weights: [f32;
     };
     match e.film {
         Film::Color => {
-            let eq = equivalent_density(d, &e.gray);
-            [0, 1, 2].map(|c| linear(eq[c], gains_ev[c]))
+            let eq = equivalent_density(d, &frame.gray);
+            [0, 1, 2].map(|c| linear(eq[c], frame.gains_ev[c]))
         }
-        Film::Bw => [linear(silver_density(d, weights), gains_ev[1]); 3],
+        Film::Bw => [linear(silver_density(d, frame.silver_weights), frame.gains_ev[1]); 3],
     }
 }
 
@@ -1553,13 +1706,10 @@ fn finished(mut img: Rgb32, s: &Settings, negative: bool) -> Rgb32 {
         });
     } else {
         let gain = a.saturation_gain();
-        let (gains, weights) = (
-            gains_ev(s.estimate.film, a),
-            silver_weights(s.estimate.base_rgb),
-        );
+        let frame = FrameConstants::new(&s.estimate, a);
         for_each_part(&mut img.data, 3, |_, part| {
             for px in part.as_chunks_mut::<3>().0 {
-                *px = saturate(positive_with(*px, &s.estimate, gains, weights), gain);
+                *px = saturate(positive_with(*px, &s.estimate, &frame), gain);
             }
         });
     }
@@ -1652,11 +1802,25 @@ mod tests {
             bend: -0.15,
             slope: 0.9,
             top: 1.2,
+            step: 0.0,
         },
         GrayCurve {
             bend: 0.25,
             slope: 0.85,
             top: 1.2,
+            step: 0.0,
+        },
+    ];
+
+    /// A film whose red starts late and whose blue starts early beside the base.
+    const STEPPED: [GrayCurve; 2] = [
+        GrayCurve {
+            step: -0.03,
+            ..CURVES[0]
+        },
+        GrayCurve {
+            step: 0.03,
+            ..CURVES[1]
         },
     ];
 
@@ -1757,12 +1921,9 @@ mod tests {
             let straight = scan.straighten(a.straighten);
             let pixels = a.crop.unwrap_or(NRect::FULL);
             let mut copied = straight.crop(pixels.to_pixels(straight.width, straight.height));
-            let (gains, weights) = (gains_ev(Film::Color, a), silver_weights(BASE));
+            let frame = FrameConstants::new(&s.estimate, a);
             for px in copied.data.as_chunks_mut::<3>().0 {
-                *px = saturate(
-                    positive_with(*px, &s.estimate, gains, weights),
-                    a.saturation_gain(),
-                );
+                *px = saturate(positive_with(*px, &s.estimate, &frame), a.saturation_gain());
             }
             if a.flip_h {
                 copied = copied.flip_h();
@@ -1949,7 +2110,13 @@ mod tests {
 
     #[test]
     fn gray_curve_inverts_and_continues_past_its_ends() {
-        for curve in CURVES {
+        // The last one rises from the base as little as a fit allows.
+        let flattest = GrayCurve {
+            slope: 1.0,
+            step: -0.04,
+            ..CURVES[0]
+        };
+        for curve in CURVES.into_iter().chain(STEPPED).chain([flattest]) {
             let end = curve.value(curve.top);
             for i in 1..=20 {
                 let g = curve.top * i as f32 / 20.0;
@@ -1961,13 +2128,29 @@ mod tests {
             assert!(samples.windows(2).all(|w| w[1] > w[0]));
             assert!(curve.equivalent(end + 0.5) > curve.top);
             assert!(curve.equivalent(-0.1) < 0.0);
+            // No jump at the base, where the deepest shadows are.
+            assert!(curve.equivalent(0.0).abs() < 1e-4);
+            assert!(curve.equivalent(1e-4).abs() < 1e-3);
         }
         let straight = GrayCurve {
             bend: 0.0,
             slope: 0.8,
             top: 1.0,
+            step: 0.0,
         };
         assert!((straight.equivalent(0.4) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_table_for_whole_images_gives_what_the_curve_does() {
+        for curve in CURVES.into_iter().chain(STEPPED) {
+            let inverse = GrayInverse::new(curve);
+            for i in -200..2000 {
+                let d = i as f32 * 0.001;
+                let (got, want) = (inverse.equivalent(d), curve.equivalent(d));
+                assert!((got - want).abs() < 5e-5, "{got} for {want} at {d}");
+            }
+        }
     }
 
     #[test]
@@ -1976,6 +2159,7 @@ mod tests {
             bend: -0.6,
             slope: 0.9,
             top: 1.2,
+            step: 0.0,
         };
         let samples: Vec<f32> = (0..=100)
             .map(|i| curve.equivalent(i as f32 * 0.02))
@@ -2245,6 +2429,7 @@ mod tests {
             bend,
             slope,
             top: 1.2,
+            step: 0.0,
         });
         let scene: Vec<_> = (0..8000)
             .map(|i| neutral(0.15 + 1.05 * (i % 100) as f32 / 100.0, &film))
@@ -2260,6 +2445,107 @@ mod tests {
         }
     }
 
+    /// Grays of a film with these curves, from 0.15 to 1.2 above the base.
+    fn gray_scene(film: &[GrayCurve; 2]) -> Vec<[f32; 3]> {
+        (0..8000)
+            .map(|i| neutral(0.15 + 1.05 * (i % 100) as f32 / 100.0, film))
+            .collect()
+    }
+
+    fn rise_at_base(curve: &GrayCurve) -> f32 {
+        curve.slope + curve.step / GRAY_STEP_DENSITY
+    }
+
+    #[test]
+    fn fit_follows_a_film_that_steps_beside_the_base() {
+        let scene = gray_scene(&STEPPED);
+        let gray = fit_gray(&scene);
+        assert!(gray[0].step < -0.005 && gray[1].step > 0.005, "{gray:?}");
+        for (layer, c) in [(0, 0), (1, 2)] {
+            let points: Vec<_> = scene.iter().map(|p| (p[1], p[c])).collect();
+            let plain = fit_curve(&points, GRAY_PRIOR[layer], None);
+            let miss = |curve: &GrayCurve, g| (curve.value(g) - STEPPED[layer].value(g)).abs();
+            // The pull keeps part of the step out, so the deep shadows come closer to gray than
+            // without one, not all the way.
+            for g in [0.05, 0.1, 0.15, 0.2, 0.3] {
+                let (with, without) = (miss(&gray[layer], g), miss(&plain, g));
+                assert!(with < 0.75 * without, "{with} {without} at {g}");
+            }
+            for g in [0.6, 0.9, 1.1] {
+                assert!(miss(&gray[layer], g) < 0.006, "{:?} at {g}", gray[layer]);
+            }
+        }
+    }
+
+    #[test]
+    fn colored_shadows_do_not_draw_the_step() {
+        // Twice as many shadows as grays, a little cyan: near enough to gray for the search's
+        // first rounds to take them in. A step fitted from there on follows them, and keeps them.
+        let shadows = (0..16000).map(|i| {
+            let d = neutral(0.15 + 0.25 * (i % 100) as f32 / 100.0, &CURVES);
+            [d[0] - 0.07, d[1], d[2] + 0.07]
+        });
+        let gray = fit_gray(
+            &gray_scene(&CURVES)
+                .into_iter()
+                .chain(shadows)
+                .collect::<Vec<_>>(),
+        );
+        for (got, want) in gray.iter().zip(CURVES) {
+            let (got, want) = (got.value(0.2), want.value(0.2));
+            assert!((got - want).abs() < 0.01, "{got} for {want}");
+        }
+    }
+
+    #[test]
+    fn a_curve_saved_without_a_step_has_none() {
+        let saved = r#"{"bend": -0.15, "slope": 0.9, "top": 1.2}"#;
+        let curve: GrayCurve = serde_json::from_str(saved).unwrap();
+        assert_eq!(curve, CURVES[0]);
+    }
+
+    #[test]
+    fn a_step_goes_one_way_and_only_so_far() {
+        // The other way round, red early and blue late: no step.
+        let film = [0, 1].map(|c| GrayCurve {
+            step: -STEPPED[c].step,
+            ..CURVES[c]
+        });
+        for curve in fit_gray(&gray_scene(&film)) {
+            assert_eq!(curve.step, 0.0);
+        }
+        // Three times the largest step.
+        let film = [0, 1].map(|c| GrayCurve {
+            step: 4.0 * STEPPED[c].step,
+            ..CURVES[c]
+        });
+        let [red, blue] = fit_gray(&gray_scene(&film));
+        assert!(red.step >= -0.04 && blue.step <= 0.04, "{red:?} {blue:?}");
+        assert_eq!(blue.step, 0.04);
+    }
+
+    #[test]
+    fn a_step_leaves_the_curve_rising_from_the_base() {
+        // A flat red layer with a large step would fall below 0 beside the base.
+        let film = [
+            GrayCurve {
+                bend: 0.1,
+                slope: 0.6,
+                top: 1.2,
+                step: -0.04,
+            },
+            CURVES[1],
+        ];
+        assert!(rise_at_base(&film[0]) < 0.0);
+        let red = fit_gray(&gray_scene(&film))[0];
+        assert!(red.step < 0.0, "{red:?}");
+        assert!((rise_at_base(&red) - 0.2).abs() < 1e-3, "{red:?}");
+        let samples: Vec<f32> = (0..=200)
+            .map(|i| red.equivalent(i as f32 * 0.0005))
+            .collect();
+        assert!(samples.windows(2).all(|w| w[1] > w[0]));
+    }
+
     #[test]
     fn crosstalk_and_saturation_are_the_fitted_values() {
         // Straight gray curves pass density differences to the correction as they are: here red
@@ -2268,7 +2554,9 @@ mod tests {
             bend: 0.0,
             slope: 1.0,
             top: 2.0,
-        }; 2];
+            step: 0.0,
+        }; 2]
+            .map(GrayInverse::new);
         let (x, y) = (0.1, -0.2);
         // The model's values, written out: a swapped row or a flipped sign changes the result.
         let green = 0.5 + 0.1645 * x - 0.1247 * y;
@@ -2309,6 +2597,7 @@ mod tests {
             let gray = fit_gray(&density);
             assert_eq!([gray[0].bend, gray[0].slope], GRAY_PRIOR[0]);
             assert_eq!([gray[1].bend, gray[1].slope], GRAY_PRIOR[1]);
+            assert_eq!([gray[0].step, gray[1].step], [0.0; 2]);
             assert!(fit_anchor(&density, &gray).is_finite() || density.is_empty());
         }
     }
