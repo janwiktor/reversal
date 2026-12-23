@@ -546,9 +546,10 @@ D \cdot r(\text{top}/20) & D < 0 \\
 For a curve that bends down (`bend < 0`), `top` is limited to 0.9 times its turning point,
 `−slope / (2·bend)`, so the curve stays invertible. Green's equivalent density is its own density.
 
-With a step, the middle case is the root of `f(E) = D`. From `E = 0.4` up the step is complete, so
-the same formula gives it for `D − step`. Below that it takes six rounds of Newton's method from that
-value, worked out once per frame at 512 even steps of `D` and read in between with straight lines.
+With a step, the middle case is the root of `f(E) = D`. From `E = 0.4` up the step counts as
+complete, at `1 − e^(−8)` of it, so the same formula gives the root for `D` less that much. Below
+that, Newton's method finds it from there, kept between bounds that close in on the root. That is
+worked out once per frame, at 512 even steps of `D`, and read in between with straight lines.
 
 **Gray-curve fit (step 4).** Each pass fits `bend` and `slope` for red and blue separately, by least
 squares over the bin medians `(g_i, d_i)`, each weighted by `w = 0.25`, with a ridge penalty
@@ -560,8 +561,10 @@ squares over the bin medians `(g_i, d_i)`, each weighted by `w = 0.25`, with a r
 
 The last two passes also fit `step`, as a third term `step·(1 − e^(−g_i/0.05))` with a penalty of
 0.03 on `step²`. It is then limited to between −0.04 and 0 for red and between 0 and 0.04 for blue,
-and brought closer to 0 where needed, so that the curve's slope at the base, `slope + step/0.05`, is
-at least 0.2. `bend` and `slope` are fitted again with the step fixed at that value.
+and brought closer to 0 where needed, so that the curve's slope is at least 0.2 both at the base,
+where it is `slope + step/0.05`, and past the step, where the step adds nothing. `bend` and `slope`
+are fitted again with the step fixed at that value. In any pass, should `slope` come out under 0.2
+without a step, it is held at 0.2, only `bend` is fitted, and there is no step.
 
 Bin edges are 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2,
 1.3, 1.45 and 1.7. A pass with fewer than 4 bins of at least 40 pixels ends the fit, keeping the
