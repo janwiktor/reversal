@@ -33,6 +33,10 @@ const PATCH_DENSITY: [f32; COLUMNS * ROWS] = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2,
 /// of 1 and more above it, so the gray scale comes out neutral only if the fit follows the frame.
 const NEUTRAL_RED: [f32; 2] = [-0.1, 0.86];
 const NEUTRAL_BLUE: [f32; 2] = [0.12, 0.97];
+/// Film base without a mask, as light as the orange one's red.
+const GRAY_BASE: [f32; 3] = [0.85; 3];
+/// Width of the clear film beside the ripples, in pixels.
+const CLEAR_STRIP: usize = 48;
 /// When the test file says it was taken, as EXIF writes a date and time.
 const TAKEN: &str = "2024:03:09 14:30:05";
 /// Pixels of each patch edge left out of checks: demosaicing blends across patch borders.
@@ -41,14 +45,14 @@ const PATCH_MARGIN: usize = 6;
 /// white balance, gamma or rescaling step in decoding would change.
 const TOLERANCE: f32 = 0.002;
 /// Mean error of AHD on the ripples, and how far a build of LibRaw may differ from it.
-const AHD_MEAN_ERROR: f32 = 0.0123;
-const AHD_ERROR_TOLERANCE: f32 = 0.001;
+const AHD_MEAN_ERROR: f32 = 0.0115;
+const AHD_ERROR_TOLERANCE: f32 = 0.0005;
 /// Mean error of one pass of the X-Trans method on the ripples, and how far a build of LibRaw
-/// may differ from it. Three passes come to 0.0413.
-const XTRANS_ONE_PASS_MEAN_ERROR: f32 = 0.0419;
+/// may differ from it. Three passes come to 0.0423.
+const XTRANS_ONE_PASS_MEAN_ERROR: f32 = 0.0429;
 const XTRANS_ERROR_TOLERANCE: f32 = 0.0003;
 /// Green samples at white in the bright ripples with clipping, and how far that may differ.
-const GREEN_AT_WHITE: i64 = 4874;
+const GREEN_AT_WHITE: i64 = 10602;
 const GREEN_AT_WHITE_TOLERANCE: i64 = 100;
 /// Largest difference when reading back a positive, which isn't demosaiced: a few 16-bit steps.
 const READ_BACK_TOLERANCE: f32 = 4.0 / 65535.0;
@@ -381,28 +385,29 @@ fn clipped_sensor_values_stop_at_white_and_leave_the_other_channels_alone() {
     }
 }
 
-/// Fine detail: concentric ripples in [0.05, 0.95], tightening toward the corners.
-fn ripples(x: usize, y: usize) -> f32 {
-    ripples_on(WIDTH, HEIGHT, x, y)
-}
-
-/// [`ripples`] about the center of a sensor of any size.
-fn ripples_on(width: usize, height: usize, x: usize, y: usize) -> f32 {
+/// Fine detail on film: a strip of clear film along the left edge, and beside it concentric ripples
+/// from 0.05 to 0.95 of its light, tightening toward the corners.
+fn ripples(sensor: &Sensor, x: usize, y: usize) -> f32 {
+    if x < CLEAR_STRIP {
+        return 1.0;
+    }
     let (dx, dy) = (
-        x as f32 - width as f32 / 2.0,
-        y as f32 - height as f32 / 2.0,
+        x as f32 - sensor.width as f32 / 2.0,
+        y as f32 - sensor.height as f32 / 2.0,
     );
     0.5 + 0.45 * ((dx * dx + dy * dy) / 120.0).sin()
 }
 
-/// The mean difference of a decoded scan from the ripples its sensor recorded.
-fn ripples_mean_error(scan: &Rgb32) -> f32 {
-    let (w, h) = (scan.width, scan.height);
+/// The mean difference of the ripples in a decoded scan from those its sensor recorded, on film
+/// that lets `base` through, as a share of that light.
+fn ripples_mean_error(dir: &TempDir, sensor: &Sensor, base: [f32; 3]) -> f32 {
+    let scene = |x, y| base.map(|light| light * ripples(sensor, x, y));
+    let scan = decode(&dir.write("detail.dng", &raw_dng_of(sensor, scene))).unwrap();
     let (mut error, mut samples) = (0.0, 0);
-    for y in PATCH_MARGIN..h - PATCH_MARGIN {
-        for x in PATCH_MARGIN..w - PATCH_MARGIN {
-            for value in scan.get(x, y) {
-                error += (value - ripples_on(w, h, x, y)).abs();
+    for y in PATCH_MARGIN..sensor.height - PATCH_MARGIN {
+        for x in CLEAR_STRIP + PATCH_MARGIN..sensor.width - PATCH_MARGIN {
+            for (value, light) in scan.get(x, y).into_iter().zip(base) {
+                error += (value / light - ripples(sensor, x, y)).abs();
                 samples += 1;
             }
         }
@@ -415,8 +420,7 @@ fn ripples_mean_error(scan: &Rgb32) -> f32 {
 #[test]
 fn fine_detail_comes_out_as_ahd_demosaics_it() {
     let dir = TempDir::new("decode-detail");
-    let path = dir.write("detail.dng", &raw_dng(|x, y| [ripples(x, y); 3]));
-    let mean_error = ripples_mean_error(&decode(&path).unwrap());
+    let mean_error = ripples_mean_error(&dir, &BAYER, GRAY_BASE);
     assert!(
         (mean_error - AHD_MEAN_ERROR).abs() < AHD_ERROR_TOLERANCE,
         "mean error {mean_error}"
@@ -443,26 +447,42 @@ fn an_xtrans_scan_decodes_to_linear_camera_rgb_too() {
 #[test]
 fn fine_detail_from_an_xtrans_sensor_comes_out_as_one_pass_demosaics_it() {
     let dir = TempDir::new("decode-xtrans-detail");
-    let scene = |x, y| [ripples_on(XTRANS.width, XTRANS.height, x, y); 3];
-    let path = dir.write("detail.dng", &raw_dng_of(&XTRANS, scene));
-    let mean_error = ripples_mean_error(&decode(&path).unwrap());
+    let mean_error = ripples_mean_error(&dir, &XTRANS, GRAY_BASE);
     assert!(
         (mean_error - XTRANS_ONE_PASS_MEAN_ERROR).abs() < XTRANS_ERROR_TOLERANCE,
         "mean error {mean_error}"
     );
 }
 
-/// Pins highlight clipping where it shows: the rebuilding modes lift values just under white
-/// to white, so more green samples reach it than the measured count.
+/// The orange mask leaves the channels far apart, and a demosaic of them as recorded gets fine
+/// detail wrong where it takes one for a guide to another: 4.5 times the error on the Bayer
+/// sensor here and 2.5 times on the X-Trans one. Level at the film base, detail comes out as well
+/// as from film without a mask, or nearly: X-Trans is 7% off.
+#[test]
+fn an_orange_mask_costs_no_fine_detail() {
+    let dir = TempDir::new("decode-mask");
+    for sensor in [&BAYER, &XTRANS] {
+        let [gray, orange] =
+            [GRAY_BASE, FILM_BASE].map(|base| ripples_mean_error(&dir, sensor, base));
+        assert!(
+            (orange - gray).abs() < 0.1 * gray,
+            "mean error {orange} with a mask, {gray} without"
+        );
+    }
+}
+
+/// Pins what happens to highlights where it shows. The gains of the balance could push recorded
+/// light past white, and more green samples would reach it than the measured count: 13552. Blending
+/// clipped channels with the others would leave only 930 there.
 #[test]
 fn fine_detail_near_white_is_clipped_and_not_rebuilt() {
     let dir = TempDir::new("decode-highlights");
     let scene = |x, y| {
-        let level = ripples(x, y) * 1.6;
-        [level, level * 0.7, level * 0.4]
+        let level = ripples(&BAYER, x, y) * 1.6;
+        [level, level * 0.7, level * 0.4].map(|v| v.min(1.0))
     };
     let scan = decode(&dir.write("highlights.dng", &raw_dng(scene))).unwrap();
-    let at_white = scan.pixels().filter(|px| px[1] >= 1.0).count() as i64;
+    let at_white = scan.pixels().filter(|px| px[1] > 0.9995).count() as i64;
     assert!(
         (at_white - GREEN_AT_WHITE).abs() < GREEN_AT_WHITE_TOLERANCE,
         "{at_white} green samples at white"

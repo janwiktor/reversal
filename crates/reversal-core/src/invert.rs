@@ -146,6 +146,10 @@ const BASE_FLOOR_MIN_PIXELS: usize = 1000;
 /// A frame's base this far from its roll's, as a share in any channel, deserves a look: frames
 /// of a roll scanned alike stayed within 2%, unless something was misread.
 const ROLL_BASE_TOLERANCE: f32 = 0.06;
+/// How far [`demosaic_gains`] sets red and blue from green, at most. Film bases measured so far need
+/// 0.6 to 3.3. A base read far outside that is a mistake, or a light that some channel hardly
+/// sees, where a larger gain would only cost the others precision.
+const DEMOSAIC_GAIN_LIMIT: f32 = 4.0;
 
 /// Film type detection works on cells of this many analysis pixels a side: grain and lens color
 /// fringes average out, scene color doesn't.
@@ -1029,6 +1033,14 @@ fn read_base_with_holder(small: &Rgb32, hints: &Hints) -> (BaseReading, Option<V
         ..detected
     };
     (raised, holder_for(raised.rgb))
+}
+
+/// Gains for the channels of a raw file under which its film base is gray, with green's at 1, from
+/// a small picture of its mosaic: what a demosaic works best on. They're undone after it, so a
+/// base that was misread can cost fine detail but doesn't shift the colors.
+pub fn demosaic_gains(small: &Rgb32) -> [f32; 3] {
+    let base = read_base(small, &Hints::default()).rgb;
+    base.map(|level| (base[1] / level).clamp(1.0 / DEMOSAIC_GAIN_LIMIT, DEMOSAIC_GAIN_LIMIT))
 }
 
 /// Estimate film base, image area, density points and balance from a full-res scan.
@@ -2573,6 +2585,47 @@ mod tests {
         (0..8000)
             .map(|i| neutral(0.15 + 1.05 * (i % 100) as f32 / 100.0, film))
             .collect()
+    }
+
+    #[test]
+    fn demosaic_gains_make_the_film_base_gray() {
+        let scan = scan_in_holder(true);
+        let base = read_base(&scan, &Hints::default()).rgb;
+        let gains = demosaic_gains(&scan);
+        for c in 0..3 {
+            assert!((gains[c] * base[c] - base[1]).abs() < 1e-6, "{gains:?}");
+        }
+        assert!(gains[0] > 1.1 && gains[2] > 1.1, "{gains:?}");
+    }
+
+    #[test]
+    fn demosaic_gains_stay_within_bounds_whatever_the_scan() {
+        let flat = |rgb: [f32; 3]| Rgb32 {
+            width: 60,
+            height: 40,
+            data: rgb.repeat(60 * 40),
+        };
+        for (rgb, gains) in [
+            ([0.5, 0.5, 0.5], [1.0, 1.0, 1.0]),
+            ([0.8, 0.4, 0.2], [0.5, 1.0, 2.0]),
+            // A light that a channel hardly sees, and one that others hardly see.
+            ([0.8, 0.4, 0.01], [0.5, 1.0, 4.0]),
+            ([0.8, 0.01, 0.4], [0.25, 1.0, 0.25]),
+            // Nothing recorded in one channel, in green or in any.
+            ([0.8, 0.4, 0.0], [0.5, 1.0, 4.0]),
+            ([0.8, 0.0, 0.4], [0.25, 1.0, 0.25]),
+            ([0.0; 3], [1.0; 3]),
+        ] {
+            assert_eq!(demosaic_gains(&flat(rgb)), gains, "{rgb:?}");
+        }
+        for (width, height) in [(1, 1), (3, 200)] {
+            let mut tiny = flat([0.8, 0.4, 0.2]);
+            tiny.data.truncate(width * height * 3);
+            (tiny.width, tiny.height) = (width, height);
+            assert!(demosaic_gains(&tiny)
+                .iter()
+                .all(|g| (0.25..=4.0).contains(g)));
+        }
     }
 
     fn rise_at_base(curve: &GrayCurve) -> f32 {
