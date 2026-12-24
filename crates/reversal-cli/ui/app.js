@@ -1077,6 +1077,7 @@ function undo() {
   const history = pendingSetup ?? current.history;
   if (!history.past.length) { cancelSetup(); return; }
   const { before } = history.past.pop();
+  const wasGuess = baseIsGuessed();
   const live = current.settings;
   Object.assign(current, before);
   // A later adjustment can be undone while a film or angle change is pending.
@@ -1085,6 +1086,7 @@ function undo() {
     adj().straighten = live.adjust.straighten;
   }
   changed();
+  if (wasGuess !== baseIsGuessed()) reportFrameBase();
 }
 $("undo").addEventListener("click", undo);
 
@@ -1191,10 +1193,11 @@ async function open(name) {
     attachHistory();
     syncControls();
     await refresh();
+    if (request !== openRequest) return;
     // Open, it has a positive to show in the list. Asked for after the image itself, which
     // the engine then answers first.
     refreshThumb(name);
-    status();
+    reportFrameBase();
   } catch (e) {
     if (request === openRequest) $("message").textContent = `Could not open ${name}: ${e.message}`;
   } finally {
@@ -1236,12 +1239,32 @@ function paintSlider(range) {
   range.style.setProperty("--to", Math.max(at, origin));
 }
 
+const BASE_GUESS = "No clear film detected. Using an estimated film base";
+function baseIsGuessed({ baseFound, settings } = current) {
+  return !baseFound && !settings.hints.base && !settings.hints.base_rgb;
+}
+// When browsing frames, Setup may be closed or scrolled out of view.
+function reportFrameBase() {
+  if (baseIsGuessed()) {
+    const warning = $("base-warning").getBoundingClientRect();
+    const dock = $("dock").getBoundingClientRect();
+    const top = Math.max(dock.top, $("setup-head").getBoundingClientRect().bottom);
+    if (!warning.height || warning.top < top || warning.bottom > dock.bottom) {
+      status(BASE_GUESS);
+      return;
+    }
+  }
+  status();
+}
+
 // What could spoil this frame's conversion stays in view with the controls that fix it.
 function showSetupNote() {
-  const guessing = !current.baseFound && !hints().base && !hints().base_rgb;
-  const note = current.warning ?? (guessing ? "No clear film detected. Draw it with Custom, or take it from other frames with Match film base" : "");
-  $("setup-note").textContent = note;
-  $("setup-note").hidden = !note;
+  const guessing = baseIsGuessed();
+  $("base-warning").hidden = !guessing;
+  if (guessing) $("base-auto").setAttribute("aria-describedby", "base-warning");
+  else $("base-auto").removeAttribute("aria-describedby");
+  $("setup-note").textContent = current.warning ?? "";
+  $("setup-note").hidden = !current.warning;
 }
 
 let syncedFrame = null;  // the frame the controls last showed
@@ -1521,6 +1544,7 @@ $("area-auto").addEventListener("click", () => {
 $("base-auto").addEventListener("click", () => {
   finishDrawing();
   if (current && (hints().base || hints().base_rgb)) setHint("base", null);
+  else if (current && baseIsGuessed()) status(BASE_GUESS);
 });
 $("base-roll").addEventListener("click", openRollFlow);
 for (const film of FILMS) $(`film-${film}`).addEventListener("click", () => setFilm(film));
@@ -2000,7 +2024,7 @@ async function setHint(key, rect) {
   hints()[key] = rect;
   if (key === "base") hints().base_rgb = null;
   return measure(key === "base" ? (rect ? "Custom film base set" : "Film base set to Detect")
-                         : (rect ? "Custom measured area set" : "Measured area set to Center"), true);
+                         : (rect ? "Custom measured area set" : "Measured area set to Center"), key);
 }
 
 // The detected type is no choice at all, so choosing it again goes back to detecting.
@@ -2075,17 +2099,17 @@ function cancelSetup() {
 
 // Measures the frame as it's set now. A later call replaces an earlier one still on its way.
 let latestMeasure = 0, lastMeasure = null;
-function measure(done, clearsWarning = false) {
+function measure(done, changedHint = null) {
   // Every measurement includes the current angle and center size.
   clearTimeout(straightenTimer);
   clearTimeout(areaTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   if (tool === "size") setTool(null);
-  lastMeasure = measureNow(done, clearsWarning);
+  lastMeasure = measureNow(done, changedHint);
   return lastMeasure;
 }
 // True once the frame holds the result, or a newer call has taken over.
-async function measureNow(done, clearsWarning) {
+async function measureNow(done, changedHint) {
   const file = current.file, id = ++latestMeasure;
   const areaBefore = current.settings.estimate.area;
   status("Measuring…");
@@ -2100,13 +2124,15 @@ async function measureNow(done, clearsWarning) {
     current.baseFound = baseFound;
     current.filmDetected = filmDetected;
     current.pendingFilm = null;
-    if (clearsWarning) current.warning = null;
+    if (changedHint) current.warning = null;
     // A crop on the measured area follows it, checked now because the crop may have changed meanwhile.
     if (adj().crop && sameRect(adj().crop, areaBefore)) adj().crop = { ...estimate.area };
     if (tool === "crop" && sameRect(draft, areaBefore)) draft = { ...estimate.area };
+    // Warn on an explicit return to Detect or when another edit loses clear film.
+    const warnBase = baseIsGuessed() && (changedHint === "base" || !baseIsGuessed(pendingSetup.before));
     finishSetup(true);
     if (followBase) draft = baseToAdjust();
-    status(done);
+    status(warnBase ? BASE_GUESS : done);
   } catch (e) {
     if (current?.file !== file || id !== latestMeasure) return true;
     cancelSetup();

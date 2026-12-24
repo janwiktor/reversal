@@ -496,7 +496,8 @@ section h2 { font-size: var(--text); font-weight: 600; margin-bottom: 2px; line-
 /* Equal halves, so the choices of every Setup row line up whatever their words. */
 #setup .seg button { flex: 1 1 0; }
 #roll-state { color: var(--ink-quiet); margin-top: 6px; }
-#setup-note { color: var(--warn); margin-top: 6px; }
+#base-warning, #setup-note { color: var(--warn); }
+#setup-note { margin-top: 6px; }
 /* Black and white has no color to develop. */
 body[data-film="bw"] :is(#color, #modes [data-mode="color"]) { display: none; }
 

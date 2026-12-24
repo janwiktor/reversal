@@ -164,7 +164,7 @@ UI text uses simple, declarative language, explains briefly, and uses establishe
 
 ### Setup
 
-Setup decides how the scan is read. It stays pinned above the development controls and never scrolls away, so a suspect base is visible while you judge color. A frame with no clear film shows a warning there.
+Setup decides how the scan is read. When Detect finds no clear film, a warning under Film base suggests Custom or Match film base. If the warning is out of view when a frame opens, a message over the image says the film base is an estimate. Returning to Detect also shows that message if detection fails. A custom sample or a base from the roll clears the warning.
 
 | Control | Choices |
 | --- | --- |

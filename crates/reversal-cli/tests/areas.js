@@ -173,6 +173,7 @@ for (const editFirst of [false, true]) {
   if (editFirst) draw(0.1, 0.1, 0.3, 0.8);
   const expected = editFirst ? draft : patch;
   await detecting;
+  check($("base-warning").hidden, "A detected patch showed a warning");
   check(sameRect(draft, expected), "Detect lost the starting patch or replaced a drawing");
   key("Escape");
   undo();
@@ -202,3 +203,39 @@ const horizontal = box("draft-box");
 check(edge("nw").top >= box("toolbar").bottom - 1, "Tool bar covered a corner");
 check(hit(horizontal.left + horizontal.width / 4, horizontal.top + 12) === $("draft-box"),
   "A finger on the horizontal strip would resize it instead of moving it");
+
+// The small test scan has no clear film. The warning must be visible without
+// scrolling a phone-height Setup panel, or opening Setup when it's tucked away.
+key("Escape");
+$("dock").style.maxHeight = "248px";
+const warned = () => !$("base-warning").hidden && box("base-warning").height > 0 &&
+  box("base-warning").top >= box("dock").top && box("base-warning").bottom <= box("dock").bottom;
+const warnedOverImage = () => !$("note").hidden && $("note-words").textContent.includes("No clear film");
+await open("b.dng");
+check(!current.baseFound && warned(), "No visible warning on opening a scan without clear film");
+hints().base_rgb = [0.2, 0.3, 0.4];
+syncControls();
+check($("base-warning").hidden, "A roll base left a warning about detection");
+hints().base_rgb = null;
+syncControls();
+await start("base");
+draw(0.1, 0.1, 0.2, 0.8);
+$("tool-done").click();
+await lastMeasure;
+check(hints().base && $("base-warning").hidden, "Custom left a warning about detection");
+$("base-auto").click();
+await lastMeasure;
+check(!hints().base && warned() && warnedOverImage(), "Detect reported success on a guessed film base");
+undo();
+endMotion($("note"), "fade", true);
+check(hints().base && $("base-warning").hidden && !warnedOverImage(), "Undo left a stale warning");
+$("setup").style.display = "none";
+await open("a.dng");
+await open("b.dng");
+endMotion($("note"), "fade", true);
+check(!warnedOverImage(), "Opening a saved custom base warned about detection");
+$("base-auto").click();
+await lastMeasure;
+await open("a.dng");
+await open("b.dng");
+check(warnedOverImage(), "A hidden Setup panel swallowed the warning");
