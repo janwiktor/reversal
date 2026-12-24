@@ -80,7 +80,7 @@
   /* Room around the image, and around what floats over it. */
   --stage-edge: 28px;
   --float-gap: 10px;
-  /* A draft's corner handles, which reach half their size past the frame. */
+  /* A draft's corner handles reach outside the frame, farther on thin samples. */
   --corner-hit: 28px;
   /* The soft edge through which a growing message box uncovers its words. */
   --soft-edge: 28px;
@@ -273,6 +273,12 @@ input[type="range"]:focus-visible { outline: none; --thumb-ring: var(--focus); -
   grid-template-areas: "label . val" "label range range";
   grid-template-columns: auto minmax(0, 1fr) calc(var(--value) * 1.3);
 }
+@media (any-pointer: coarse) {
+  /* Make the whole line above the track editable, clear of the thumb even at +10°. */
+  #geometry .slider { --slider-label-h: calc(var(--hit) - 6px); --slider-track-h: var(--thumb-hit); }
+  #geometry .val { grid-column: 2 / -1; height: var(--hit); align-self: end; }
+  #geometry label { align-self: stretch; }
+}
 #save { grid-area: save; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 10px; }
 .primary { padding: 0 14px; border: 0; border-radius: 4px; height: var(--control-h); background: var(--accent); color: var(--ink-on); font-weight: 500; white-space: nowrap; }
 @media (hover: hover) { .primary:not(:disabled):hover { background: #2a7ae0; } }
@@ -341,6 +347,8 @@ body[data-frames="closed"] { grid-template-columns: 0 minmax(0, 1fr) var(--right
   touch-action: none;
 }
 body[data-draws] #stage { --reach: calc(var(--corner-hit) / 2); }
+/* Samples can be so thin that a handle lies entirely outside the scan. */
+body:is([data-tool="area"], [data-tool="base"]) #stage { --reach: var(--corner-hit); }
 body[data-tool=""] #stage { transition-delay: var(--fade); }
 #view { position: relative; flex: none; -webkit-touch-callout: none; }
 #photo { display: block; width: 100%; height: 100%; -webkit-user-drag: none; }
@@ -392,7 +400,23 @@ body[data-tool="base"] { --draft: var(--base); }
 .draft-h:is(.s, .se, .sw) i { bottom: calc(var(--out-y) - var(--mark)); border-bottom-width: var(--mark); }
 .draft-h:is(.w, .nw, .sw) i { left: calc(var(--out-x) - var(--mark)); border-left-width: var(--mark); }
 .draft-h:is(.e, .ne, .se) i { right: calc(var(--out-x) - var(--mark)); border-right-width: var(--mark); }
-@media (any-pointer: coarse) { #draft-box { --edge-hit: 36px; } }
+@media (any-pointer: coarse) {
+  /* A tall panel must still leave room for the tool bar and both rows of handles. */
+  body:is([data-tool="area"], [data-tool="base"]) { --stage-least: 224px; }
+  #draft-box { --edge-hit: 36px; }
+  /* On a narrow strip, leave a finger's width for moving it between the
+     corners and the middle marks. The handles sit above this hit area. */
+  #draft-box:not(.fills)::before {
+    content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: max(100%, var(--hit)); height: max(100%, var(--hit));
+  }
+  @container (width < 44px) {
+    .draft-h.e, .draft-h.w { top: 50%; transform: translateY(-50%); height: min(100%, var(--hit)); }
+  }
+  @container (height < 44px) {
+    .draft-h.n, .draft-h.s { left: 50%; transform: translateX(-50%); width: min(100%, var(--hit)); }
+  }
+}
 #message { position: absolute; color: var(--ink-quiet); font-size: 13px; line-height: 18px; text-align: center; max-width: 40ch; }
 /* What floats over the image shares one look: a tool's bar at the top, in room the image makes
    for it, and messages at the foot, which pass over the image. They're see-through. Only the

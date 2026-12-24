@@ -200,7 +200,7 @@ Reset, in the Develop header, returns the tone and color controls to 0 and the p
 
 ### Editing rectangles
 
-Custom opens the same editor for crop, film base and measured area. It shows the entire scan, outlines the draft in its own color and dims the outside. Lifting a finger leaves the rectangle in place so the user can see and refine what was under it. A new film base or measured area changes the conversion only after confirmation, as one undoable edit. If Save includes that frame, it asks the user to finish the changed sample first.
+Custom opens the same editor for crop, film base and measured area. It shows the entire scan, outlines the draft in its own color and dims the outside. Lifting a finger leaves the rectangle in place so the user can see and refine what was under it. A new film base or measured area changes the conversion only after confirmation, as one undoable edit. Save uses the confirmed settings if the starting rectangle is untouched. Once the user adjusts a sample, saving that frame requires Done or Cancel first.
 
 For Film base and Measured, Custom opens on the current custom rectangle if there is one. Otherwise Measured starts at the chosen Center size and Film base starts on the clear film detected in this scan, even when the roll supplies the color. If the scan has no detected patch, draw one to enable Done. Accepting the starting rectangle makes it a custom sample. Cancel keeps the previous setting.
 
@@ -218,7 +218,7 @@ Custom crop opens on the last custom crop if there is one, otherwise on the crop
 | Changing frame, opening another area tool, or Match film base | Applies an open crop and discards an unconfirmed sample |
 | Saving with an open crop | Applies the crop first |
 
-Rotate and Mirror keep the rectangle in place on the scan. Straighten keeps a crop open and closes sampling tools. The markers sit outside the selected pixels. On narrow film edges the handle targets move outward so opposite edges stay independently adjustable.
+Rotate and Mirror keep the rectangle in place on the scan. Straighten keeps a crop open and closes sampling tools. The markers sit outside the selected pixels. On narrow film edges the handle targets move outward so opposite edges stay independently adjustable. On touch screens, dragging between the corner and middle marks moves a thin strip. The image keeps extra room for the handles while editing a sample, even with the panel pulled up.
 
 ### Zoom
 

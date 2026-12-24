@@ -7,10 +7,10 @@ const waitFor = async (ready) => {
 const key = (key, target = draftLayer) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
 // Synthetic pointers have no OS capture. Deliver their moves to the layer ourselves.
 draftLayer.setPointerCapture = () => {};
-const pointer = (type, x, y, target = draftLayer) => {
+const pointer = (type, x, y, target = draftLayer, pointerId = 1) => {
   const b = $("view").getBoundingClientRect();
   target.dispatchEvent(new PointerEvent(type, {
-    pointerId: 1, bubbles: true, clientX: b.left + b.width * x, clientY: b.top + b.height * y,
+    pointerId, pointerType: "touch", bubbles: true, clientX: b.left + b.width * x, clientY: b.top + b.height * y,
   }));
 };
 const draw = (x, y, u, v) => {
@@ -28,6 +28,7 @@ $("crop-open").click();
 // On touch screens the thumb stacks above the value field. While the drawer
 // slides out, even that thumb must pass behind the top row.
 const slide = $("bar").getAnimations()[0];
+check(slide || stillMotion.matches, "Crop drawer did not animate");
 if (slide) {
   slide.pause();
   slide.currentTime = 0;
@@ -56,6 +57,7 @@ await lastMeasure;
 await start("area");
 check(sameRect(draft, current.settings.estimate.area) && Math.abs(draft.x0 - 0.15) < 1e-6,
   "Custom ignored the chosen center size");
+check(!sampleChanged(), "Opening the chosen center size blocked Save");
 key("ArrowRight");
 $("tool-cancel").click();
 check(!hints().analysis && hints().area_percent === 70, "Cancel replaced the chosen center size");
@@ -84,6 +86,12 @@ pointer("pointermove", 0.7, 0.6);
 check(draft.x1 < moved.x1 && draft.y1 < moved.y1, "Corner did not resize");
 pointer("pointercancel", 0.7, 0.6);
 check(sameRect(draft, moved), "Interrupted resize changed the sample");
+pointer("pointerdown", 0.5, 0.5, $("draft-box"));
+pointer("pointermove", 0.48, 0.45);
+pointer("pointerdown", 0.8, 0.5, draftLayer, 2);
+check(pinch && !draftDrag && sameRect(draft, moved), "Pinch kept a one-finger edit");
+pointer("pointerup", 0.8, 0.5, draftLayer, 2);
+pointer("pointerup", 0.48, 0.45);
 key("ArrowRight", document.querySelector(".draft-h.w"));
 check(draft.x0 > moved.x0 && draft.x1 === moved.x1, "Focused edge did not move alone");
 check(latestMeasure === measurement && settingsKey(current.settings) === initial, "Draft changed the conversion");
@@ -110,6 +118,7 @@ current.settings.estimate.base_area = patch;
 await start("base");
 check(sameRect(draft, patch) && !$("draft-box").hidden && !$("tool-done").disabled,
   "Custom did not start with the detected film base");
+check(!sampleChanged(), "Opening the detected patch blocked Save");
 key("ArrowLeft");
 check(draft.x0 < patch.x0 && !hints().base, "The detected patch was not adjustable");
 key("Escape");
@@ -124,6 +133,11 @@ await start("base");
 check(!draft && $("tool-done").disabled, "A guessed film base became a sample");
 current.baseFound = found;
 current.settings.estimate.base_area = originalBase;
+setDraftView({ x0: 0, x1: 0.15, y0: 0.2, y1: 0.8 });
+const step = 6 / box("view").width;
+pointer("pointerdown", -2 * step, 0.5, document.querySelector(".draft-h.w"));
+pointer("pointerup", -step, 0.5);
+check(Math.abs(draft.x0 - step) < step / 4, "Handle lagged behind a finger outside the scan");
 draw(0.1, 0.2, 0.1, 0.8);
 check(Math.abs(draft.x1 - draft.x0 - 0.005) < 1e-6 && !hints().base, "Thin sample widened or applied on release");
 const edge = (side) => document.querySelector(".draft-h." + side).getBoundingClientRect();
@@ -145,3 +159,46 @@ await waitFor(() => $("overlay").querySelectorAll("rect.base, rect.area, rect.cr
 const stroke = (name) => getComputedStyle($("overlay").querySelector("rect." + name));
 for (const name of ["crop", "area", "base"]) check(stroke(name).strokeDasharray !== "none", name + " is solid");
 check(stroke("area").strokeDashoffset !== stroke("crop").strokeDashoffset, "Coincident outlines hide each other");
+
+// A late Detect result can seed the editor, but must never replace a new drawing.
+const fetchScan = window.fetch;
+window.fetch = (url, options) => url === "/api/estimate"
+  ? Promise.resolve(Response.json({ estimate: { ...current.settings.estimate, base_area: patch },
+      baseFound: true, filmDetected: current.filmDetected }))
+  : fetchScan(url, options);
+for (const editFirst of [false, true]) {
+  const detecting = setHint("base", null);
+  $("base-draw").click();
+  check(!draft, "Detect reused the old manual patch");
+  if (editFirst) draw(0.1, 0.1, 0.3, 0.8);
+  const expected = editFirst ? draft : patch;
+  await detecting;
+  check(sameRect(draft, expected), "Detect lost the starting patch or replaced a drawing");
+  key("Escape");
+  undo();
+}
+window.fetch = fetchScan;
+
+// Exercise the touch layout in the desktop web view, including real hit testing.
+for (const rule of document.styleSheets[0].cssRules) {
+  if (rule.media?.mediaText === "(any-pointer: coarse)") rule.media.mediaText = "all";
+}
+$("stage").style.transition = "none";
+await start("base");
+fit();
+const field = box("straighten-val"), track = box("straighten");
+check(field.height >= 44 && field.width >= track.width - 1 && field.bottom <= track.top + 1,
+  "The angle field lost touch space to the thumb");
+const hit = (x, y) => document.elementFromPoint(x, y);
+setDraftView({ x0: 0, x1: 0.005, y0: 0.1, y1: 0.9 });
+const vertical = box("draft-box");
+check(edge("nw").left >= box("stage").left - 1, "Stage clipped a corner at the scan edge");
+check(hit(vertical.left + 12, vertical.top + vertical.height / 4) === $("draft-box"),
+  "A finger on the vertical strip would resize it instead of moving it");
+check(hit(vertical.left + 12, vertical.top + vertical.height / 2)?.dataset.edge === "e",
+  "The edge marker lost its resize target");
+setDraftView({ x0: 0.1, x1: 0.9, y0: 0, y1: 0.005 });
+const horizontal = box("draft-box");
+check(edge("nw").top >= box("toolbar").bottom - 1, "Tool bar covered a corner");
+check(hit(horizontal.left + horizontal.width / 4, horizontal.top + 12) === $("draft-box"),
+  "A finger on the horizontal strip would resize it instead of moving it");

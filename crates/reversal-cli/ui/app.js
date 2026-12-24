@@ -2095,7 +2095,7 @@ async function measureNow(done, clearsWarning) {
     const { estimate, baseFound, filmDetected } = await ask("/api/estimate", { file, hints: hints(), straighten: adj().straighten, film });
     if (current?.file !== file || id !== latestMeasure) return true;
     // Detect may still be running when Custom opens. Follow its result until the user edits.
-    const followBase = tool === "base" && !draftDrag && draft === baseToAdjust();
+    const followBase = tool === "base" && !draftDrag && !sampleChanged();
     current.settings.estimate = estimate;
     current.baseFound = baseFound;
     current.filmDetected = filmDetected;
@@ -2353,9 +2353,12 @@ function drawnArea(p, q) {
   [r.y0, r.y1] = widened(r.y0, r.y1);
   return r;
 }
-const eventPoint = (ev) => {
+// A grab can start outside the scan. Preserve that offset for the whole drag.
+// Only a newly drawn rectangle needs its two endpoints clipped here.
+const eventPoint = (ev, kind) => {
   const b = $("view").getBoundingClientRect();
-  return [clamp((ev.clientX - b.left) / b.width, 0, 1), clamp((ev.clientY - b.top) / b.height, 0, 1)];
+  const x = (ev.clientX - b.left) / b.width, y = (ev.clientY - b.top) / b.height;
+  return kind === "draw" ? [clamp(x, 0, 1), clamp(y, 0, 1)] : [x, y];
 };
 // The draft stays in scan coordinates so it follows a rotate or mirror. Drags work in the displayed
 // view, where 0–1 spans the entire scan as shown.
@@ -2380,8 +2383,8 @@ function cropToAdjust() {
 }
 // Use the precision of the settings file so even a one-pixel nudge at high zoom counts.
 function sampleChanged() {
-  const key = DRAW_TOOLS[tool]?.hint;
-  return key && draft && settingsKey(draft) !== settingsKey(hints()[key]);
+  const sample = DRAW_TOOLS[tool];
+  return sample?.hint && draft && settingsKey(draft) !== settingsKey(sample.start());
 }
 function finishTool() {
   if (!toolDraws()) { setTool(null); return; }
@@ -2391,9 +2394,10 @@ function finishTool() {
     setTool(null);
     return;
   }
-  if (!sampleChanged()) { setTool(null); return; }
-  if (rollBusy()) return;
+  // Done can turn an untouched automatic rectangle into a custom sample.
   const key = DRAW_TOOLS[tool].hint, rect = draft;
+  if (settingsKey(rect) === settingsKey(hints()[key])) { setTool(null); return; }
+  if (rollBusy()) return;
   setTool(null);
   setHint(key, rect);
 }
@@ -2474,7 +2478,7 @@ draftLayer.addEventListener("pointerdown", (ev) => {
   const edge = ev.target.closest("[data-edge]")?.dataset.edge;
   // A frame filling the scan has nowhere to move, so dragging inside it draws a new one.
   const kind = edge ?? (ev.target.closest("#draft-box") && !fillsScan(from) ? "move" : "draw");
-  draftDrag = { pointer: ev.pointerId, kind, start: eventPoint(ev), from };
+  draftDrag = { pointer: ev.pointerId, kind, start: eventPoint(ev, kind), from };
   draftLayer.style.cursor = getComputedStyle(ev.target).cursor;
   draftLayer.setPointerCapture(ev.pointerId);
   draftLayer.focus({ preventScroll: true });
@@ -2482,7 +2486,7 @@ draftLayer.addEventListener("pointerdown", (ev) => {
 function dragDraft(ev) {
   if (draftDrag?.pointer !== ev.pointerId) return;
   const { kind, start, from } = draftDrag;
-  const p = eventPoint(ev), dx = p[0] - start[0], dy = p[1] - start[1];
+  const p = eventPoint(ev, kind), dx = p[0] - start[0], dy = p[1] - start[1];
   if (kind === "move") setDraftView(movedRect(from, dx, dy));
   else if (kind !== "draw") setDraftView(resizedRect(from, kind, dx, dy, ev.shiftKey));
   else if (tool !== "crop") setDraftView(drawnArea(start, p) ?? from);

@@ -94,7 +94,7 @@ Use **Undo** in the top bar or press ⌘Z or Ctrl+Z to take back the last edit o
 
 Open **Crop** to crop, rotate, mirror or straighten the scan. For a full film strip, set a custom measured area around one picture, then choose **Measured area** in Crop.
 
-For a custom crop, film base or measured area, drag to draw a rectangle. Move it or adjust its handles, then choose **Done** to apply it or **Cancel** to keep the previous setting. **Show areas** displays the saved outlines as dashed lines.
+Choose **Custom** to adjust the crop, film base or measured area. Drag inside the rectangle to move it, drag a handle to resize it, or drag outside to draw a new one. If the rectangle fills the scan or no film base was detected, drag anywhere on the image to draw. Choose **Done** to apply the rectangle or **Cancel** to keep the previous setting. **Show areas** displays the saved outlines as dashed lines.
 
 ### Matching a roll
 
