@@ -274,9 +274,12 @@ input[type="range"]:focus-visible { outline: none; --thumb-ring: var(--focus); -
   grid-template-columns: auto minmax(0, 1fr) calc(var(--value) * 1.3);
 }
 @media (any-pointer: coarse) {
-  /* Make the whole line above the track editable, clear of the thumb even at +10°. */
-  #geometry .slider { --slider-label-h: calc(var(--hit) - 6px); --slider-track-h: var(--thumb-hit); }
-  #geometry .val { grid-column: 2 / -1; height: var(--hit); align-self: end; }
+  /* In the drawer the whole line above the track is editable, clear of the thumb even at +10°. */
+  #geometry .slider {
+    --slider-label-h: calc(var(--hit) - 6px); --slider-track-h: var(--thumb-hit);
+    grid-template-areas: "label val val" "label range range";
+  }
+  #geometry .val { height: var(--hit); align-self: end; }
   #geometry label { align-self: stretch; }
 }
 #save { grid-area: save; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 10px; }
@@ -683,6 +686,7 @@ dialog[open], dialog[open]::backdrop { transition: opacity var(--fade) var(--eas
   #crop-tools { grid-area: panel; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 8px; padding: 18px 12px 10px; background: var(--panel); border-color: var(--seam); overflow-y: auto; }
   #crop-tools .seg button { flex: 1 1 auto; padding: 0 4px; }
   #geometry { grid-column: 1 / -1; }
+  #geometry .slider { grid-template-areas: "label range val"; grid-template-rows: var(--thumb-hit); }
   body[data-mode="setup"] :is(#develop-head, #develop) { display: none; }
   body[data-mode="tone"] :is(#setup-head, #setup, #color) { display: none; }
   body[data-mode="color"] :is(#setup-head, #setup, #tone) { display: none; }

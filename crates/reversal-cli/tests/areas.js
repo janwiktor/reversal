@@ -202,3 +202,17 @@ const horizontal = box("draft-box");
 check(edge("nw").top >= box("toolbar").bottom - 1, "Tool bar covered a corner");
 check(hit(horizontal.left + horizontal.width / 4, horizontal.top + 12) === $("draft-box"),
   "A finger on the horizontal strip would resize it instead of moving it");
+
+// On a phone the track and its editable angle share the row with Rotate and Mirror.
+for (const rule of document.styleSheets[0].cssRules) {
+  if (rule.media?.mediaText === phoneLayout.media) rule.media.mediaText = "all";
+}
+document.body.dataset.frames = "closed";
+document.body.dataset.mode = "crop";
+for (const width of [320, 393, 430]) {
+  $("crop-tools").style.width = width + "px";
+  const angle = box("straighten-val"), slider = box("straighten");
+  check(slider.width > 44 && slider.right <= angle.left && angle.right <= width &&
+    angle.width >= 44 && angle.height >= 44 && Math.abs(angle.top - slider.top) < 1,
+    "Straighten should fit beside its angle at " + width + "px");
+}
