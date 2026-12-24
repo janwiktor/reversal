@@ -517,9 +517,9 @@ dialog[open], dialog[open]::backdrop { transition: opacity var(--fade) var(--eas
 }
 
 @media (min-width: 600px) {
-  /* The drawer slides behind the top row, staying visible until it closes. */
+  /* Keep the whole drawer, including the raised slider thumb, behind the top row as it slides. */
   #where, #view-tools, #save { align-self: stretch; position: relative; z-index: 1; background: var(--bar); }
-  #crop-tools { align-self: end; }
+  #crop-tools { align-self: end; z-index: 0; }
   #bar[data-moving] { overflow: hidden; }
   #bar:not([data-moving]):has(#crop-open[aria-expanded="false"]) #crop-tools { display: none; }
 }

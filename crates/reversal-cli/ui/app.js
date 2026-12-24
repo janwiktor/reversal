@@ -13,9 +13,9 @@ const LOOKS = ["neutral", "flat", "hard"];
 const FILMS = ["color", "bw"];
 const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 const DRAW_TOOLS = {
-  crop: { name: "Crop", text: "Drag to set crop for DNG export" },
-  area: { name: "Measured area", hint: "analysis", text: "Drag over the picture to measure it. Avoid film edges and holes" },
-  base: { name: "Film base", hint: "base", text: "Drag over clear, unexposed film away from holes and edge markings" },
+  crop: { name: "Crop", start: cropToAdjust, text: "Drag to set crop for DNG export" },
+  area: { name: "Measured area", start: measuredArea, hint: "analysis", text: "Measure the picture only. Avoid film edges and holes" },
+  base: { name: "Film base", start: baseToAdjust, hint: "base", text: "Choose clear, unexposed film away from holes and edge markings" },
 };
 
 let current = null;   // { file, settings }, and what the scan was read as
@@ -2094,6 +2094,8 @@ async function measureNow(done, clearsWarning) {
     const film = filmNow();
     const { estimate, baseFound, filmDetected } = await ask("/api/estimate", { file, hints: hints(), straighten: adj().straighten, film });
     if (current?.file !== file || id !== latestMeasure) return true;
+    // Detect may still be running when Custom opens. Follow its result until the user edits.
+    const followBase = tool === "base" && !draftDrag && draft === baseToAdjust();
     current.settings.estimate = estimate;
     current.baseFound = baseFound;
     current.filmDetected = filmDetected;
@@ -2103,6 +2105,7 @@ async function measureNow(done, clearsWarning) {
     if (adj().crop && sameRect(adj().crop, areaBefore)) adj().crop = { ...estimate.area };
     if (tool === "crop" && sameRect(draft, areaBefore)) draft = { ...estimate.area };
     finishSetup(true);
+    if (followBase) draft = baseToAdjust();
     status(done);
   } catch (e) {
     if (current?.file !== file || id !== latestMeasure) return true;
@@ -2207,9 +2210,7 @@ function setTool(t) {
   document.body.dataset.tool = t ?? "";
   document.body.toggleAttribute("data-draws", toolDraws());
   draftDrag = null;
-  // Only an existing custom sample starts with handles. Otherwise the first drag can
-  // start anywhere, including inside the detected area.
-  draft = t === "crop" ? cropToAdjust() : toolDraws() ? hints()[DRAW_TOOLS[t].hint] : null;
+  draft = DRAW_TOOLS[t]?.start() ?? null;
   draftLayer.hidden = true;
   draftLayer.style.cursor = "";
   if (toolDraws()) draftLayer.setAttribute("aria-label", DRAW_TOOLS[t].name);
@@ -2263,9 +2264,18 @@ const svgRect = (r, cls) => rectMarkup(rectInView(r, adj()), cls);
 // What the analysis ignores as film holder, while Show areas is on. A custom area is measured as drawn.
 const holderKey = () => [...current.settings.estimate.base_rgb, adj().straighten].join();
 const holderKnown = () => current.holder?.key === holderKey();
-// A film base that's only a guess has no area worth showing: the scan showed no clear film.
-// Nor has one taken from the roll: its value didn't come from where this frame's was found.
-const baseKnown = () => !!hints().base || (current.baseFound && !hints().base_rgb);
+// Use the chosen size even while the engine is still measuring it.
+function measuredArea() {
+  return hints().analysis ?? centerArea();
+}
+function baseToAdjust() {
+  if (hints().base) return hints().base;
+  // Until Detect replaces a manual sample, the estimate still holds the old rectangle.
+  if (!current.baseFound || pendingSetup?.before.settings.hints.base) return null;
+  return current.settings.estimate.base_area;
+}
+// A roll value has no local outline. Custom can still start from this frame's own detection.
+const shownBase = () => hints().base_rgb && !hints().base ? null : baseToAdjust();
 function holderAreas() {
   return tool === "show" && !hints().analysis && holderKnown() ? current.holder.areas : [];
 }
@@ -2275,7 +2285,7 @@ function showLegend() {
   if (tool !== "show") return;
   // Until the holder is known, keep it named so the text doesn't change under the reader.
   const holder = !hints().analysis && !(holderKnown() && !current.holder.areas.length);
-  const items = new Map([...(baseKnown() ? [["film base", "base"]] : []), ["measured area", "area"]]);
+  const items = new Map([...(shownBase() ? [["film base", "base"]] : []), ["measured area", "area"]]);
   if (adj().crop) items.set("final crop", "crop");
   if (holder) items.set("detected film holder", "holder");
   const list = LIST.formatToParts([...items.keys()]).flatMap((p) => {
@@ -2319,11 +2329,9 @@ function drawOverlay() {
   }
   if (draft) return;
   if (tool === "size") { $("overlay").innerHTML = svgRect(centerArea(), "area"); return; }
-  const e = current.settings.estimate;
-  // A centered area shows at the size it's set to, measured yet or not.
-  const area = hints().analysis ? e.area : centerArea();
+  const base = shownBase();
   $("overlay").innerHTML = holderShape() + (adj().crop ? svgRect(adj().crop, "crop") : "") +
-    svgRect(area, "area") + (baseKnown() ? svgRect(e.base_area, "base") : "");
+    svgRect(measuredArea(), "area") + (base ? svgRect(base, "base") : "");
   showLegend();
 }
 
