@@ -80,7 +80,7 @@
   /* Room around the image, and around what floats over it. */
   --stage-edge: 28px;
   --float-gap: 10px;
-  /* The crop frame's corner handles, which reach half their size past the frame. */
+  /* A draft's corner handles reach outside the frame, farther on thin samples. */
   --corner-hit: 28px;
   /* The soft edge through which a growing message box uncovers its words. */
   --soft-edge: 28px;
@@ -148,9 +148,9 @@ p, h2 { margin: 0; }
   height: var(--control-h); padding: 0 10px; border: 0; border-radius: 4px; background: none; white-space: nowrap;
 }
 /* A button shorter than --hit still answers to all of it, above and below what it shows.
-   Crop handles place themselves and size their own targets. */
-button:not(.crop-h) { position: relative; }
-button:not(.crop-h)::after {
+   Frame handles place themselves and size their own targets. */
+button:not(.draft-h) { position: relative; }
+button:not(.draft-h)::after {
   content: ""; position: absolute; left: 0; right: 0;
   top: min(0px, calc((100% - var(--hit)) / 2)); bottom: min(0px, calc((100% - var(--hit)) / 2));
 }
@@ -166,7 +166,7 @@ button:not(.crop-h)::after {
 @media (hover: hover) { .icon.btn:hover { background: var(--control-hover); } }
 .icon.btn:disabled { background: var(--control); }
 /* Icons share one drawing: a 1.25 px rounded stroke on a 16 px grid, in the button's color. */
-button > svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+button > svg, #crop-tools svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
 /* Controls ease between their states. */
 .btn, .icon, .seg button, .head-btn, .primary, .link, #frames-toggle, #choose-folder, #modes button {
   transition: background-color var(--fade) var(--ease), color var(--fade) var(--ease), box-shadow var(--fade) var(--ease), text-decoration-color var(--fade) var(--ease);
@@ -222,10 +222,6 @@ input[type="range"]::-moz-range-thumb {
 @media (hover: hover) { input[type="range"]:hover { --thumb-fill: #fff; } }
 input[type="range"]:focus-visible { outline: none; --thumb-ring: var(--focus); --thumb-ring-w: 2px; }
 
-/* Label, track and a value you can type into, on one line. */
-.slider { display: grid; grid-template-columns: var(--label) minmax(0, 1fr) var(--value); align-items: center; gap: 0 6px; height: var(--hit); }
-.slider input[type="range"] { height: 100%; }
-.slider label { color: var(--ink-quiet); white-space: nowrap; }
 /* A row that comes or goes is clipped by its moving edge. */
 .slider[data-moving] { overflow: hidden; }
 .val {
@@ -234,47 +230,56 @@ input[type="range"]:focus-visible { outline: none; --thumb-ring: var(--focus); -
 }
 @media (hover: hover) { .val:hover { box-shadow: inset 0 0 0 1px #4e4e4e; color: var(--ink); } }
 .val:focus { outline: none; background: var(--field); color: var(--ink-on); box-shadow: inset 0 0 0 1px var(--focus); }
-/* In the side panel, the label and value share a line and the track gets the panel's full width
-   below them, for precision. A thumb taller than its line reaches up into the label's. */
-#dock .slider {
+/* Every slider gives the track the full width under its label and editable value. */
+.slider {
+  display: grid; align-items: center;
   grid-template: "label val" var(--slider-label-h) "range range" var(--slider-track-h) / minmax(0, 1fr) var(--value);
-  gap: 0; height: auto;
 }
-#dock .slider label { grid-area: label; }
-#dock .slider .val { grid-area: val; height: min(var(--field-h), calc(var(--slider-label-h) + 8px)); }
-#dock .slider input[type="range"] { grid-area: range; align-self: end; height: max(var(--slider-track-h), var(--thumb-hit)); }
+.slider label { grid-area: label; color: var(--ink-quiet); white-space: nowrap; }
+.slider .val { grid-area: val; height: min(var(--field-h), calc(var(--slider-label-h) + 8px)); }
+.slider input[type="range"] { grid-area: range; align-self: end; height: max(var(--slider-track-h), var(--thumb-hit)); }
 /* Where the thumb reaches into the label's line, it goes above the value box. Only the thumb
    takes touches, so the rest of the line still edits the value: a touch on the track doesn't
    move the thumb on iOS anyway. */
 @media (any-pointer: coarse) {
   /* A swipe up or down that starts on a thumb scrolls the panel, and doesn't move the thumb. */
-  #dock .slider input[type="range"] { position: relative; z-index: 1; pointer-events: none; touch-action: pan-y; }
-  #dock .slider input[type="range"]::-webkit-slider-thumb { pointer-events: auto; }
-  #dock .slider input[type="range"]::-moz-range-thumb { pointer-events: auto; }
+  .slider input[type="range"] { position: relative; z-index: 1; pointer-events: none; touch-action: pan-y; }
+  .slider input[type="range"]::-webkit-slider-thumb { pointer-events: auto; }
+  .slider input[type="range"]::-moz-range-thumb { pointer-events: auto; }
 }
 
-/* Top bar, lined up with the columns below it. */
-#bar { grid-area: bar; display: grid; grid-template: calc(var(--bar-h) - 1px) / var(--left) auto auto minmax(0, 1fr) var(--right); align-items: center; background: var(--bar); border-bottom: 1px solid var(--seam); }
+/* The Crop drawer moves the image down, keeping its handles in reach. */
+#bar { grid-area: bar; display: grid; grid-template: "where view save" calc(var(--bar-h) - 1px) "crop crop crop" auto / minmax(0, 1fr) auto auto; align-items: center; background: var(--bar); border-bottom: 1px solid var(--seam); }
 /* The open frame's name, which opens and closes the frames list. */
-#where { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0 6px; }
+#where { grid-area: where; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 6px; }
 #frames-toggle, #choose-folder { min-width: 0; max-width: 100%; display: flex; align-items: center; gap: 8px; padding: 0 6px; height: calc(var(--control-h) + 2px); background: none; border: 0; border-radius: 4px; text-align: left; opacity: 1; }
 @media (hover: hover) { :is(#frames-toggle, #choose-folder):not(:disabled):hover { background: var(--control); } }
 :is(#frames-toggle, #choose-folder) svg { color: var(--ink-quiet); transition: color var(--fade) var(--ease); }
 #frames-toggle[aria-expanded="true"] svg { color: var(--ink); }
 #folder, #file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-#frame-tools { display: flex; align-items: center; gap: 4px; padding: 0 0 0 10px; }
-#view-tools { display: flex; align-items: center; padding: 0 0 0 4px; }
+#view-tools { grid-area: view; display: flex; align-items: center; gap: 4px; padding: 0 4px; }
 /* Held, the button shows the negative: a hold mustn't scroll, select or open a menu. */
 #negative { touch-action: none; -webkit-touch-callout: none; }
-#crop-open { display: none; }
-#crop-tools { display: flex; align-items: center; gap: 4px; padding: 0 10px 0 4px; min-width: 0; }
-#where .sep, #crop-tools .sep { flex: none; width: 1px; height: 16px; margin: 0 8px; background: var(--line); }
+#crop-tools, #geometry { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#crop-tools { grid-area: crop; padding: 6px 12px; border-top: 1px solid var(--line); }
+#geometry { flex: 1; }
+#where .sep, #crop-tools .sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--line); }
 #where .sep { margin: 0 2px; }
-#crop-label { display: flex; align-items: center; gap: 6px; color: var(--ink-quiet); margin-right: 4px; }
-/* Straighten takes what the bar has left, for precision: 0.1° steps over ±10°. Its value,
-   like −10.0°, is the widest, so its box is too. */
-#crop-tools .slider { flex: 1 1 260px; max-width: 440px; grid-template-columns: auto minmax(60px, 1fr) calc(var(--value) * 1.25); min-width: 110px; }
-#save { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 10px; }
+#crop-label, #geometry label { display: flex; align-items: center; color: var(--ink-quiet); }
+#crop-label { gap: 4px; }
+/* The angle can read −10.0°. Give it a wider field and the track the rest of the row. */
+#geometry .slider {
+  flex: 1; min-width: 0; column-gap: 8px;
+  grid-template-areas: "label . val" "label range range";
+  grid-template-columns: auto minmax(0, 1fr) calc(var(--value) * 1.3);
+}
+@media (any-pointer: coarse) {
+  /* Make the whole line above the track editable, clear of the thumb even at +10°. */
+  #geometry .slider { --slider-label-h: calc(var(--hit) - 6px); --slider-track-h: var(--thumb-hit); }
+  #geometry .val { grid-column: 2 / -1; height: var(--hit); align-self: end; }
+  #geometry label { align-self: stretch; }
+}
+#save { grid-area: save; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 10px; }
 .primary { padding: 0 14px; border: 0; border-radius: 4px; height: var(--control-h); background: var(--accent); color: var(--ink-on); font-weight: 500; white-space: nowrap; }
 @media (hover: hover) { .primary:not(:disabled):hover { background: #2a7ae0; } }
 .primary:not(:disabled):active { background: #1a61b8; }
@@ -330,7 +335,7 @@ body[data-frames="closed"] { grid-template-columns: 0 minmax(0, 1fr) var(--right
 .float .dot { margin-left: 4px; box-shadow: 0 0 0 1px rgb(0 0 0 / .45); }
 
 /* Image: JS sizes #view to fit, so rotation always stays centered. */
-/* The stage's padding is the room around the image: a margin, room for the crop frame's handles to
+/* The stage's padding is the room around the image: a margin, room for the draft's handles to
    reach past the image's edge, and above it room for an open tool's bar, whose size the script
    sets as --bar-room. The image eases into what's left, after the bar has faded on closing. */
 #stage {
@@ -341,7 +346,9 @@ body[data-frames="closed"] { grid-template-columns: 0 minmax(0, 1fr) var(--right
   /* Two fingers zoom and move the image, so a touch here is never the page's to scroll. */
   touch-action: none;
 }
-body[data-tool="crop"] #stage { --reach: calc(var(--corner-hit) / 2); }
+body[data-draws] #stage { --reach: calc(var(--corner-hit) / 2); }
+/* Samples can be so thin that a handle lies entirely outside the scan. */
+body:is([data-tool="area"], [data-tool="base"]) #stage { --reach: var(--corner-hit); }
 body[data-tool=""] #stage { transition-delay: var(--fade); }
 #view { position: relative; flex: none; -webkit-touch-callout: none; }
 #photo { display: block; width: 100%; height: 100%; -webkit-user-drag: none; }
@@ -350,51 +357,66 @@ body[data-tool=""] #stage { transition-delay: var(--fade); }
 /* With Space held, a drag moves the zoomed image, whatever tool is open. */
 body[data-pan] #stage, body[data-pan] #stage * { cursor: grab; }
 body[data-pan="drag"] #stage, body[data-pan="drag"] #stage * { cursor: grabbing; }
-#overlay { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
-#overlay * { cursor: crosshair; }
-/* Center size only shows its area: nothing is drawn there. */
-body[data-tool="size"] #overlay { pointer-events: none; }
-#overlay rect { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-#overlay .crop { stroke: var(--crop); }
-#overlay .area { stroke: var(--area); stroke-dasharray: 6 4; }
+#overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#overlay rect { fill: none; stroke-width: 1.5; stroke-dasharray: 6 6; vector-effect: non-scaling-stroke; }
+/* Alternate the dashes so a crop on the measured area shows both colors. */
+#overlay .crop { stroke: var(--crop); stroke-dashoffset: 6; }
+#overlay .area { stroke: var(--area); }
 #overlay .base { stroke: var(--base); }
 #overlay .holder { fill: url(#holder-hatch); }
 #overlay .hatch { fill: var(--holder); stroke: none; }
-#overlay .drag { stroke-dasharray: 3 3; }
-/* The crop frame. Its markers sit outside the frame, so they never cover a pixel the DNG keeps. */
-#crop-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
-#crop-dim { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-#crop-hole { position: absolute; box-shadow: 0 0 0 100vmax rgb(0 0 0 / .58); }
-#crop-box { --mark: 3px; --edge-hit: 18px; position: absolute; outline: 1px solid var(--crop); outline-offset: 0; cursor: move; }
-#crop-box.fills { cursor: crosshair; }
-.crop-h { position: absolute; padding: 0; border: 0; border-radius: 0; background: none; }
-.crop-h i { position: absolute; pointer-events: none; }
-.crop-h.n, .crop-h.s { left: 0; width: 100%; height: var(--edge-hit); cursor: ns-resize; }
-.crop-h.e, .crop-h.w { top: 0; width: var(--edge-hit); height: 100%; cursor: ew-resize; }
-.crop-h.n { top: calc(var(--edge-hit) / -2); }
-.crop-h.s { bottom: calc(var(--edge-hit) / -2); }
-.crop-h.e { right: calc(var(--edge-hit) / -2); }
-.crop-h.w { left: calc(var(--edge-hit) / -2); }
-.crop-h.n i, .crop-h.s i { left: calc(50% - 14px); width: 28px; height: var(--mark); background: var(--crop); }
-.crop-h.e i, .crop-h.w i { top: calc(50% - 14px); width: var(--mark); height: 28px; background: var(--crop); }
-.crop-h.n i { top: calc(var(--edge-hit) / 2 - var(--mark)); }
-.crop-h.s i { bottom: calc(var(--edge-hit) / 2 - var(--mark)); }
-.crop-h.e i { right: calc(var(--edge-hit) / 2 - var(--mark)); }
-.crop-h.w i { left: calc(var(--edge-hit) / 2 - var(--mark)); }
-.crop-h.nw, .crop-h.ne, .crop-h.se, .crop-h.sw { z-index: 1; width: var(--corner-hit); height: var(--corner-hit); }
-.crop-h.nw, .crop-h.se { cursor: nwse-resize; }
-.crop-h.ne, .crop-h.sw { cursor: nesw-resize; }
-.crop-h.nw, .crop-h.ne { top: calc(var(--corner-hit) / -2); }
-.crop-h.se, .crop-h.sw { bottom: calc(var(--corner-hit) / -2); }
-.crop-h.nw, .crop-h.sw { left: calc(var(--corner-hit) / -2); }
-.crop-h.ne, .crop-h.se { right: calc(var(--corner-hit) / -2); }
-/* One box with two borders, so each corner is a single shape. */
-.crop-h.nw i, .crop-h.ne i, .crop-h.se i, .crop-h.sw i { --inset: calc(var(--corner-hit) / 2 - var(--mark)); width: 18px; height: 18px; border: 0 solid var(--crop); }
-.crop-h.nw i, .crop-h.ne i { top: var(--inset); border-top-width: var(--mark); }
-.crop-h.se i, .crop-h.sw i { bottom: var(--inset); border-bottom-width: var(--mark); }
-.crop-h.nw i, .crop-h.sw i { left: var(--inset); border-left-width: var(--mark); }
-.crop-h.ne i, .crop-h.se i { right: var(--inset); border-right-width: var(--mark); }
-@media (any-pointer: coarse) { #crop-box { --edge-hit: 36px; } }
+/* Only the draft is solid. Markers stay outside the pixels being selected. */
+body[data-tool="crop"] { --draft: var(--crop); }
+body[data-tool="area"] { --draft: var(--area); }
+body[data-tool="base"] { --draft: var(--base); }
+#draft-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+#draft-layer:has(#draft-box[hidden]) #draft-dim { display: none; }
+#draft-dim { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+#draft-hole { position: absolute; box-shadow: 0 0 0 100vmax rgb(0 0 0 / .58); }
+#draft-box { container-type: size; --mark: 3px; --edge-hit: 18px; position: absolute; outline: 1px solid var(--draft); outline-offset: 0; cursor: move; }
+#draft-box.fills { cursor: crosshair; }
+/* A film edge can be only a pixel wide. Move the hit targets outward as the box
+   narrows so opposing handles never overlap. Keep their marks on the actual edges. */
+.draft-h {
+  --target: var(--edge-hit);
+  --out-x: clamp(calc(var(--target) / 2), calc(var(--target) + 8px - 50cqw), var(--target));
+  --out-y: clamp(calc(var(--target) / 2), calc(var(--target) + 8px - 50cqh), var(--target));
+  position: absolute; padding: 0; border: 0; border-radius: 0; background: none;
+}
+.draft-h i { position: absolute; pointer-events: none; border: 0 solid var(--draft); }
+.draft-h.n, .draft-h.s { left: 0; width: 100%; height: var(--target); cursor: ns-resize; }
+.draft-h.e, .draft-h.w { top: 0; width: var(--target); height: 100%; cursor: ew-resize; }
+.draft-h.n i, .draft-h.s i { left: 50%; transform: translateX(-50%); width: min(28px, 40cqw); }
+.draft-h.e i, .draft-h.w i { top: 50%; transform: translateY(-50%); height: min(28px, 40cqh); }
+.draft-h.nw, .draft-h.ne, .draft-h.se, .draft-h.sw { --target: var(--corner-hit); z-index: 1; width: var(--target); height: var(--target); }
+.draft-h.nw, .draft-h.se { cursor: nwse-resize; }
+.draft-h.ne, .draft-h.sw { cursor: nesw-resize; }
+.draft-h.nw i, .draft-h.ne i, .draft-h.se i, .draft-h.sw i { width: min(18px, 25cqw + var(--mark)); height: min(18px, 25cqh + var(--mark)); }
+.draft-h:is(.n, .nw, .ne) { top: calc(-1 * var(--out-y)); }
+.draft-h:is(.s, .se, .sw) { bottom: calc(-1 * var(--out-y)); }
+.draft-h:is(.w, .nw, .sw) { left: calc(-1 * var(--out-x)); }
+.draft-h:is(.e, .ne, .se) { right: calc(-1 * var(--out-x)); }
+.draft-h:is(.n, .nw, .ne) i { top: calc(var(--out-y) - var(--mark)); border-top-width: var(--mark); }
+.draft-h:is(.s, .se, .sw) i { bottom: calc(var(--out-y) - var(--mark)); border-bottom-width: var(--mark); }
+.draft-h:is(.w, .nw, .sw) i { left: calc(var(--out-x) - var(--mark)); border-left-width: var(--mark); }
+.draft-h:is(.e, .ne, .se) i { right: calc(var(--out-x) - var(--mark)); border-right-width: var(--mark); }
+@media (any-pointer: coarse) {
+  /* A tall panel must still leave room for the tool bar and both rows of handles. */
+  body:is([data-tool="area"], [data-tool="base"]) { --stage-least: 224px; }
+  #draft-box { --edge-hit: 36px; }
+  /* On a narrow strip, leave a finger's width for moving it between the
+     corners and the middle marks. The handles sit above this hit area. */
+  #draft-box:not(.fills)::before {
+    content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: max(100%, var(--hit)); height: max(100%, var(--hit));
+  }
+  @container (width < 44px) {
+    .draft-h.e, .draft-h.w { top: 50%; transform: translateY(-50%); height: min(100%, var(--hit)); }
+  }
+  @container (height < 44px) {
+    .draft-h.n, .draft-h.s { left: 50%; transform: translateX(-50%); width: min(100%, var(--hit)); }
+  }
+}
 #message { position: absolute; color: var(--ink-quiet); font-size: 13px; line-height: 18px; text-align: center; max-width: 40ch; }
 /* What floats over the image shares one look: a tool's bar at the top, in room the image makes
    for it, and messages at the foot, which pass over the image. They're see-through. Only the
@@ -406,15 +428,15 @@ body[data-tool="size"] #overlay { pointer-events: none; }
 .float { pointer-events: auto; max-width: 100%; display: grid; grid-template: "text actions" auto "more more" auto / minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 6px 6px 6px 12px; border-radius: 6px;
   background: var(--veil); box-shadow: var(--veil-edge); text-shadow: var(--veil-text); }
 /* A tool's bar fades in and out, keeping its words while it goes; the script fades messages. */
-#toolbar, #stored, #view, #overlay, #crop-layer {
+#toolbar, #stored, #view, #overlay, #draft-layer {
   transition-property: opacity, display; transition-duration: var(--fade); transition-timing-function: var(--ease); transition-behavior: allow-discrete;
 }
 #toolbar[hidden], #stored[hidden] { opacity: 0; }
 /* A tool's bar shows once the image has begun making room for it. */
 #toolbar:not([hidden]) { transition-delay: calc(var(--slide) / 2); }
 /* The image fades in when a frame opens, and the tools' drawings as they open; all close at once. */
-#view[hidden], #overlay[hidden], #crop-layer[hidden] { transition: none; }
-@starting-style { #toolbar, #stored, #view, #overlay, #crop-layer { opacity: 0; } }
+#view[hidden], #overlay[hidden], #draft-layer[hidden] { transition: none; }
+@starting-style { #toolbar, #stored, #view, #overlay, #draft-layer { opacity: 0; } }
 .float .btn { text-shadow: none; }
 .float-text { grid-area: text; margin: 0; overflow-wrap: anywhere; }
 .float-actions { grid-area: actions; display: flex; gap: 6px; }
@@ -518,28 +540,12 @@ dialog[open], dialog[open]::backdrop { transition: opacity var(--fade) var(--eas
   body[data-frames="closed"] #roll { visibility: hidden; transition: visibility 0s var(--slide); }
 }
 
-/* A narrower window, and portrait from a small tablet up: rotate and mirror stay in the top bar,
-   and crop and straighten wait behind the crop button, in a bar of their own under it with
-   their names. The bar moves the image down rather than covering it, so the crop frame's
-   handles stay in reach while it's open. */
-@media (min-width: 600px) and (max-width: 1180px), (min-width: 600px) and (orientation: portrait) {
-  #bar { grid-template: "where tools view save" calc(var(--bar-h) - 1px) "crop crop crop crop" auto / minmax(0, 1fr) auto auto auto; }
-  #where { grid-area: where; }
-  #frame-tools { grid-area: tools; padding: 0 0 0 4px; }
-  #view-tools { grid-area: view; padding: 0 4px; }
-  #save { grid-area: save; }
-  #crop-open { display: inline-grid; }
-  #crop-tools { grid-area: crop; display: none; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--line); }
-  #bar:has(#crop-open[aria-expanded="true"]) #crop-tools { display: flex; }
-  #crop-tools .sep:first-child { display: none; }
-  #crop-tools .slider { max-width: none; }
-  /* The crop bar slides down from behind the top bar's row, which covers it while it moves; the
-     script eases its row open or shut, and it stays shown until shut. */
-  #where { margin: 0; padding: 0 6px; }
-  #where, #frame-tools, #view-tools, #save { align-self: stretch; position: relative; z-index: 1; background: var(--bar); }
-  #crop-tools { align-self: end; }
+@media (min-width: 600px) {
+  /* Keep the whole drawer, including the raised slider thumb, behind the top row as it slides. */
+  #where, #view-tools, #save { align-self: stretch; position: relative; z-index: 1; background: var(--bar); }
+  #crop-tools { align-self: end; z-index: 0; }
   #bar[data-moving] { overflow: hidden; }
-  #bar[data-moving] #crop-tools { display: flex; }
+  #bar:not([data-moving]):has(#crop-open[aria-expanded="false"]) #crop-tools { display: none; }
 }
 /* Portrait, and a phone: one panel under the image, for the frames list or the tools, and the
    histogram floats over the image's top right corner. */
@@ -558,7 +564,7 @@ dialog[open], dialog[open]::backdrop { transition: opacity var(--fade) var(--eas
      the panels keep nothing, so it takes no room of its own. A drag on it sets the panel's
      height or puts it away, and the handle then stays at the foot of the image, lit, in a box
      like the other things that float there. It steps aside while a tool draws on the image: a
-     crop frame's lower edge is grabbed there. */
+     frame's lower edge is grabbed there. */
   @media (any-pointer: coarse) {
     body { --handle-w: 56px; --handle-h: 16px; }
     /* Where: at the foot of the image's area, moved down past the panel's seam and over its top. */
@@ -651,38 +657,32 @@ dialog[open], dialog[open]::backdrop { transition: opacity var(--fade) var(--eas
 }
 /* A phone, held upright: the image, then one panel: the frames, or one group of tools
    chosen from the bar at the bottom. A panel of tools takes only the height it needs, up to
-   about four rows unless it's dragged taller, and scrolls past that, so the image keeps most of the screen. The frame tools leave the top bar for the Crop panel. */
+   about four rows unless it's dragged taller, and scrolls past that, so the image keeps most of the screen. Crop is one of the panels. */
 @media not all and (min-width: 600px) {
   /* A phone's stage is narrow, so it keeps a smaller margin. */
   :root { --stage-edge: 12px; }
   /* The bar at the bottom is the page's foot here. */
   #roll, #dock { padding-bottom: 0; }
-  body { --modes-h: 49px; --panel-room: calc(100dvh - var(--bar-h) - var(--modes-h) - 1px - var(--foot) - var(--stage-least)); --panel-max: min(248px, 40vh); --frames-h: min(46vh, 400px); --hist-w: 168px; --hist-h: 56px; grid-template: "where view save" var(--bar-h) "stage stage stage" minmax(0, 1fr) "panel panel panel" auto "crop crop crop" auto "modes modes modes" auto / minmax(0, 1fr) auto auto; }
+  body { --modes-h: 49px; --panel-room: calc(100dvh - var(--bar-h) - var(--modes-h) - 1px - var(--foot) - var(--stage-least)); --panel-max: min(248px, 40vh); --frames-h: min(46vh, 400px); --hist-w: 168px; --hist-h: 56px; grid-template: "where view save" var(--bar-h) "stage stage stage" minmax(0, 1fr) "panel panel panel" auto "modes modes modes" auto / minmax(0, 1fr) auto auto; }
   body[data-frames="closed"] { grid-template-columns: minmax(0, 1fr) auto auto; }
   #bar { display: contents; }
-  #where { grid-area: where; margin: 0; padding: 0 6px; background: var(--bar); border-bottom: 1px solid var(--seam); }
+  #where { background: var(--bar); border-bottom: 1px solid var(--seam); }
   /* The frame name still labels the button for a screen reader. */
   #file-name { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
   #frames-toggle { min-width: 44px; justify-content: center; }
   #where { gap: 2px; }
   #where .sep { margin: 0 4px; }
-  #view-tools { grid-area: view; padding: 0; background: var(--bar); border-bottom: 1px solid var(--seam); }
-  #save { grid-area: save; background: var(--bar); border-bottom: 1px solid var(--seam); }
-  #frame-tools { grid-area: panel; }
-  #crop-tools { grid-area: crop; }
-  #dock { max-height: min(var(--panel-user, var(--panel-max)), var(--panel-room)); }
+  #view-tools { padding: 0; background: var(--bar); border-bottom: 1px solid var(--seam); }
+  #save { background: var(--bar); border-bottom: 1px solid var(--seam); }
+  #crop-open, #crop-tools > .sep { display: none; }
+  #dock, #crop-tools { max-height: min(var(--panel-user, var(--panel-max)), var(--panel-room)); }
   #roll { max-height: min(var(--panel-user, var(--frames-h)), var(--panel-room)); }
-  body:is([data-frames="open"], [data-panel="away"]) :is(#frame-tools, #crop-tools) { display: none; }
-  body:not([data-mode="crop"]) :is(#frame-tools, #crop-tools), body[data-mode="crop"] #dock { display: none; }
-  #frame-tools { padding: 12px 12px 0; background: var(--panel); border-top: 1px solid var(--seam); }
-  /* Dragged shorter, the Crop panel scrolls under its row of frame tools. */
-  #crop-tools { flex-wrap: wrap; gap: 12px 8px; padding: 12px; background: var(--panel); max-height: calc(min(var(--panel-user, 100dvh), var(--panel-room)) - var(--panel-fixed, 0px)); overflow-y: auto; }
-  #crop-tools .sep { display: none; }
-  /* The bar at the bottom already says Crop. */
-  #crop-label { display: none; }
-  #crop-tools .seg { flex: 1 1 100%; }
-  #crop-tools .seg button { flex: 1; }
-  #crop-tools .slider { flex: 1 1 100%; max-width: none; }
+  body:is([data-frames="open"], [data-panel="away"]) #crop-tools,
+  body:not([data-mode="crop"]) #crop-tools, body[data-mode="crop"] #dock { display: none; }
+  /* Two rows in one scrollable panel, even when dragged shorter. */
+  #crop-tools { grid-area: panel; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 8px; padding: 18px 12px 10px; background: var(--panel); border-color: var(--seam); overflow-y: auto; }
+  #crop-tools .seg button { flex: 1 1 auto; padding: 0 4px; }
+  #geometry { grid-column: 1 / -1; }
   body[data-mode="setup"] :is(#develop-head, #develop) { display: none; }
   body[data-mode="tone"] :is(#setup-head, #setup, #color) { display: none; }
   body[data-mode="color"] :is(#setup-head, #setup, #tone) { display: none; }

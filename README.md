@@ -92,7 +92,9 @@ Hold the image to see the positive with your Setup and crop, before any Develop 
 
 Use **Undo** in the top bar or press ⌘Z or Ctrl+Z to take back the last edit on the open frame. A slider drag counts as one edit. You can switch frames and come back to undo more while the folder stays open. Copy to selected and Match film base affect multiple frames and can’t be undone.
 
-The centered measuring area doesn't suit full film strips: for those, set a custom measured area and crop to it.
+Open **Crop** to crop, rotate, mirror or straighten the scan. For a full film strip, set a custom measured area around one picture, then choose **Measured area** in Crop.
+
+Choose **Custom** to adjust the crop, film base or measured area. Drag inside the rectangle to move it, drag a handle to resize it, or drag outside to draw a new one. If the rectangle fills the scan or no film base was detected, drag anywhere on the image to draw. Choose **Done** to apply the rectangle or **Cancel** to keep the previous setting. **Show areas** displays the saved outlines as dashed lines.
 
 ### Matching a roll
 

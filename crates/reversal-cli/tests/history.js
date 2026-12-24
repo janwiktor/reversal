@@ -72,7 +72,7 @@ await rememberSettings(true);
 // can change when a frame comes back from the engine.
 const rect = { x0: 1 / 7, y0: 0.2, x1: 0.8, y1: 0.9 };
 $("crop-draw").click();
-cropDraft = { ...rect };
+setDraftView(rect);
 $("tool-done").click();
 $("crop-full").click();
 await setHint("analysis", rect);

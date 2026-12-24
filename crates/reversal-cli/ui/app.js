@@ -12,17 +12,17 @@ const shortcut = (key) => (navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+
 const LOOKS = ["neutral", "flat", "hard"];
 const FILMS = ["color", "bw"];
 const LIST = new Intl.ListFormat("en", { type: "conjunction" });
-const TOOL_TEXT = {
-  crop: "Drag to set crop for DNG export",
-  area: "Drag over the picture only to set the measured area for conversion. Avoid film base, holder and sprocket holes",
-  base: "Drag over clear, unexposed film, away from sprocket holes and edge markings",
+const DRAW_TOOLS = {
+  crop: { name: "Crop", start: cropToAdjust, text: "Drag to set crop for DNG export" },
+  area: { name: "Measured area", start: measuredArea, hint: "analysis", text: "Measure the picture only. Avoid film edges and holes" },
+  base: { name: "Film base", start: baseToAdjust, hint: "base", text: "Choose clear, unexposed film away from holes and edge markings" },
 };
 
 let current = null;   // { file, settings }, and what the scan was read as
 let tool = null;      // null | "crop" | "area" | "base" | "show" | "size", which Center size opens while it changes
 // The tools that take one finger's drag for themselves.
-const toolDraws = () => ["crop", "area", "base"].includes(tool);
-let cropDraft = null;  // the open crop frame in scan coordinates; applied by Done or Enter
+const toolDraws = () => !!DRAW_TOOLS[tool];
+let draft = null;  // the editable rectangle in scan coordinates, separate from the saved settings
 let refreshTimer = null;  // the preview's next refresh
 let rememberTimer = null;  // the next write of the frame's settings to its sidecar
 let opening = null;       // the frame being loaded
@@ -171,13 +171,9 @@ function fadeOut(el, then) {
 // eases to its new place and the panel's contents ride that edge, so the image resizes smoothly
 // with it. What a panel shows changes at once: only the edge moves.
 const gridRows = (grid = document.body) => getComputedStyle(grid).gridTemplateRows.split(" ").map(parseFloat);
-// The page's rows with the image's at `stage` px. They are the bar, the image, the panel rows and,
-// on a phone, the tool bar: the panel rows under the image fill from the top at their heights and
-// the last takes what's left, so the panel's contents ride its top edge and the tool bar covers
-// what doesn't fit.
+// The panel rides the image's lower edge. The phone's mode bar covers what doesn't fit.
 function pageRows(rows, stage) {
-  const last = phoneLayout.matches ? rows.length - 2 : rows.length - 1;
-  return rows.map((h, i) => (i === 1 ? `${stage}px` : i === last ? "minmax(0px, 1fr)" : i > 1 && i < last ? `minmax(0px, ${h}px)` : `${h}px`)).join(" ");
+  return rows.map((h, i) => i === 1 ? `${stage}px` : i === 2 ? "minmax(0px, 1fr)" : `${h}px`).join(" ");
 }
 function slidePanels(change, grid = panelUnderImage.matches ? document.body : $("bar")) {
   // On a phone and in portrait the panels sit under the image in the page's grid. Elsewhere only
@@ -671,10 +667,11 @@ const framesShown = () => document.body.dataset.frames === "open";
 // On a touch screen the panel under the image, whichever it shows, can be put away, to leave its
 // room to the image. Beside the image the side panel always shows, whatever this says.
 const panelShown = () => document.body.dataset.panel === "shown";
-// What can be in the panel under the image, and what is: on a phone, Crop has a row of frame
-// tools over it.
-const PANEL_IDS = ["roll", "dock", "frame-tools", "crop-tools"];
-const panelParts = () => (framesShown() ? [$("roll")] : phoneLayout.matches && document.body.dataset.mode === "crop" ? [$("frame-tools"), $("crop-tools")] : [$("dock")]);
+const PANEL_IDS = ["roll", "dock", "crop-tools"];
+function activePanel() {
+  if (framesShown()) return $("roll");
+  return phoneLayout.matches && document.body.dataset.mode === "crop" ? $("crop-tools") : $("dock");
+}
 function showFrames(on) {
   document.body.dataset.frames = on ? "open" : "closed";
   if (!panelUnderImage.matches) framesColumn = on;
@@ -682,7 +679,7 @@ function showFrames(on) {
 }
 function showPanel(on) {
   // A value being typed in a panel that goes away is done: its keyboard would stay otherwise.
-  if (!on && document.activeElement?.closest(PANEL_IDS.map((id) => `#${id}`).join())) document.activeElement.blur();
+  if (!on && activePanel().contains(document.activeElement)) document.activeElement.blur();
   document.body.dataset.panel = on ? "shown" : "away";
   markPanels();
 }
@@ -693,15 +690,9 @@ function markPanels() {
   const under = panelUnderImage.matches;
   expand($("frames-toggle"), framesShown() && (panelShown() || !under));
   expand($("panel-handle"), panelShown());
-  $("panel-handle").setAttribute("aria-controls", panelParts().map((el) => el.id).join(" "));
+  $("panel-handle").setAttribute("aria-controls", activePanel().id);
   $("panel-handle").setAttribute("aria-label", under && framesShown() ? "Frames panel" : "Tools panel");
-  fitCropTools();
   pressModes();
-}
-// The frame tools over a phone's Crop panel keep their height, out of what the panel may have.
-function fitCropTools() {
-  const [fixed, scrolls] = panelParts();
-  if (panelShown()) document.body.style.setProperty("--panel-fixed", `${scrolls ? fixed.getBoundingClientRect().height : 0}px`);
 }
 // On a phone the list takes the tools' place, so no group of tools reads as shown, and none
 // while the panel is put away.
@@ -723,7 +714,7 @@ markPanels();
 // itself.
 const PANEL_ANY = 1e5;  // px: taller than any panel, to measure all one has to show
 const stageRow = () => gridRows()[1];
-const panelHeight = () => panelParts().reduce((sum, el) => sum + el.getBoundingClientRect().height, 0);
+const panelHeight = () => activePanel().getBoundingClientRect().height;
 let panelLimit = null;  // the height a drag set, in px, which the stylesheet reads as --panel-user
 function limitPanel(height) {
   panelLimit = height;
@@ -747,7 +738,7 @@ function measurePanel() {
 // down under the page's foot: left to fit its row, a list would fold up between its head and foot.
 function holdPanel(on) {
   for (const id of PANEL_IDS) $(id).style.minHeight = "";
-  if (on) for (const el of panelParts()) el.style.minHeight = `${el.getBoundingClientRect().height}px`;
+  if (on) activePanel().style.minHeight = `${panelHeight()}px`;
 }
 // The panel's edge where the layout puts it, or `stage` px under the bar, over the held panel.
 function placePanelEdge(stage) {
@@ -875,6 +866,7 @@ for (const layout of [phoneLayout, panelUnderImage]) {
     showHistRows(histRows.clip, histRows.stored, { now: true });
   });
 }
+phoneLayout.addEventListener("change", markPanels);
 panelUnderImage.addEventListener("change", () => {
   showFrames(panelUnderImage.matches ? !shownName : framesColumn);
   // With no frame open, the list under the image is all there is to work with.
@@ -889,7 +881,7 @@ for (const button of document.querySelectorAll("#modes button")) {
     showFrames(false);
     showPanel(true);
     // Each panel from its top: scrolled as the last one was, its heading would be out of view.
-    $("dock").scrollTop = 0;
+    activePanel().scrollTop = 0;
   }));
 }
 
@@ -1065,7 +1057,7 @@ function finishSlider() {
 function undoLabel() {
   if (!current || opening || batch?.task === "roll" ||
       (batch?.task === "save" && (!savingFiles || savingFiles.has(current.file)))) return null;
-  if (tool === "crop") return "Cancel crop";
+  if (toolDraws()) return "Cancel " + DRAW_TOOLS[tool].name.toLowerCase();
   const history = pendingSetup ?? current.history;
   const action = sliderEdit?.name ?? history.past.at(-1)?.name ?? pendingSetup?.name;
   return action ? "Undo " + action : null;
@@ -1081,7 +1073,7 @@ function undo() {
   finishSlider();
   if (!undoLabel()) return;
   withdrawCopy();
-  if (tool === "crop") { setTool(null); return; }
+  if (toolDraws()) { setTool(null); return; }
   const history = pendingSetup ?? current.history;
   if (!history.past.length) { cancelSetup(); return; }
   const { before } = history.past.pop();
@@ -1092,7 +1084,6 @@ function undo() {
     current.settings.hints = live.hints;
     adj().straighten = live.adjust.straighten;
   }
-  cancelDrags();
   changed();
 }
 $("undo").addEventListener("click", undo);
@@ -1217,7 +1208,7 @@ async function open(name) {
 function setBusy(busy) {
   $("reset").disabled = busy || !current;
   const empty = !current && !opening;
-  for (const part of ["frame-tools", "view-tools", "crop-tools", "develop", "setup"]) $(part).inert = empty;
+  for (const part of ["view-tools", "crop-tools", "develop", "setup"]) $(part).inert = empty;
   updateSaveButton();
   if (busy && !batch) $("export").disabled = true;
 }
@@ -1511,15 +1502,18 @@ function finishDrawing() {
 }
 $("crop-full").addEventListener("click", () => { if (current) { cancelDrawing(); setCrop(null); } });
 $("crop-frame").addEventListener("click", () => { if (current) { cancelDrawing(); setCrop({ ...current.settings.estimate.area }); } });
-$("crop-draw").addEventListener("click", () => { if (current && tool !== "crop") setTool("crop"); });
-function toggleTool(t) {
+for (const name of Object.keys(DRAW_TOOLS)) {
+  $(`${name}-draw`).addEventListener("click", () => {
+    if (!current || tool === name) return;
+    applyOpenCrop();
+    setTool(name);
+  });
+}
+$("show-areas").addEventListener("click", () => {
   if (!current) return;
   applyOpenCrop();
-  setTool(tool === t ? null : t);
-}
-$("area-draw").addEventListener("click", () => toggleTool("area"));
-$("base-draw").addEventListener("click", () => toggleTool("base"));
-$("show-areas").addEventListener("click", () => toggleTool("show"));
+  setTool(tool === "show" ? null : "show");
+});
 $("area-auto").addEventListener("click", () => {
   finishDrawing();
   if (current && hints().analysis) setHint("analysis", null);
@@ -1531,7 +1525,7 @@ $("base-auto").addEventListener("click", () => {
 $("base-roll").addEventListener("click", openRollFlow);
 for (const film of FILMS) $(`film-${film}`).addEventListener("click", () => setFilm(film));
 $("tool-cancel").addEventListener("click", () => setTool(null));
-$("tool-done").addEventListener("click", () => { if (tool === "crop") applyCrop(); else setTool(null); });
+$("tool-done").addEventListener("click", finishTool);
 document.addEventListener("keydown", (e) => {
   if ($("roll-flow").open || $("about").open) return;
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !e.isComposing &&
@@ -1552,17 +1546,17 @@ document.addEventListener("keydown", (e) => {
     if (batch?.task !== "save" && !$("export").disabled) $("export").click();
     return;
   }
-  if (tool === "crop") {
+  if (toolDraws()) {
     // A button reached with the keyboard keeps its own Enter.
-    if (e.key === "Enter" && !e.target.matches("button:not(.crop-h):focus-visible")) {
+    if (e.key === "Enter" && !e.target.matches("button:not(.draft-h):focus-visible")) {
       e.preventDefault();
-      applyCrop();
+      finishTool();
       return;
     }
-    const step = CROP_NUDGE[e.key];
+    const step = NUDGE[e.key];
     if (step && !e.target.matches("input[type=range], input[type=text]")) {
       e.preventDefault();
-      nudgeCrop(step, e.shiftKey ? 10 : 1, e.target.dataset?.edge);
+      if (draft) nudgeDraft(step, e.shiftKey ? 10 : 1, e.target.dataset?.edge);
       return;
     }
   }
@@ -1659,6 +1653,12 @@ $("export").addEventListener("click", async () => {
 
 async function save(files) {
   if (batch) return;
+  // A sample changes the conversion. Give the user a chance to confirm it before
+  // writing this frame with the previous measurement.
+  if (sampleChanged() && files.includes(current.file)) {
+    status("Choose Done or Cancel before saving this frame");
+    return;
+  }
   try {
     await rememberSettings(true);
     batch = await ask("/api/export", { files });
@@ -2094,6 +2094,8 @@ async function measureNow(done, clearsWarning) {
     const film = filmNow();
     const { estimate, baseFound, filmDetected } = await ask("/api/estimate", { file, hints: hints(), straighten: adj().straighten, film });
     if (current?.file !== file || id !== latestMeasure) return true;
+    // Detect may still be running when Custom opens. Follow its result until the user edits.
+    const followBase = tool === "base" && !draftDrag && !sampleChanged();
     current.settings.estimate = estimate;
     current.baseFound = baseFound;
     current.filmDetected = filmDetected;
@@ -2101,8 +2103,9 @@ async function measureNow(done, clearsWarning) {
     if (clearsWarning) current.warning = null;
     // A crop on the measured area follows it, checked now because the crop may have changed meanwhile.
     if (adj().crop && sameRect(adj().crop, areaBefore)) adj().crop = { ...estimate.area };
-    if (cropDraft && sameRect(cropDraft, areaBefore)) cropDraft = { ...estimate.area };
+    if (tool === "crop" && sameRect(draft, areaBefore)) draft = { ...estimate.area };
     finishSetup(true);
+    if (followBase) draft = baseToAdjust();
     status(done);
   } catch (e) {
     if (current?.file !== file || id !== latestMeasure) return true;
@@ -2196,41 +2199,36 @@ for (const type of ["blur", "visibilitychange", "pagehide", "contextmenu"]) addE
 for (const type of ["wheel", "gesturestart"]) $("stage").addEventListener(type, stopCompare);
 
 // ---------- Tools and overlay ----------
+const draftLayer = $("draft-layer");
 // Region tools show the whole scan (straightened, mirrored, rotated) with the areas drawn on it.
 function setTool(t) {
   stopCompare();
   // A tool opens on the entire scan, which is what it works on. From another tool, the view
   // stays where it was moved to.
-  if (t && !tool) zoomOut();
+  if (t && (!tool || t === "size")) zoomOut();
   tool = t;
   document.body.dataset.tool = t ?? "";
   document.body.toggleAttribute("data-draws", toolDraws());
-  cropDraft = t === "crop" ? { ...cropToAdjust() } : null;
-  cropDrag = null;
-  dragStart = null;
-  // Center size shows its area on the entire scan, so the area is in view.
-  if (t === "size") zoomOut();
-  // The crop frame shows once the entire scan is on screen.
-  $("crop-layer").hidden = true;
-  $("crop-layer").style.cursor = "";
-  $("overlay").toggleAttribute("hidden", !t || t === "crop"); // SVG elements don't reflect .hidden
-  // Areas drawn for another tool, or on another view, don't show for this one.
-  if (t && t !== "crop") {
-    if (fullShown) drawOverlay();
-    else $("overlay").innerHTML = "";
-  }
+  draftDrag = null;
+  draft = DRAW_TOOLS[t]?.start() ?? null;
+  draftLayer.hidden = true;
+  draftLayer.style.cursor = "";
+  if (toolDraws()) draftLayer.setAttribute("aria-label", DRAW_TOOLS[t].name);
+  $("overlay").toggleAttribute("hidden", !t || !!draft);
+  $("overlay").innerHTML = "";
   // Center size shows its area with no bar: the slider being moved says what it is.
   $("toolbar").hidden = !t || t === "size";
   // A closing bar keeps its words while it fades.
   if (t && t !== "size") {
-    $("tool-text").textContent = TOOL_TEXT[t] ?? "";
+    $("tool-text").textContent = DRAW_TOOLS[t]?.text ?? "";
     $("tool-cancel").hidden = t === "show";
-    $("tool-done").hidden = t === "area" || t === "base";
-    $("tool-done").title = t === "crop" ? "Enter" : "Esc";
-    $("tool-done").setAttribute("aria-keyshortcuts", t === "crop" ? "Enter" : "Escape");
+    $("tool-done").disabled = toolDraws() && !draft;
+    $("tool-done").title = toolDraws() ? "Enter" : "Esc";
+    $("tool-done").setAttribute("aria-keyshortcuts", toolDraws() ? "Enter" : "Escape");
   }
   // The bar's words, the legend among them, are in place before the image makes room for them.
-  showLegend();
+  if (t && fullShown) drawOverlay();
+  else showLegend();
   placeStage();
   if (current) changed(0);
 }
@@ -2266,9 +2264,18 @@ const svgRect = (r, cls) => rectMarkup(rectInView(r, adj()), cls);
 // What the analysis ignores as film holder, while Show areas is on. A custom area is measured as drawn.
 const holderKey = () => [...current.settings.estimate.base_rgb, adj().straighten].join();
 const holderKnown = () => current.holder?.key === holderKey();
-// A film base that's only a guess has no area worth showing: the scan showed no clear film.
-// Nor has one taken from the roll: its value didn't come from where this frame's was found.
-const baseKnown = () => !!hints().base || (current.baseFound && !hints().base_rgb);
+// Use the chosen size even while the engine is still measuring it.
+function measuredArea() {
+  return hints().analysis ?? centerArea();
+}
+function baseToAdjust() {
+  if (hints().base) return hints().base;
+  // Until Detect replaces a manual sample, the estimate still holds the old rectangle.
+  if (!current.baseFound || pendingSetup?.before.settings.hints.base) return null;
+  return current.settings.estimate.base_area;
+}
+// A roll value has no local outline. Custom can still start from this frame's own detection.
+const shownBase = () => hints().base_rgb && !hints().base ? null : baseToAdjust();
 function holderAreas() {
   return tool === "show" && !hints().analysis && holderKnown() ? current.holder.areas : [];
 }
@@ -2278,7 +2285,7 @@ function showLegend() {
   if (tool !== "show") return;
   // Until the holder is known, keep it named so the text doesn't change under the reader.
   const holder = !hints().analysis && !(holderKnown() && !current.holder.areas.length);
-  const items = new Map([...(baseKnown() ? [["film base", "base"]] : []), ["measured area", "area"]]);
+  const items = new Map([...(shownBase() ? [["film base", "base"]] : []), ["measured area", "area"]]);
   if (adj().crop) items.set("final crop", "crop");
   if (holder) items.set("detected film holder", "holder");
   const list = LIST.formatToParts([...items.keys()]).flatMap((p) => {
@@ -2311,28 +2318,24 @@ async function loadHolder() {
     if (current?.file === file) couldNot("find the film holder", e);
   }
 }
-function drawOverlay(drag) {
+function drawOverlay() {
   if (!current || !tool) return;
-  if (tool === "crop") {
-    drawCropFrame();
-    if ($("crop-layer").hidden) {
-      $("crop-layer").hidden = false;
-      $("crop-box").focus({ preventScroll: true });
+  if (toolDraws()) {
+    drawDraft();
+    if (draftLayer.hidden) {
+      draftLayer.hidden = false;
+      draftLayer.focus({ preventScroll: true });
     }
-    return;
   }
-  const e = current.settings.estimate;
+  if (draft) return;
   if (tool === "size") { $("overlay").innerHTML = svgRect(centerArea(), "area"); return; }
-  // A centered area shows at the size it's set to, measured yet or not.
-  const area = hints().analysis ? e.area : centerArea();
-  // The dashed measured area goes over the crop, so both show when they're the same rectangle.
-  let s = holderShape() + (adj().crop ? svgRect(adj().crop, "crop") : "") + svgRect(area, "area") + (baseKnown() ? svgRect(e.base_area, "base") : "");
-  if (drag) s += rectMarkup(drag, `drag ${tool}`);
-  $("overlay").innerHTML = s;
+  const base = shownBase();
+  $("overlay").innerHTML = holderShape() + (adj().crop ? svgRect(adj().crop, "crop") : "") +
+    svgRect(measuredArea(), "area") + (base ? svgRect(base, "base") : "");
   showLegend();
 }
 
-let dragStart = null;  // where an area is being drawn from, with the pointer that draws it
+// ---------- Editable rectangles ----------
 // The least an area spans of the view, each way. A drag along a narrow film edge is a line, so a
 // film base gets this width around it; one that's short both ways is a click, and draws nothing.
 // A measured area thin either way is a slip: colors can't be measured on a line.
@@ -2350,46 +2353,20 @@ function drawnArea(p, q) {
   [r.y0, r.y1] = widened(r.y0, r.y1);
   return r;
 }
-const eventPoint = (ev) => {
+// A grab can start outside the scan. Preserve that offset for the whole drag.
+// Only a newly drawn rectangle needs its two endpoints clipped here.
+const eventPoint = (ev, kind) => {
   const b = $("view").getBoundingClientRect();
-  return [clamp((ev.clientX - b.left) / b.width, 0, 1), clamp((ev.clientY - b.top) / b.height, 0, 1)];
+  const x = (ev.clientX - b.left) / b.width, y = (ev.clientY - b.top) / b.height;
+  return kind === "draw" ? [clamp(x, 0, 1), clamp(y, 0, 1)] : [x, y];
 };
-$("overlay").addEventListener("pointerdown", (ev) => {
-  if (!["area", "base"].includes(tool) || ev.button !== 0 || dragStart || touches.size > 1) return;
-  dragStart = { pointer: ev.pointerId, at: eventPoint(ev) };
-  $("overlay").setPointerCapture(ev.pointerId);
-});
-// A drag that ends without its pointer coming up here, as when the tool closes under it, draws
-// nothing, and leaves the next one free to start.
-$("overlay").addEventListener("lostpointercapture", (ev) => { if (dragStart?.pointer === ev.pointerId) dragStart = null; });
-$("overlay").addEventListener("pointermove", (ev) => {
-  if (dragStart?.pointer === ev.pointerId) drawOverlay(drawnArea(dragStart.at, eventPoint(ev)));
-});
-// A drag the system takes over, as for a scroll, draws nothing.
-$("overlay").addEventListener("pointercancel", (ev) => {
-  if (dragStart?.pointer !== ev.pointerId) return;
-  dragStart = null;
-  drawOverlay();
-});
-$("overlay").addEventListener("pointerup", (ev) => {
-  if (dragStart?.pointer !== ev.pointerId) return;
-  const view = drawnArea(dragStart.at, eventPoint(ev));
-  dragStart = null;
-  if (!view) { drawOverlay(); return; }
-  const scan = rectInScan(view, adj());
-  const t = tool;
-  setTool(null);
-  setHint(t === "area" ? "analysis" : "base", scan);
-});
-
-// ---------- Crop frame ----------
 // The draft stays in scan coordinates so it follows a rotate or mirror. Drags work in the displayed
 // view, where 0–1 spans the entire scan as shown.
 const FULL_SCAN = { x0: 0, y0: 0, x1: 1, y1: 1 };
 const CROP_MIN_PX = 40;      // so the frame's handles stay usable
 const CROP_DRAW_MIN_PX = 4;  // a shorter drag is a click, which leaves the frame alone
-const CROP_NUDGE = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-let cropDrag = null;  // { pointer, kind: "move" | "draw" | an edge, start: view point, from: view rect }
+const NUDGE = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+let draftDrag = null;  // { pointer, kind: "move" | "draw" | an edge, start: view point, from: view rect }
 
 const isCustomCrop = (c) => c && !sameRect(c, current.settings.estimate.area);
 // A custom crop stays with the frame when another crop replaces it, so Custom can bring it back.
@@ -2404,33 +2381,55 @@ function cropToAdjust() {
   const crop = adj().crop;
   return isCustomCrop(crop) ? crop : current.settings.custom_crop ?? crop ?? FULL_SCAN;
 }
-function applyCrop() {
-  setCrop(sameRect(cropDraft, FULL_SCAN) ? null : cropDraft);
+// Use the precision of the settings file so even a one-pixel nudge at high zoom counts.
+function sampleChanged() {
+  const sample = DRAW_TOOLS[tool];
+  return sample?.hint && draft && settingsKey(draft) !== settingsKey(sample.start());
+}
+function finishTool() {
+  if (!toolDraws()) { setTool(null); return; }
+  if (!draft || draftDrag) return;
+  if (tool === "crop") {
+    setCrop(sameRect(draft, FULL_SCAN) ? null : draft);
+    setTool(null);
+    return;
+  }
+  // Done can turn an untouched automatic rectangle into a custom sample.
+  const key = DRAW_TOOLS[tool].hint, rect = draft;
+  if (settingsKey(rect) === settingsKey(hints()[key])) { setTool(null); return; }
+  if (rollBusy()) return;
   setTool(null);
+  setHint(key, rect);
 }
 function applyOpenCrop() {
-  if (tool === "crop" && current) applyCrop();
+  if (tool !== "crop" || !current) return;
+  cancelDraftDrag();
+  finishTool();
 }
-function cropView() {
-  return rectInView(cropDraft, adj());
+function draftView() {
+  return draft && rectInView(draft, adj());
 }
-function setCropView(v) {
-  const a = adj();
-  cropDraft = rectInScan(v, a);
-  drawCropFrame();
+function setDraftView(v) {
+  draft = v && rectInScan(v, adj());
+  drawDraft();
 }
-const cropFills = (v) => v.x1 - v.x0 > 0.999 && v.y1 - v.y0 > 0.999;
-function drawCropFrame() {
-  const v = cropView();
-  for (const el of [$("crop-box"), $("crop-hole")]) {
+const fillsScan = (v) => v.x1 - v.x0 > 0.999 && v.y1 - v.y0 > 0.999;
+function drawDraft() {
+  $("tool-done").disabled = !draft;
+  $("draft-box").hidden = !draft;
+  $("overlay").toggleAttribute("hidden", !!draft);
+  if (!draft) return;
+  const v = draftView();
+  for (const el of [$("draft-box"), $("draft-hole")]) {
     el.style.left = `${v.x0 * 100}%`;
     el.style.top = `${v.y0 * 100}%`;
     el.style.width = `${(v.x1 - v.x0) * 100}%`;
     el.style.height = `${(v.y1 - v.y0) * 100}%`;
   }
-  $("crop-box").classList.toggle("fills", cropFills(v));
+  $("draft-box").classList.toggle("fills", fillsScan(v));
 }
-function cropMinSize() {
+function draftMinSize() {
+  if (tool !== "crop") return [AREA_MIN, AREA_MIN];
   const b = $("view").getBoundingClientRect();
   return [Math.min(1, CROP_MIN_PX / b.width), Math.min(1, CROP_MIN_PX / b.height)];
 }
@@ -2441,7 +2440,7 @@ function movedRect(v, dx, dy) {
 }
 // `edge` names the sides that move: "n", "e", "s", "w", or a corner like "nw".
 function resizedRect(v, edge, dx, dy, keepShape) {
-  const [minW, minH] = cropMinSize();
+  const [minW, minH] = draftMinSize();
   const r = { ...v };
   if (edge.includes("w")) r.x0 = clamp(v.x0 + dx, 0, v.x1 - minW);
   if (edge.includes("e")) r.x1 = clamp(v.x1 + dx, v.x0 + minW, 1);
@@ -2458,50 +2457,55 @@ function resizedRect(v, edge, dx, dy, keepShape) {
   if (edge.includes("n")) r.y0 = v.y1 - h; else r.y1 = v.y0 + h;
   return r;
 }
-function drawnRect(p, q) {
-  const [minW, minH] = cropMinSize();
+function drawnCrop(p, q) {
+  const [minW, minH] = draftMinSize();
   const r = rectFromPoints(p, q);
   if (r.x1 - r.x0 < minW) { r.x1 = Math.min(1, r.x0 + minW); r.x0 = r.x1 - minW; }
   if (r.y1 - r.y0 < minH) { r.y1 = Math.min(1, r.y0 + minH); r.y0 = r.y1 - minH; }
   return r;
 }
 // Arrows move the frame, or the edge or corner that has focus.
-function nudgeCrop([dx, dy], px, edge) {
+function nudgeDraft([dx, dy], px, edge) {
   const b = $("view").getBoundingClientRect();
   if (!b.width) return;
-  const v = cropView(), x = dx * px / b.width, y = dy * px / b.height;
-  setCropView(edge ? resizedRect(v, edge, x, y, false) : movedRect(v, x, y));
+  const v = draftView(), x = dx * px / b.width, y = dy * px / b.height;
+  setDraftView(edge ? resizedRect(v, edge, x, y, false) : movedRect(v, x, y));
 }
-$("crop-layer").addEventListener("pointerdown", (ev) => {
-  if (tool !== "crop" || ev.button !== 0 || cropDrag || touches.size > 1) return;
+draftLayer.addEventListener("pointerdown", (ev) => {
+  if (!toolDraws() || ev.button !== 0 || draftDrag || touches.size > 1) return;
   ev.preventDefault();
-  const from = cropView();
+  const from = draftView();
   const edge = ev.target.closest("[data-edge]")?.dataset.edge;
   // A frame filling the scan has nowhere to move, so dragging inside it draws a new one.
-  const kind = edge ?? (ev.target.closest("#crop-box") && !cropFills(from) ? "move" : "draw");
-  cropDrag = { pointer: ev.pointerId, kind, start: eventPoint(ev), from };
-  // The capture decides the cursor, so keep the one for what was grabbed.
-  $("crop-layer").style.cursor = getComputedStyle(ev.target).cursor;
-  $("crop-layer").setPointerCapture(ev.pointerId);
-  $("crop-box").focus({ preventScroll: true });
+  const kind = edge ?? (ev.target.closest("#draft-box") && !fillsScan(from) ? "move" : "draw");
+  draftDrag = { pointer: ev.pointerId, kind, start: eventPoint(ev, kind), from };
+  draftLayer.style.cursor = getComputedStyle(ev.target).cursor;
+  draftLayer.setPointerCapture(ev.pointerId);
+  draftLayer.focus({ preventScroll: true });
 });
-$("crop-layer").addEventListener("pointermove", (ev) => {
-  if (cropDrag?.pointer !== ev.pointerId) return;
-  const { kind, start, from } = cropDrag;
-  const p = eventPoint(ev), dx = p[0] - start[0], dy = p[1] - start[1];
-  if (kind === "move") setCropView(movedRect(from, dx, dy));
-  else if (kind !== "draw") setCropView(resizedRect(from, kind, dx, dy, ev.shiftKey));
+function dragDraft(ev) {
+  if (draftDrag?.pointer !== ev.pointerId) return;
+  const { kind, start, from } = draftDrag;
+  const p = eventPoint(ev, kind), dx = p[0] - start[0], dy = p[1] - start[1];
+  if (kind === "move") setDraftView(movedRect(from, dx, dy));
+  else if (kind !== "draw") setDraftView(resizedRect(from, kind, dx, dy, ev.shiftKey));
+  else if (tool !== "crop") setDraftView(drawnArea(start, p) ?? from);
   else {
     const b = $("view").getBoundingClientRect();
-    if (Math.max(Math.abs(dx) * b.width, Math.abs(dy) * b.height) >= CROP_DRAW_MIN_PX) setCropView(drawnRect(start, p));
-    else setCropView(from);
+    const distance = Math.max(Math.abs(dx) * b.width, Math.abs(dy) * b.height);
+    setDraftView(distance >= CROP_DRAW_MIN_PX ? drawnCrop(start, p) : from);
   }
+}
+draftLayer.addEventListener("pointermove", dragDraft);
+draftLayer.addEventListener("pointerup", (ev) => {
+  if (draftDrag?.pointer !== ev.pointerId) return;
+  dragDraft(ev);
+  draftDrag = null;
+  draftLayer.style.cursor = "";
 });
-for (const type of ["pointerup", "pointercancel"]) {
-  $("crop-layer").addEventListener(type, (ev) => {
-    if (cropDrag?.pointer !== ev.pointerId) return;
-    cropDrag = null;
-    $("crop-layer").style.cursor = "";
+for (const type of ["pointercancel", "lostpointercapture"]) {
+  draftLayer.addEventListener(type, (ev) => {
+    if (draftDrag?.pointer === ev.pointerId) cancelDraftDrag();
   });
 }
 
@@ -2545,7 +2549,10 @@ async function refresh() {
     fullShown = full;
     shownShot = shot;
     // Areas drawn on the entire scan don't fit a picture that isn't it.
-    if (!full && tool && tool !== "crop") $("overlay").innerHTML = "";
+    if (!full) {
+      $("overlay").innerHTML = "";
+      draftLayer.hidden = true;
+    }
     // The sharper part made for this picture shows with it. One made for another doesn't.
     showDetail();
     $("view").hidden = false;
@@ -2568,7 +2575,7 @@ async function refresh() {
 }
 
 // The stage's padding is the room around the image, which the stylesheet sets: a margin, room for
-// the crop frame's handles, and room above for an open tool's bar, which this measures. The image
+// the draft's handles, and room above for an open tool's bar, which this measures. The image
 // eases into what's left, so the bar never covers it. Messages pass over the image and take none.
 let barRoom = "";
 function placeStage() {
@@ -2668,17 +2675,12 @@ onDouble($("stage"), (e) => {
   const full = zoomFull();
   zoomTo(zoom.z > 1 ? 1 : full > ZOOM_MIN_GAIN ? full : zoomMax(), { x: e.clientX, y: e.clientY }, true);
 });
-// A drawing or a crop drag under way gives way to a move of the image.
-function cancelDrags() {
-  if (dragStart) {
-    dragStart = null;
-    drawOverlay();
-  }
-  if (cropDrag) {
-    setCropView(cropDrag.from);
-    cropDrag = null;
-    $("crop-layer").style.cursor = "";
-  }
+// A pinch or an interrupted drag restores the previous draft.
+function cancelDraftDrag() {
+  if (!draftDrag) return;
+  setDraftView(draftDrag.from);
+  draftDrag = null;
+  draftLayer.style.cursor = "";
 }
 
 // Two fingers on the stage pinch and move the image, wherever on it they land: the stage hears
@@ -2693,7 +2695,7 @@ const fingers = () => {
 };
 function touchesChanged() {
   if (touches.size === 2) {
-    cancelDrags();
+    cancelDraftDrag();
     pinch = { ...zoom, ...fingers() };
   } else {
     pinch = null;
@@ -2734,6 +2736,7 @@ for (const end of ["pointerup", "pointercancel"]) {
 // Fingers the page stops hearing of, as when the app goes to the background, are no longer down.
 for (const type of ["blur", "visibilitychange"]) {
   addEventListener(type, () => {
+    cancelDraftDrag();
     if (!touches.size) return;
     touches.clear();
     touchesChanged();
