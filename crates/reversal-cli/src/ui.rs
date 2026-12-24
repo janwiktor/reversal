@@ -1642,6 +1642,13 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn drawing_and_adjusting_a_sample_waits_for_confirmation() {
+        let dir = run_page_test("areas");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn undo_during_autosave_reaches_the_sidecar_and_export() {
         let dir = run_page_test("history");
         let folder = Folder::new(dir.clone());
