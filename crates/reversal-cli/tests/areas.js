@@ -180,9 +180,12 @@ for (const editFirst of [false, true]) {
 window.fetch = fetchScan;
 
 // Exercise the touch layout in the desktop web view, including real hit testing.
-for (const rule of document.styleSheets[0].cssRules) {
-  if (rule.media?.mediaText === "(any-pointer: coarse)") rule.media.mediaText = "all";
-}
+const enableTouch = (sheet) => {
+  for (const rule of sheet.cssRules) {
+    if (rule.media?.mediaText === "(any-pointer: coarse)") rule.media.mediaText = "all";
+  }
+};
+enableTouch(document.styleSheets[0]);
 $("stage").style.transition = "none";
 await start("base");
 fit();
@@ -202,3 +205,33 @@ const horizontal = box("draft-box");
 check(edge("nw").top >= box("toolbar").bottom - 1, "Tool bar covered a corner");
 check(hit(horizontal.left + horizontal.width / 4, horizontal.top + 12) === $("draft-box"),
   "A finger on the horizontal strip would resize it instead of moving it");
+
+// Compare the phone's angle field with a standard slider, including at the end of the track.
+const phone = document.createElement("iframe");
+phone.height = 800;
+phone.style.border = "0";
+document.body.append(phone);
+const page = phone.contentDocument;
+const link = document.querySelector('link[rel="stylesheet"]').cloneNode();
+await new Promise((resolve, reject) => {
+  link.onload = resolve;
+  link.onerror = reject;
+  page.head.append(link);
+});
+enableTouch(link.sheet);
+page.body.dataset.mode = "crop";
+page.body.dataset.frames = "closed";
+page.body.append($("crop-tools").cloneNode(true));
+const value = box("exposure-val");
+const rect = (id) => page.getElementById(id).getBoundingClientRect();
+page.getElementById("straighten").value = 10;
+for (const width of [320, 393, 430]) {
+  phone.width = width;
+  check(phone.clientWidth === width, "Phone viewport did not resize");
+  const angle = rect("straighten-val"), slider = rect("straighten");
+  const centerY = angle.top + angle.height / 2;
+  check(angle.width === value.width && angle.height === value.height && centerY < slider.top &&
+    Math.abs(angle.right - slider.right) < 1 && angle.right <= width &&
+    page.elementFromPoint(angle.left + angle.width / 2, centerY) === page.getElementById("straighten-val"),
+    "Straighten should show a standard value field above the track's right end at " + width + "px");
+}
