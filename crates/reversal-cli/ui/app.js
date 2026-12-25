@@ -88,6 +88,8 @@ async function api(path, body, keepalive = false) {
     try { problem = await res.json(); } catch {}
     const error = new Error(problem?.error || `HTTP ${res.status}`);
     error.reason = problem?.reason;
+    error.file = problem?.file;
+    error.copied = problem?.copied;
     error.status = res.status;
     error.retryAfter = Number(res.headers.get("Retry-After"));
     throw error;
@@ -255,11 +257,11 @@ const developNotices = new Set();
 // hides it for this visit without changing the list kept in the folder.
 let offer = null;
 let offerShown = false;  // the message on screen is the offer
-// `action` is { label, run }: one thing to do about the message, which closes it.
+// An action has a label and a run function. Decisions add a separate Cancel button.
 function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null } = {}) {
   // A routine confirmation mustn't take away a warning, Retry or an interrupted save.
   // An alert can interrupt the offer until the alert is dismissed.
-  if ((noteSource?.saving || noteSource === open || noteSource === refresh || offer) && text && !stay && !text.includes("\n")) return;
+  if ((noteSource?.saving || noteSource?.copy || noteSource === open || noteSource === refresh || offer) && text && !stay && !text.includes("\n")) return;
   if (offer && !text) { if (!offerShown) showOffer(); return; }
   // Wait for the picture and for any interrupted save to give the message room.
   if (!text && current?.developNotice && !$("view").hidden) {
@@ -285,9 +287,11 @@ function status(text = "", { stay = false, progress = false, reveal = false, act
     $("note-details").hidden = !rest.length;
     $("reveal").hidden = !reveal;
     noteAction = action?.run ?? null;
-    $("note").toggleAttribute("data-wrap", offerShown || (!!action && rest.length > 0));
-    $("note-cancel").hidden = !offerShown;
-    $("note-action").classList.toggle("strong", offerShown);
+    $("note").toggleAttribute("data-wrap", !!action?.cancel || (!!action && rest.length > 0));
+    $("note-cancel").hidden = !action?.cancel;
+    $("note-cancel").title = action?.cancelTitle ?? "";
+    $("note-cancel").onclick = action?.cancel ?? null;
+    $("note-action").classList.toggle("strong", !!action?.cancel);
     $("note-action").hidden = !action;
     $("note-action").textContent = action?.label ?? "";
     // Without buttons, a message is its words alone.
@@ -360,7 +364,6 @@ function dismissNote() {
 }
 // For the keyboard and screen readers, which can't click the box.
 $("note-dismiss").addEventListener("click", dismissNote);
-$("note-cancel").addEventListener("click", () => answerOffer(cancelRemaining));
 $("note-action").addEventListener("click", () => {
   const run = noteAction;
   if (!run) return;
@@ -681,7 +684,7 @@ function updateSaveButton() {
   toShell("busy", { busy: !!batch });
   showCount();
   const saving = batch?.task === "save";
-  $("copy-adjust").disabled = !!batch || !current || !copyTargets().length;
+  $("copy-adjust").disabled = copying || !!batch || !current || !copyTargets().length;
   withdrawStaleCopy();
   button.classList.toggle("saving", saving);
   if (saving) {
@@ -1402,6 +1405,10 @@ function syncControls() {
 }
 function showControls(film) {
   const a = adj();
+  withdrawStaleCopy();
+  const what = developScope(film);
+  $("copy-adjust").title = `Copy ${what} to the selected frames. Setup, crop and orientation stay unchanged.`;
+  $("reset").title = `Reset ${what}`;
   // Black and white has only Tone to develop. On a phone, its Color panel gives way to Tone.
   document.body.dataset.film = film;
   if (film === "bw" && document.body.dataset.mode === "color") {
@@ -1738,7 +1745,7 @@ $("reset").addEventListener("click", () => {
     for (const id of SLIDERS) if (!(bw && COLOR_SLIDERS.includes(id))) adj()[id] = 0;
     adj().look = "neutral";
   });
-  status(bw ? "Tone reset" : "Tone and color reset");
+  status("Develop settings reset");
 });
 
 // ---------- Copying adjustments ----------
@@ -1746,6 +1753,8 @@ $("reset").addEventListener("click", () => {
 // profile and balance. What belongs to each frame stays with it: its crop, straightening and
 // turns, and its setup, for which Match film base is the tool. It replaces what those frames had
 // and can't be taken back, so it asks first.
+let copying = false;
+const developScope = (film) => film === "bw" ? "profile and tone" : "profile, tone and color";
 function copyTargets() {
   return selectedNames().filter((name) => name !== current?.file);
 }
@@ -1753,45 +1762,47 @@ function copyTargets() {
 // the frames it would go to. Once any of them changes, the question is no longer the one that
 // Copy would answer, so it's put away: it replaces what frames had, with no way back.
 const copyAbout = () => JSON.stringify([current?.file, current && filmNow() !== "bw", copyTargets()]);
-let copyAsked = null;  // { about, run } while the question is up
 function withdrawCopy() {
-  if (copyAsked && noteAction === copyAsked.run) status();
-  copyAsked = null;
+  if (noteSource?.copy) status();
 }
 function withdrawStaleCopy() {
-  if (copyAsked && (batch || copyAsked.about !== copyAbout())) withdrawCopy();
+  if (noteSource?.copy && (batch || noteSource.copy !== copyAbout())) withdrawCopy();
 }
 $("copy-adjust").addEventListener("click", () => {
   const files = copyTargets();
-  if (!current || batch || opening || !files.length) return;
-  // Black and white film has no color to give: its color sliders are hidden.
-  const color = filmNow() !== "bw";
-  const what = color ? "tone and color" : "tone";
+  if (!current || batch || opening || copying || !files.length) return;
+  const film = filmNow();
   const about = copyAbout();
   const run = () => {
-    const asked = copyAsked;
-    copyAsked = null;
     // Answered after the frame, its film or the selection changed, it does nothing.
-    if (asked?.run !== run || batch || opening || about !== copyAbout()) return;
+    if (copying || batch || opening || about !== copyAbout()) return;
     // The adjustments as they are now: a slider moved since the question counts.
-    copyAdjustments(structuredClone(adj()), color, files).catch((e) => couldNot("copy adjustments", e));
+    copyAdjustments(structuredClone(adj()), film !== "bw", files);
   };
-  copyAsked = { about, run };
-  status(`Copy current ${what} to ${plural(files.length, "selected frame")}? It replaces previous settings`, {
-    stay: true,
-    action: { label: "Copy", run },
+  status(`Replace ${developScope(film)} on ${plural(files.length, "selected frame")}? This can't be undone`, {
+    stay: true, source: { copy: about },
+    action: { label: "Copy", run, cancel: withdrawCopy, cancelTitle: "Cancel copy" },
   });
 });
 
 async function copyAdjustments(adjust, color, files) {
+  copying = true;
+  updateSaveButton();
   try {
-    await ask("/api/adjust/copy", { adjust, color, files });
+    const { copied } = await ask("/api/adjust/copy", { adjust, color, files });
+    status(`Develop settings copied to ${plural(copied, "frame")}`);
+  } catch (e) {
+    const target = e.file ? ` to ${e.file.replace(/[\r\n]/g, " ")}` : "";
+    const head = `Could not copy Develop settings${target}`;
+    const result = e.copied === 0 ? "No frames changed" : e.copied ? `Develop settings copied to ${plural(e.copied, "frame")}` : "";
+    status([head, result, e.message].filter(Boolean).join("\n"), { stay: true });
   } finally {
     // Also when it failed: the frames before the one it failed at have changed.
     await loadFiles();
     for (const name of files) refreshThumb(name);
+    copying = false;
+    updateSaveButton();
   }
-  status(`${color ? "Tone and color" : "Tone"} copied to ${plural(files.length, "frame")}`);
 }
 
 $("export").addEventListener("click", async () => {
@@ -1849,7 +1860,10 @@ function showOffer() {
   const left = `${plural(unfinished.length, "frame")} left to save`;
   status([left, ...issueLines(offer.issues)].join("\n"), {
     stay: true, reveal: offer.reveal,
-    action: { label: "Resume", offer: true, run: () => save(unfinished) },
+    action: {
+      label: "Resume", offer: true, run: () => save(unfinished),
+      cancel: () => answerOffer(cancelRemaining), cancelTitle: "Cancel the remaining saves and keep saved DNGs",
+    },
   });
 }
 function withdrawOffer() {

@@ -995,13 +995,18 @@ impl State {
 
     /// Every one of `files` is a frame of the folder, and no save or roll is at work, so a
     /// task about them can start.
-    fn free_for(&self, files: &[String]) -> Result<(), (u16, String)> {
-        let listing = self.folder.listing().map_err(listing_error)?;
+    fn free_for(&self, files: &[String]) -> Result<(), Response> {
+        let listing = self.folder.listing().map_err(file_error)?;
         for file in files {
-            listing.resolve(file)?;
+            if let Err((code, message)) = listing.resolve(file) {
+                return Err(json_resp(code, &json!({ "error": message, "file": file })));
+            }
         }
         if self.batch.is_running() {
-            return Err((409, "another task is still running".to_string()));
+            return Err(json_resp(
+                409,
+                &json!({ "error": "another task is still running" }),
+            ));
         }
         Ok(())
     }
@@ -1057,16 +1062,23 @@ impl State {
     /// Give frames the tone and color of another, see [`Folder::copy_develop`]. Not while a
     /// save or a roll is at work: they read and write the same sidecars, frame by frame.
     fn copy_adjustments(&self, job: &CopyJob) -> Handled {
-        self.free_for(&job.files)?;
-        let copied = self
-            .folder
-            .copy_develop(&job.adjust, job.color, &job.files)
-            .map_err(|e| (500, e))?;
-        Ok(json_resp(200, &json!({ "copied": copied })))
+        if let Err(response) = self.free_for(&job.files) {
+            return Ok(response);
+        }
+        let result = self.folder.copy_develop(&job.adjust, job.color, &job.files);
+        Ok(match result {
+            Ok(copied) => json_resp(200, &json!({ "copied": copied })),
+            Err(e) => json_resp(
+                500,
+                &json!({ "error": e.message, "file": e.file, "copied": e.copied }),
+            ),
+        })
     }
 
     fn export(&mut self, files: Vec<String>) -> Handled {
-        self.free_for(&files)?;
+        if let Err(response) = self.free_for(&files) {
+            return Ok(response);
+        }
         // The save decodes its own scans, and needs the memory.
         self.detail = None;
         self.folder.saving_starts(&files);
@@ -1099,7 +1111,9 @@ impl State {
         if files.len() < 2 {
             return Err((400, "a roll needs at least two frames".to_string()));
         }
-        self.free_for(&files)?;
+        if let Err(response) = self.free_for(&files) {
+            return Ok(response);
+        }
         lock(&self.roll_readings).clear();
         let (folder, readings) = (self.folder.clone(), self.roll_readings.clone());
         let started = self.batch.start_then(
@@ -1621,7 +1635,10 @@ mod tests {
             ))
         };
         // Only the folder's frames, and all of them or none.
-        assert_eq!(copy(json!(["b.NEF", "c.NEF"])).status, 404);
+        let missing = copy(json!(["b.NEF", "c.NEF"]));
+        assert_eq!(missing.status, 404);
+        let answer: serde_json::Value = serde_json::from_slice(&missing.body).unwrap();
+        assert_eq!(answer["file"], "c.NEF");
         assert!(!dir.join("positives/b.NEF.reversal.json").exists());
         // No frames is nothing to do, and no folder is made for it.
         let none = copy(json!([]));
@@ -1637,6 +1654,15 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&sidecar).unwrap();
         assert_eq!(saved["adjust"]["exposure"], json!(25.0));
         assert_eq!(saved["adjust"]["tint"], json!(-10.0));
+        let blocked = dir.join("positives/a.NEF.reversal.json");
+        std::fs::create_dir(&blocked).unwrap();
+        let failed = copy(json!(["a.NEF", "b.NEF"]));
+        assert_eq!(failed.status, 500);
+        let answer: serde_json::Value = serde_json::from_slice(&failed.body).unwrap();
+        assert_eq!(answer["file"], "a.NEF");
+        assert_eq!(answer["copied"], 0);
+        assert!(answer["error"].is_string());
+        std::fs::remove_dir(blocked).unwrap();
         // The frame it came from isn't touched, and the list shows the other as edited.
         assert!(!dir.join("positives/a.NEF.reversal.json").exists());
         let listed = engine.respond(&request(Method::Get, "/api/files", &[], ""));
@@ -1772,7 +1798,9 @@ mod tests {
             scan_recording(&dir.join(file), a_shot());
         }
         let (server, mut state, port) = bind(dir.clone(), 0).unwrap();
-        if script == "interrupted" {
+        if script == "copy" {
+            scan_recording(&dir.join("c.dng"), a_shot());
+        } else if script == "interrupted" {
             state.folder.saving_starts(&["b.dng".to_string()]);
         } else if script == "settings" {
             std::fs::create_dir_all(state.folder.sidecar("b.dng")).unwrap();
@@ -1797,6 +1825,13 @@ mod tests {
         thread.join().unwrap();
         assert!(result.unwrap().success());
         dir
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn copying_develop_settings_confirms_scope_and_leaves_undo_on_the_source() {
+        let dir = run_page_test("copy");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(target_os = "macos")]

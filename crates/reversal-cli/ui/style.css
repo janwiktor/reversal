@@ -453,8 +453,8 @@ body[data-tool="base"] { --draft: var(--base); }
 #note { -webkit-user-select: text; user-select: text; }
 .note-choice { display: flex; gap: 6px; }
 .note-choice:has(#note-action[hidden]) { display: none; }
-/* On a narrow stage, wrap multiple actions below the message. Keep Cancel
-   and Resume together and leave room for touch targets between rows. */
+/* On a narrow stage, wrap multiple actions below the message. Keep both
+   decision buttons together and leave room for touch targets between rows. */
 #note[data-wrap], #note[data-wrap] .float-actions {
   display: flex; flex-wrap: wrap; justify-content: flex-end; row-gap: max(6px, calc(var(--hit) - var(--control-h)));
 }

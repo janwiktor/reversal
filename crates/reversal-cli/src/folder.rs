@@ -40,6 +40,25 @@ pub struct Folder {
     saving: Mutex<()>,
 }
 
+/// Copy checks all settings before writing. A write failure can leave earlier
+/// frames updated, so report how far it got along with the original error.
+#[derive(Debug, PartialEq)]
+pub struct CopyError {
+    pub file: Option<String>,
+    pub copied: usize,
+    pub message: String,
+}
+
+impl CopyError {
+    fn new(file: Option<&str>, copied: usize, error: impl ToString) -> Self {
+        Self {
+            file: file.map(str::to_owned),
+            copied,
+            message: error.to_string(),
+        }
+    }
+}
+
 /// The frames of a save that are still to be written, kept next to the DNGs while it runs. A
 /// save that was cut short, by the app being closed or the device needing a rest, leaves it
 /// behind, and the page offers to finish.
@@ -555,7 +574,7 @@ impl Folder {
         from: &Adjust,
         color: bool,
         files: &[String],
-    ) -> Result<usize, String> {
+    ) -> Result<usize, CopyError> {
         let mut files: Vec<&String> = files.iter().collect();
         files.sort();
         files.dedup();
@@ -568,14 +587,15 @@ impl Folder {
             let path = self.sidecar(file);
             let stored = self
                 .settings_for_update(file)
-                .map_err(|e| format!("{file}: {e}"))?;
+                .map_err(|e| CopyError::new(Some(file), 0, e))?;
             let copied = develop_copied(stored.as_deref(), from, color)
-                .map_err(|e| format!("{file}: {e}"))?;
+                .map_err(|e| CopyError::new(Some(file), 0, e))?;
             sidecars.push((file, path, copied));
         }
-        std::fs::create_dir_all(&self.out_dir).map_err(|e| e.to_string())?;
-        for (file, path, bytes) in sidecars {
-            reversal_core::write_atomic(&path, &bytes).map_err(|e| format!("{file}: {e}"))?;
+        std::fs::create_dir_all(&self.out_dir).map_err(|e| CopyError::new(None, 0, e))?;
+        for (copied, (file, path, bytes)) in sidecars.into_iter().enumerate() {
+            reversal_core::write_atomic(&path, &bytes)
+                .map_err(|e| CopyError::new(Some(file), copied, e))?;
         }
         Ok(files.len())
     }
@@ -1144,7 +1164,9 @@ mod tests {
         std::fs::create_dir_all(folder.sidecar("b.NEF")).unwrap();
         let files = ["a.NEF", "b.NEF", "c.NEF"].map(String::from);
         let failed = folder.copy_develop(&from, true, &files).unwrap_err();
-        assert!(failed.starts_with("b.NEF: "), "{failed}");
+        assert_eq!(failed.file.as_deref(), Some("b.NEF"));
+        assert_eq!(failed.copied, 0);
+        assert!(!failed.message.is_empty());
         assert!(!folder.sidecar("a.NEF").exists() && !folder.sidecar("c.NEF").exists());
     }
 
