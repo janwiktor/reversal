@@ -1765,7 +1765,8 @@ mod tests {
     fn run_page_test(script: &str) -> PathBuf {
         use crate::pipeline::tests::{a_shot, scan_recording};
 
-        let dir = std::env::temp_dir().join(format!("reversal-{script}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("reversal-page-{script}-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         for file in ["a.dng", "b.dng"] {
             scan_recording(&dir.join(file), a_shot());

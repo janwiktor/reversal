@@ -59,10 +59,12 @@ showSelection();
 status("Saved a-positive.dng");
 loadFiles();
 await respond({ error: "Offline" }, 500);
+check($("frames-toggle").getAttribute("aria-describedby") === "list-problem", "Hidden Frames lost its warning");
 check(!error.hidden && error.parentNode === $("roll") && frames.length === 2 &&
   $("note-words").textContent === "Saved a-positive.dng", "Refresh lost the list or save result");
 retry.click();
 await respond({ ...listing, unfinished: ["b.dng"] });
+check(!$("frames-toggle").hasAttribute("aria-describedby"), "Frames kept its warning after recovery");
 check(error.hidden && current === frame && shownShot === shown && selected.has("b.dng") && !offerShown,
   "Refresh reopened the frame, lost selection or revived a dismissed offer");
 

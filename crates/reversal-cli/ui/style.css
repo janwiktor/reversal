@@ -256,6 +256,7 @@ input[type="range"]:focus-visible { outline: none; --thumb-ring: var(--focus); -
 @media (hover: hover) { :is(#frames-toggle, #choose-folder):not(:disabled):hover { background: var(--control); } }
 :is(#frames-toggle, #choose-folder) svg { color: var(--ink-quiet); transition: color var(--fade) var(--ease); }
 #frames-toggle[aria-expanded="true"] svg { color: var(--ink); }
+#frames-toggle[aria-describedby="list-problem"] svg { color: var(--warn); }
 #folder, #file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 #view-tools { grid-area: view; display: flex; align-items: center; gap: 4px; padding: 0 4px; }
 /* Held, the button shows the negative: a hold mustn't scroll, select or open a menu. */

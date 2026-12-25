@@ -87,12 +87,10 @@ const highlights = new Image();
 await loadImage(highlights, white.toDataURL());
 const label = $("clip-label"), high = $("clip-high"), stored = $("stored");
 histogram(highlights, 0);
-check(label.title === "Clipped in preview only." && high.title === "Highlights clipped in preview only." &&
-  stored.hidden, "Missing preview-only explanation");
+check(label.title === "Clipping in the preview." && high.title === "Highlight clipping in the preview." &&
+  stored.hidden, "Preview clipping made a claim about the full scan");
 histogram(highlights, 0.0008);
-check(!label.title && !high.title && !stored.hidden && stored.textContent === "0.08% of pixels beyond DNG range" &&
-  stored.title === "Lower Exposure to preserve highlights.", "DNG and preview clipping contradicted each other");
+check(!stored.hidden && stored.textContent === "0.08% of measured pixels beyond DNG range" &&
+  stored.title === "Lower Exposure to preserve highlights.", "Missing measured DNG clipping");
 histogram(highlights, CLIP_STORED / 2);
-check(!label.title && !high.title && stored.hidden, "Small DNG loss was described as preview only");
-histogram(highlights, 0);
-check(label.title && high.title, "Preview hints didn't return after lowering exposure");
+check(!high.title.includes("only") && stored.hidden, "Small DNG loss was described as preview only");

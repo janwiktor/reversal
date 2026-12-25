@@ -376,8 +376,10 @@ async function loadFiles() {
     if (request !== listRequest) return;
     // On a refresh keep the last list and the open image. The result of a
     // save or copy still has its own message, and Retry only reads the list.
-    if (frames.length || current || opening) $("roll-head").after(error);
-    else {
+    if (frames.length || current || opening) {
+      $("roll-head").after(error);
+      $("frames-toggle").setAttribute("aria-describedby", "list-problem");
+    } else {
       $("message").hidden = true;
       $("stage").append(error);
     }
@@ -391,6 +393,7 @@ async function loadFiles() {
   // Recover a newly interrupted save, but keep a dismissed offer dismissed.
   const recovering = !error.hidden && !unfinished.length;
   error.hidden = true;
+  $("frames-toggle").removeAttribute("aria-describedby");
   folderPath = data.folder;
   unfinished = data.unfinished ?? [];
   // An offer has nothing left to save once the folder lists no such frames.
@@ -1300,10 +1303,10 @@ async function open(name) {
     refreshThumb(name);
   } catch (e) {
     if (request !== openRequest) return;
-    if (e.reason) {
-      // No editable defaults when the file may hold settings we couldn't access.
-      $("message").textContent = `Could not open ${name}`;
-      retryNotice(e.reason, e.message, open, () => {
+    if (e.reason || e.status >= 500) {
+      // The folder can disappear between listing and opening an uncached frame.
+      $("message").textContent = e.reason ? `Could not open ${name}` : name;
+      retryNotice(e.reason || "Could not open frame", e.message, open, () => {
         if (request === openRequest) open(name);
       });
     } else $("message").textContent = `Could not open ${name}: ${e.message}`;
@@ -3139,12 +3142,9 @@ function histogram(img, storedClipped) {
   const lowOver = low / n > CLIP_SHOWN, highOver = high / n > CLIP_SHOWN, storedOver = storedClipped >= CLIP_STORED;
   $("clip-low").classList.toggle("over", lowOver);
   $("clip-high").classList.toggle("over", highOver);
-  // Even below the DNG warning threshold, clipping may extend beyond the preview.
-  const previewOnly = storedClipped === 0;
-  $("clip-label").title = previewOnly ? "Clipped in preview only." : "";
-  $("clip-high").title = highOver && previewOnly ? "Highlights clipped in preview only." : "";
-  // The words go in first, so the box grows to their height.
-  $("stored").textContent = `${(storedClipped * 100).toFixed(2)}% of pixels beyond DNG range`;
+  // The preview covers the view. DNG clipping is measured inside the crop
+  // or measured area, so zero there says nothing about the rest of the view.
+  $("stored").textContent = `${(storedClipped * 100).toFixed(2)}% of measured pixels beyond DNG range`;
   showHistRows(lowOver || highOver, storedOver);
 }
 

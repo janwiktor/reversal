@@ -380,6 +380,8 @@ impl Folder {
     /// shares an output name and make a save replace the wrong DNG.
     pub fn listing(&self) -> io::Result<Listing<'_>> {
         let mut files = Vec::new();
+        let mut sharing_stem = HashMap::new();
+        let mut inaccessible = None;
         for entry in std::fs::read_dir(&self.dir)? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
@@ -388,20 +390,22 @@ impl Folder {
             if !is_scan_name(&name) {
                 continue;
             }
-            // Follow links as before. A broken link or a scan removed since
-            // read_dir is no longer a frame, but other errors need reporting.
+            // Reserve every scan name, even if a link is temporarily inaccessible.
+            // A good scan with that stem still needs its own distinct output.
+            *sharing_stem.entry(lowercase_stem(&name)).or_insert(0) += 1;
             match entry.path().metadata() {
                 Ok(info) if info.is_file() => files.push(name),
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+                Err(e) => inaccessible = Some(e),
+            }
+        }
+        if files.is_empty() {
+            if let Some(error) = inaccessible {
+                return Err(error);
             }
         }
         files.sort();
-        let mut sharing_stem = HashMap::new();
-        for file in &files {
-            *sharing_stem.entry(lowercase_stem(file)).or_insert(0) += 1;
-        }
         Ok(Listing {
             folder: self,
             files,
@@ -822,12 +826,12 @@ mod tests {
         assert_eq!(folder.listing().unwrap().files(), ["a.NEF"]);
         // A loop makes metadata fail even when the tests run as root.
         symlink("a.dng", folder.dir.join("a.dng")).unwrap();
+        let listing = folder.listing().unwrap();
+        assert_eq!(listing.files(), ["a.NEF"]);
+        assert!(listing.output_path("a.NEF").ends_with("a.NEF-positive.dng"));
+        assert!(listing.resolve("a.dng").is_err());
+        std::fs::remove_file(folder.dir.join("a.NEF")).unwrap();
         assert!(folder.listing().is_err());
-        assert_eq!(folder.resolve("a.NEF").unwrap_err().0, 500);
-        assert!(folder
-            .export_frame("a.NEF")
-            .unwrap_err()
-            .contains("list files"));
     }
 
     #[test]
