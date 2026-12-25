@@ -39,14 +39,14 @@ final class SaveBeforeLeaving {
         checkAfter(2)
         // A page still starting up has no edits to save.
         web.callAsyncJavaScript(
-            "if (typeof rememberSettings === 'function') await rememberSettings(true)",
+            "return typeof flushSettings !== 'function' || await flushSettings()",
             arguments: [:], in: nil, in: .page
         ) { [weak self] result in
             guard let self, self.completion != nil else { return }
             self.timer?.cancel()
             let settled = {
                 switch result {
-                case .success: self.finish(true)
+                case .success(let ready): self.finish(ready as? Bool == true)
                 case .failure: self.question(.failed)
                 }
             }

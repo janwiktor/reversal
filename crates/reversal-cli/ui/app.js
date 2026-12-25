@@ -1201,19 +1201,33 @@ function rememberSoon() {
   rememberTimer = setTimeout(autosave, 300);
 }
 
+// Shared by the native shells, frame switches and jobs. Measurement failure
+// already rolled the edit back and explained why. Only a write can be retried.
+async function flushSettings() {
+  try {
+    await rememberSettings(true);
+    return true;
+  } catch (e) {
+    if (e === measurementFailed) return false;
+    throw e;
+  }
+}
+async function settingsReady(next = null) {
+  const request = openRequest;
+  try {
+    return await flushSettings() && request === openRequest;
+  } catch (e) {
+    if (request === openRequest) settingsFailed(e, next);
+    return false;
+  }
+}
+
 let openRequest = 0;
 async function open(name) {
   const request = ++openRequest;
   withdrawCopy();
   applyOpenCrop();
-  try {
-    await rememberSettings(true);
-  } catch (e) {
-    // A failed measurement already reported its cause and rolled back the edit.
-    if (request === openRequest && e !== measurementFailed) settingsFailed(e, name);
-    return;
-  }
-  if (request !== openRequest) return;
+  if (!await settingsReady(name) || request !== openRequest) return;
   // A new drag may have started while waiting for the previous write.
   finishSlider();
   if (current) current.history.key = settingsKey(current.settings);
@@ -1751,11 +1765,11 @@ async function save(files) {
   // A sample changes the conversion. Give the user a chance to confirm it before
   // writing this frame with the previous measurement.
   if (sampleChanged() && files.includes(current.file)) {
-    status("Choose Done or Cancel before saving", { stay: !!offer, source: sampleChanged });
+    status("Choose Done or Cancel before saving", { stay: true, source: sampleChanged });
     return;
   }
+  if (!await settingsReady()) return;
   try {
-    await rememberSettings(true);
     batch = await ask("/api/export", { files });
     savingFiles = new Set(files);
     // A save lists its own frames, in place of what an earlier one left.
@@ -1943,8 +1957,8 @@ async function voteRoll() {
 async function startRollTask(step, url, body) {
   roll.step = step;
   showRollFlow();
+  if (!await settingsReady()) return closeRollFlow();
   try {
-    await rememberSettings(true);
     batch = await ask(url, body);
     updateSaveButton();
     followBatch();

@@ -1562,6 +1562,16 @@ mod tests {
         let second = thumb(&mut engine, "b.NEF");
         assert!(is_jpeg(&second) && second.body != first.body);
 
+        // A cached scan must not open with defaults while its folder is offline.
+        let away = dir.with_extension("offline");
+        std::fs::rename(&dir, &away).unwrap();
+        let load = request(Method::Get, "/api/load?file=b.NEF", &[], "");
+        let offline = engine.respond(&load);
+        std::fs::rename(&away, &dir).unwrap();
+        assert_eq!(offline.status, 500);
+        let back: serde_json::Value = serde_json::from_slice(&engine.respond(&load).body).unwrap();
+        assert_eq!(back["settings"]["adjust"]["exposure"], -2.0);
+
         // A frame with nothing of its own shows the preview its scan embeds: here a DNG that
         // carries a small picture.
         dng::write(&dir.join("c.dng"), &picture, &opts).unwrap();

@@ -12,10 +12,10 @@ struct SaveBeforeLeavingTests {
         let web = WKWebView(frame: .zero)
         _ = try await web.evaluateJavaScript("""
             window.attempts = 0;
-            window.rememberSettings = leaving => new Promise((resolve, reject) => {
-                if (!leaving) throw Error("missing final save");
+            window.flushSettings = () => new Promise((resolve, reject) => {
                 attempts++;
-                window.succeed = resolve;
+                window.succeed = () => resolve(true);
+                window.rolledBack = () => resolve(false);
                 window.fail = reject;
             });
             true
@@ -72,7 +72,12 @@ struct SaveBeforeLeavingTests {
         _ = try await web.evaluateJavaScript("succeed()")
         await until { decisions.count == 4 }
         precondition(decisions == [true, true, false, true] && answer == nil)
-        withExtendedLifetime([first, second, third, fourth]) {}
+        // A failed measurement rolled back its own edit. Stay without offering Retry.
+        let fifth = start()
+        _ = try await web.evaluateJavaScript("rolledBack()")
+        await until { decisions.count == 5 }
+        precondition(decisions.last == false && prompts.count == 6)
+        withExtendedLifetime([first, second, third, fourth, fifth]) {}
     }
 
     static func until(_ ready: () -> Bool) async {

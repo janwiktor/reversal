@@ -436,7 +436,16 @@ impl Folder {
         let path = self.sidecar(file);
         match std::fs::read(&path) {
             Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
+                // A cached preview can outlive its volume. Defaults are safe only
+                // while the scan is still there and its settings folder is reachable.
+                if !self.dir.join(file).metadata()?.is_file()
+                    || (self.out_dir.is_symlink() && !self.out_dir.is_dir())
+                {
+                    return Err(e);
+                }
+                Ok(None)
+            }
             Err(e) => Err(e),
         }
     }
@@ -464,6 +473,13 @@ impl Folder {
                     return Ok(None);
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    // A previous attempt can fail after making this exact backup.
+                    if !backup.is_symlink()
+                        && backup.is_file()
+                        && std::fs::read(&backup).is_ok_and(|saved| saved == bytes)
+                    {
+                        return Ok(None);
+                    }
                     backup = path.with_extension(format!("json.bak.{number}"));
                     number += 1;
                 }
@@ -737,6 +753,7 @@ mod tests {
 
         // A DNG from before its settings were recorded says nothing about its film, so a
         // frame with automatic settings beside it isn't edited, whatever film those hold.
+        std::fs::write(folder.dir.join("c.NEF"), b"raw").unwrap();
         folder.save_settings("c.NEF", &detected).unwrap();
         std::fs::write(folder.output_path("c.NEF"), b"dng").unwrap();
         let state = folder.frame_state("c.NEF");
@@ -928,6 +945,7 @@ mod tests {
         own.adjust.rotate = 1;
         folder.save_settings("a.NEF", &own).unwrap();
         // One that was never opened has none.
+        std::fs::write(folder.dir.join("b.NEF"), b"raw").unwrap();
         let files = ["a.NEF".to_string(), "b.NEF".to_string()];
         folder.copy_develop(&from, true, &files).unwrap();
 
@@ -1069,6 +1087,7 @@ mod tests {
         let (defaults, warning) = saved_settings(incomplete.as_bytes(), &settings(), &small_scan());
         assert_eq!(warning, Some(SettingsWarning::Invalid));
         assert!(!backup.exists());
+        folder.settings_for_update("a.NEF").unwrap();
         folder.save_settings("a.NEF", &defaults).unwrap();
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), incomplete);
         folder.save_settings("a.NEF", &defaults).unwrap();

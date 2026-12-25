@@ -47,6 +47,9 @@ await open("b.dng");
 check(current.file === "a.dng" && words() === "Could not save settings. Storage full",
   "Failed write didn't block the switch or explain why");
 check($("note-more").textContent === failure.error, "Known error lost technical details");
+await save(["a.dng"]);
+check(!batch && words() === "Could not save settings. Storage full" && retry.textContent === "Retry",
+  "Save replaced the settings Retry with an export error");
 editExposure(25);
 await autosave();
 failure = null;
@@ -84,6 +87,8 @@ check(!noteAction && current.file === "a.dng" && await exposureOnDisk() === 45,
 window.fetch = (url, options) => url === "/api/estimate"
   ? Promise.resolve(Response.json({ error: "Measurement failed" }, { status: 500 }))
   : originalFetch(url, options);
+straightenMoved(1);
+check(!await flushSettings() && adj().straighten === 0, "A rolled-back measurement allowed leaving");
 straightenMoved(2);
 await open("b.dng");
 check(current.file === "a.dng" && !noteAction && adj().straighten === 0 && words().includes("Measurement failed"),
