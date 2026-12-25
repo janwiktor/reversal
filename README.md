@@ -66,7 +66,7 @@ It shows the same controls as on the Mac, laid out for the screen: on a phone, t
 - **Choose raw photos** from the photo library. Only raw photos come along, because a JPEG or HEIC of a negative has lost what the conversion measures.
 - **Open raw files** in Reversal from another app.
 
-After a save, the share button hands the DNGs to Photos, Files or another app. From iOS 26, a save can go on while the app is off screen as well. The start screen lists the rolls in the app with their size, to rename, export or delete.
+After a save, the share button hands the DNGs to Photos, Files or another app. From iOS 26, a save can go on while the app is off screen as well. The start screen lists each roll and its size. You can rename a roll, share its DNGs or delete it.
 
 The app is free and listed on the [App Store as Reversal Pro](https://apps.apple.com/app/id6833421903).
 

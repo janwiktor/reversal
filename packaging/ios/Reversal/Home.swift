@@ -167,7 +167,7 @@ struct HomeView: View {
                 }
                 Button("Cancel", role: .cancel) { deleting = nil }
             } message: { _ in
-                Text("Its scans and DNGs are removed from Reversal. DNGs you haven't exported are lost. The originals you imported from stay")
+                Text("This removes the scans and DNGs from Reversal. Save a copy of any DNGs you want to keep. Your original files stay where they are.")
             }
         }
     }
@@ -214,7 +214,7 @@ struct HomeView: View {
                 .contentShape(Rectangle())
             }
             Menu {
-                Button { actions.exportDngs(roll) } label: { Label("Export DNGs…", systemImage: "square.and.arrow.up") }
+                Button { actions.exportDngs(roll) } label: { Label("Share DNGs…", systemImage: "square.and.arrow.up") }
                     .disabled(roll.dngs == 0)
                 Button {
                     newName = roll.name

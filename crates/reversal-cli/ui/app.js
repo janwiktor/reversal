@@ -51,7 +51,7 @@ let renderAgain = false;
 //   rolls: chooseFolder opens its start screen, with the rolls it keeps, so the way there
 //     stays in the bar
 //   sharesSaves: when a save ends with no problems, the page asks for reveal itself, saying
-//     unasked, and the shell shows where the DNGs can go. Export… stays for later
+//     unasked, and the shell shows where the DNGs can go. Share… stays for later
 // A shell whose answer has changed says so with a shellchange event, and the page asks again.
 // reveal and export say where their button is, as { from: [x, y, width, height] }, for a shell
 // that shows its choices next to it.
@@ -62,7 +62,7 @@ let shellCan = {};
 // A shell that doesn't answer returns nothing here, and one that does returns a promise.
 const askShell = () => toShell("capabilities")?.then?.((can) => {
   shellCan = can ?? {};
-  if (shellCan.export) $("reveal").textContent = "Export…";
+  if (shellCan.export) $("reveal").textContent = "Share…";
   $("start-open").hidden = !shellCan.rolls;
   updateExportButton();
 });
@@ -1932,7 +1932,7 @@ async function followBatch() {
     return;
   }
   await loadFiles();
-  // Where DNGs leave through the shell, the frames stay selected: Export… is the next step.
+  // Where DNGs leave through the shell, the frames stay selected: Share… is the next step.
   if (finished.done === finished.total && !shellCan.export) selected.clear();
   showSelection();
   lastPath = finished.last_path;

@@ -247,7 +247,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         case "reveal":
             buttonPlace = Self.place(body["from"])
             // A save that ends shares by itself only with the page in view: not over the start
-            // screen or a question. Its message keeps Export… for when they're put away.
+            // screen or a question. Its message keeps Share… for when they're put away.
             let unasked = body["unasked"] as? Bool ?? false
             savedDngs { [weak self] dngs in
                 guard let self, !unasked || self.presentedViewController == nil else { return }
