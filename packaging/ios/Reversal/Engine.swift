@@ -101,7 +101,10 @@ final class EngineSchemeHandler: NSObject, WKURLSchemeHandler {
         guard let url = request.url,
             let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { return task.didFailWithError(URLError(.badURL)) }
-        guard !paused else { return task.didFailWithError(URLError(.cancelled)) }
+        // The new document itself loads while paused. Its commit retires the old page.
+        guard !paused || (request.httpMethod == "GET" && url == Engine.page) else {
+            return task.didFailWithError(URLError(.cancelled))
+        }
         // As in a request line, still percent-encoded: the engine decodes it.
         let target = parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?\($0)" } ?? "")
         waiting.insert(ObjectIdentifier(task))

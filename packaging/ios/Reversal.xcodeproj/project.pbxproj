@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* Reversal.icon in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* Reversal.icon */; };
+		A10000000000000000000009 /* SaveBeforeLeaving.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000008 /* SaveBeforeLeaving.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -17,6 +18,7 @@
 		A10000000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000006 /* Engine.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Engine.h; sourceTree = "<group>"; };
 		A10000000000000000000007 /* Reversal.storekit */ = {isa = PBXFileReference; lastKnownFileType = com.apple.dt.storekit; path = Reversal.storekit; sourceTree = "<group>"; };
+		A10000000000000000000008 /* SaveBeforeLeaving.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SaveBeforeLeaving.swift; path = ../shared/SaveBeforeLeaving.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -43,6 +45,7 @@
 			children = (
 				A10000000000000000000010 /* Reversal */,
 				A10000000000000000000006 /* Engine.h */,
+				A10000000000000000000008 /* SaveBeforeLeaving.swift */,
 				A10000000000000000000005 /* Info.plist */,
 				A10000000000000000000004 /* Reversal.xcconfig */,
 				A10000000000000000000007 /* Reversal.storekit */,
@@ -165,6 +168,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000009 /* SaveBeforeLeaving.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

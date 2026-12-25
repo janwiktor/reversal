@@ -20,6 +20,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     private let engine = Engine()
     private lazy var pageRequests = EngineSchemeHandler(engine: engine)
     private var folder: URL?
+    private var leaving: SaveBeforeLeaving?
     /// The folder outside the app that we hold access to.
     private var scoped: URL?
     private var pick: Pick?
@@ -133,7 +134,6 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         pageRequests.paused = true
         engine.open(url) { [weak self] opened in
             guard let self else { return }
-            self.pageRequests.paused = false
             // The engine used the folder that was open until now.
             self.scoped?.stopAccessingSecurityScopedResource()
             self.scoped = nil
@@ -148,6 +148,12 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
             }
             done(opened)
         }
+    }
+
+    // The old page can still send a final write on pagehide, even after
+    // Leave without saving. Only the new page may write into the new roll.
+    func webView(_: WKWebView, didCommit _: WKNavigation!) {
+        pageRequests.paused = false
     }
 
     /// The page stays in the app: nothing it shows leads anywhere else.
@@ -176,31 +182,60 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         if (error as? URLError)?.code != .cancelled { loading.lift() }
     }
 
-    func rememberEdits(then proceed: @escaping () -> Void = {}) {
-        guard folder != nil else { return proceed() }
-        var finished = false
-        let finish = {
-            guard !finished else { return }
-            finished = true
-            proceed()
-        }
+    /// Backgrounding keeps the roll open. There is no transition to confirm.
+    func rememberEdits() {
+        guard folder != nil, leaving == nil else { return }
         web.callAsyncJavaScript(
             "await rememberSettings(true)", arguments: [:], in: nil, in: .page,
-            completionHandler: { _ in finish() })
-        // A page that doesn't answer mustn't keep the app from moving on.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: finish)
+            completionHandler: nil)
+    }
+
+    private func saveBeforeLeaving(then proceed: @escaping () -> Void) {
+        guard leaving == nil else { return }
+        guard folder != nil else { return proceed() }
+        let request = SaveBeforeLeaving(web: web, ask: askAboutSettings) { [weak self] leave in
+            self?.leaving = nil
+            if leave { proceed() }
+        }
+        leaving = request
+        request.start()
+    }
+
+    private func askAboutSettings(
+        _ question: SaveBeforeLeaving.Question, answer: @escaping (SaveBeforeLeaving.Answer) -> Void
+    ) -> SaveBeforeLeaving.Dismiss {
+        let alert = UIAlertController(title: question.title, message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: question.primary, style: .default) { _ in answer(.primary) })
+        alert.addAction(UIAlertAction(title: "Leave without saving", style: .destructive) { _ in answer(.leave) })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer(.cancel) })
+        var retired = false
+        presentAlert(alert, unless: { retired })
+        return { done in
+            retired = true
+            // A write can finish even during the presentation animation.
+            if alert.isBeingPresented, let transition = alert.transitionCoordinator {
+                transition.animate(alongsideTransition: nil) { _ in
+                    alert.dismiss(animated: false, completion: done)
+                }
+            } else if alert.presentingViewController != nil {
+                alert.dismiss(animated: false, completion: done)
+            } else {
+                done()
+            }
+        }
     }
 
     /// Before another folder opens: ask if this one has work running, stop it, then let the
     /// page store its edits.
     private func leaveFolder(then proceed: @escaping () -> Void) {
-        guard busy else { return rememberEdits(then: proceed) }
+        guard leaving == nil else { return }
+        guard busy else { return saveBeforeLeaving(then: proceed) }
         let warning = UIAlertController(
             title: "Reversal is still working",
             message: "Stopping now finishes the frames in progress. The rest are offered when you open this folder again.", preferredStyle: .alert)
         warning.addAction(UIAlertAction(title: "Keep Working", style: .cancel))
         warning.addAction(UIAlertAction(title: "Stop", style: .destructive) { [weak self] _ in
-            self?.stopWork { self?.rememberEdits(then: proceed) }
+            self?.stopWork { self?.saveBeforeLeaving(then: proceed) }
         })
         top.present(warning, animated: true)
     }
@@ -313,7 +348,8 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
                 change(true)
             }
         }
-        busy ? stopWork(then: { close() }) : close()
+        let save = { self.saveBeforeLeaving { close() } }
+        busy ? stopWork(then: save) : save()
     }
 
     /// Opens a roll again behind the start screen, which stays up, after a change to it.
@@ -643,18 +679,25 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         if view !== web { popover.popoverPresentationController?.permittedArrowDirections = [] }
     }
 
-    /// Says what needs reading, over whatever is on top. `then` runs once it's read.
-    private func tell(_ title: String, _ message: String, then: (() -> Void)? = nil) {
+    private func presentAlert(_ alert: UIAlertController, unless retired: @escaping () -> Bool = { false }) {
+        guard !retired() else { return }
         // UIKit drops an alert presented while something on screen is still going away, such as
         // the share sheet after one of its actions: wait for it.
         var going = presentedViewController
         while let next = going, !next.isBeingDismissed { going = next.presentedViewController }
         if let coordinator = going?.transitionCoordinator {
-            coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.tell(title, message, then: then) }
+            coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                self?.presentAlert(alert, unless: retired)
+            }
             return
         }
+        top.present(alert, animated: true)
+    }
+
+    /// Says what needs reading, over whatever is on top. `then` runs once it's read.
+    private func tell(_ title: String, _ message: String, then: (() -> Void)? = nil) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in then?() })
-        top.present(alert, animated: true)
+        presentAlert(alert)
     }
 }

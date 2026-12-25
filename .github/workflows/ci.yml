@@ -126,6 +126,11 @@ jobs:
       # wrong way back would pass unnoticed.
       - name: Test reading a scan's date in another time zone
         run: TZ=Pacific/Auckland cargo test --locked -p reversal-core --test libraw_decode the_shot_is_read
+      - name: Test saving settings before leaving a roll
+        run: |
+          swiftc -target "$(uname -m)-apple-macos13.0" packaging/shared/SaveBeforeLeaving.swift \
+            packaging/tests/SaveBeforeLeavingTests.swift -o "$RUNNER_TEMP/test-save-before-leaving"
+          "$RUNNER_TEMP/test-save-before-leaving"
       - name: Check that the binary starts
         run: cargo run --locked -- --version
       - name: Check that LibRaw is linked statically

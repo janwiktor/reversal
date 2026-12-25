@@ -39,6 +39,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     private var window: NSWindow!
     private var web: DropWebView!
     private var engine: Process?
+    private var leaving: SaveBeforeLeaving?
     /// The page says when it has work running in the engine.
     private var busy = false
     /// A folder the app was opened with, in the Dock or Finder, before it finished launching.
@@ -102,7 +103,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     }
 
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        guard engine != nil else { return .terminateNow }
+        guard leaving == nil else { return .terminateCancel }
         leaveFolder(
+            quitting: true,
             then: { NSApp.reply(toApplicationShouldTerminate: true) },
             otherwise: { NSApp.reply(toApplicationShouldTerminate: false) })
         return .terminateLater
@@ -112,7 +116,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
 
     /// Before the engine stops: ask if it has work running, then let the page store its
     /// latest edits.
-    private func leaveFolder(then proceed: @escaping () -> Void, otherwise stay: @escaping () -> Void = {}) {
+    private func leaveFolder(
+        quitting: Bool = false, then proceed: @escaping () -> Void, otherwise stay: @escaping () -> Void = {}
+    ) {
+        guard leaving == nil else { return stay() }
         guard engine != nil else { return proceed() }
         if busy {
             let alert = NSAlert()
@@ -122,21 +129,34 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             alert.addButton(withTitle: "Stop")
             guard alert.runModal() == .alertSecondButtonReturn else { return stay() }
         }
-        var finished = false
-        let finish = {
-            guard !finished else { return }
-            finished = true
-            proceed()
+        let request = SaveBeforeLeaving(web: web, ask: { question, answer in
+            let alert = NSAlert()
+            alert.messageText = question.title
+            alert.addButton(withTitle: question.primary)
+            alert.addButton(withTitle: quitting ? "Quit without saving" : "Leave without saving").hasDestructiveAction = true
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            alert.beginSheetModal(for: self.window) { response in
+                switch response {
+                case .alertFirstButtonReturn: answer(.primary)
+                case .alertSecondButtonReturn: answer(.leave)
+                case .alertThirdButtonReturn: answer(.cancel)
+                default: break // The write finished and closed the sheet.
+                }
+            }
+            return { done in
+                self.window.endSheet(alert.window, returnCode: .abort)
+                done()
+            }
+        }) { [weak self] leave in
+            self?.leaving = nil
+            if leave { proceed() } else { stay() }
         }
-        web.callAsyncJavaScript(
-            "await rememberSettings(true)", arguments: [:], in: nil, in: .page,
-            completionHandler: { _ in finish() })
-        // A page that doesn't answer mustn't stop the app from closing.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: finish)
+        leaving = request
+        request.start()
     }
 
     @objc func chooseFolder() {
-        guard window.attachedSheet == nil else { return }
+        guard leaving == nil, window.attachedSheet == nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
