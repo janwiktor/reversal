@@ -186,7 +186,9 @@ impl Batch {
 
     pub fn status(&self) -> serde_json::Value {
         let progress = lock(&self.0);
-        serde_json::to_value(&*progress).expect("progress serializes")
+        let mut status = serde_json::to_value(&*progress).expect("progress serializes");
+        status["queued"] = progress.queue.len().into();
+        status
     }
 }
 
@@ -286,6 +288,33 @@ mod tests {
     }
 
     #[test]
+    fn frames_already_in_progress_are_no_longer_queued() {
+        let batch = Batch::default();
+        let (started, active) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let gate = Mutex::new(gate);
+        batch
+            .start(names(2), 2, move |_| {
+                started.send(()).unwrap();
+                gate.lock().unwrap().recv().unwrap();
+                Ok(Done::default())
+            })
+            .unwrap();
+        for _ in 0..2 {
+            active.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        let status = batch.status();
+        assert_eq!(status["queued"], 0);
+        assert_eq!(status["running"], true);
+        batch.cancel();
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        let status = wait(&batch);
+        assert_eq!(status["done"], 2);
+        assert_eq!(status["canceled"], false);
+    }
+
+    #[test]
     fn cancel_stops_frames_that_havent_started_and_allows_a_new_batch() {
         let batch = Batch::default();
         let (release, gate) = mpsc::channel::<()>();
@@ -302,10 +331,12 @@ mod tests {
         while batch.status()["active"].as_array().unwrap().is_empty() {
             std::thread::yield_now();
         }
+        assert_eq!(batch.status()["queued"], 4);
         assert!(batch
             .start(names(1), 1, |_| Err("refused".to_string()))
             .is_err());
         batch.cancel();
+        assert_eq!(batch.status()["queued"], 0);
         release.send(()).unwrap();
         let status = wait(&batch);
         assert_eq!(status["done"], 1);

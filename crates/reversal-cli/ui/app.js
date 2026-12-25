@@ -615,7 +615,12 @@ const compactSave = matchMedia("(max-width: 425px)");
 const shortSave = matchMedia("(max-width: 359px)");
 for (const size of [compactSave, shortSave]) size.addEventListener("change", updateSaveButton);
 
-// While saving, the button stops the save and fills as frames finish.
+// A status poll can still show queued frames while the request to stop is in flight.
+let stopRequest = null;
+const canStopSave = () => batch?.task === "save" && batch.running && batch.total > 1 &&
+  batch.queued > 0 && !batch.canceled && !stopRequest;
+
+// The button fills as frames finish. Only frames still in the queue can be stopped.
 function updateSaveButton() {
   updateUndo();
   const button = $("export"), label = $("export-label");
@@ -624,19 +629,21 @@ function updateSaveButton() {
   const saving = batch?.task === "save";
   $("copy-adjust").disabled = !!batch || !current || !copyTargets().length;
   withdrawStaleCopy();
-  button.classList.toggle("cancel", saving);
-  button.title = saving ? "Finish the frames being saved, then stop." : shortcut("S");
+  button.classList.toggle("saving", saving);
   if (saving) {
-    const { total = 1 } = batch;
-    label.textContent = total > 1 ? `Stop · ${frameInWork(batch)} of ${total}` : "Stop saving";
-    if (compactSave.matches) label.textContent = total > 1 && !shortSave.matches ? `Stop ${frameInWork(batch)}/${total}` : "Stop";
+    const { total } = batch;
+    const stopping = stopRequest || batch.canceled;
+    button.removeAttribute("title");
+    button.disabled = !canStopSave();
+    label.textContent = stopping ? "Stopping…" : total === 1 ? "Saving…"
+      : button.disabled ? "Finishing…" : `Stop ${frameInWork(batch)}/${total}`;
     button.style.setProperty("--done", `${shareDone(batch)}%`);
     // The button isn't announced as it changes, so progress is told separately.
-    const told = `Saving ${frameInWork(batch)} of ${total}`;
+    const told = stopping ? "Stopping…" : `Saving ${frameInWork(batch)} of ${total}`;
     if ($("save-progress").textContent !== told) $("save-progress").textContent = told;
-    button.disabled = false;
     return;
   }
+  button.title = shortcut("S");
   $("save-progress").textContent = "";
   label.textContent = selected.size ? `Save ${plural(selected.size, "DNG")}` : "Save DNG";
   if (compactSave.matches && selected.size) label.textContent = `Save ${selected.size}`;
@@ -1644,7 +1651,18 @@ async function copyAdjustments(adjust, color, files) {
 
 $("export").addEventListener("click", async () => {
   if (batch) {
-    if (batch.task === "save") api("/api/export/cancel", {}).catch(() => {});
+    if (!canStopSave()) return;
+    const request = api("/api/export/cancel", {});
+    stopRequest = request;
+    updateSaveButton();
+    try {
+      await request;
+    } catch (e) {
+      if (stopRequest !== request) return;
+      stopRequest = null;
+      updateSaveButton();
+      couldNot("stop saving", e);
+    }
     return;
   }
   applyOpenCrop();
@@ -1906,6 +1924,7 @@ async function followBatch() {
     batch = await ask("/api/export/status");
   } catch (e) {
     batch = null;
+    stopRequest = null;
     updateSaveButton();
     couldNot("get save progress", e);
     return;
@@ -1930,6 +1949,9 @@ async function followBatch() {
   }
   const finished = batch;
   batch = null;
+  stopRequest = null;
+  // Retire Stop before a tap during the folder refresh could start another save.
+  if (finished.task === "save") updateSaveButton();
   // A save or a roll's base changes how frames look, and frames asked for meanwhile waited.
   refreshThumbs();
   // A sharper part put off for the save can come now.

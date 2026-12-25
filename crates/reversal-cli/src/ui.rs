@@ -34,7 +34,7 @@
 //!                                          its color too if `color`; their crop, straightening
 //!                                          and turns stay, and no scan is decoded
 //! POST /api/export   {files}               save DNGs in the background, each with its own settings
-//! GET  /api/export/status                  progress of that
+//! GET  /api/export/status                  progress, including how many frames are still queued
 //! POST /api/positives {files}              where the DNGs of those frames are, for the ones
 //!                                          that have one
 //! POST /api/export/cancel {later}          frames not started yet don't start; with `later`
@@ -1655,6 +1655,13 @@ mod tests {
     #[test]
     fn drawing_and_adjusting_a_sample_waits_for_confirmation() {
         let dir = run_page_test("areas");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_offers_stop_only_while_frames_are_queued() {
+        let dir = run_page_test("progress");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
