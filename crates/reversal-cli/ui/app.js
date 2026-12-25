@@ -250,6 +250,7 @@ const READ_MS = 3500, READ_MS_PER_CHAR = 40, READ_FREE_CHARS = 40, READ_MAX_MS =
 const DOUBLE_CLICK_MS = 400;
 let noteTimer = 0, dismissTimer = 0;
 let noteSource = null;  // the control or operation the message belongs to
+let noteProtected = false;  // a decision, retry or unreadable settings warning
 let noteAction = null;  // what the message's own button does
 // One reminder per frame while this roll is open, independent of Undo history.
 const developNotices = new Set();
@@ -258,10 +259,10 @@ const developNotices = new Set();
 let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // An action has a label and a run function. Decisions add a separate Cancel button.
-function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null } = {}) {
+function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null, protect = false } = {}) {
   // A routine confirmation mustn't take away a warning, Retry or an interrupted save.
   // An alert can interrupt the offer until the alert is dismissed.
-  if ((noteSource?.saving || noteSource?.copy || noteSource === open || noteSource === refresh || offer) && text && !stay && !text.includes("\n")) return;
+  if ((noteProtected || offer) && text && !stay && !text.includes("\n")) return;
   if (offer && !text) { if (!offerShown) showOffer(); return; }
   // Wait for the picture and for any interrupted save to give the message room.
   if (!text && current?.developNotice && !$("view").hidden) {
@@ -276,6 +277,7 @@ function status(text = "", { stay = false, progress = false, reveal = false, act
   clearTimeout(noteTimer);
   clearTimeout(dismissTimer);
   const stays = !!text && (stay || rest.length > 0);
+  noteProtected = stays && (!!action || protect);
   // No message hides the last one, which keeps its words while it fades.
   if (!text) { noteAction = null; hideNote(); return; }
   showNote(() => {
@@ -1286,9 +1288,11 @@ async function open(name) {
   clearTimeout(straightenTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   negativeKept = false;
-  if (noteSource === open || noteSource === refresh || noteSource === developNotices || noteSource === measure) status();
   opening = name;
   current = null;  // no edits while nothing is open
+  // Retire the previous frame's messages even if the next scan can't open.
+  syncBaseWarning();
+  if ([open, refresh, developNotices, measure].includes(noteSource)) status();
   markCurrent(name);
   setTool(null);
   $("message").textContent = "Opening the raw file…";
@@ -1305,7 +1309,7 @@ async function open(name) {
     attachHistory();
     syncControls();
     // The film base icon remains available when a settings warning takes priority.
-    if (data.invalidSettings) status(data.warning, { stay: true, source: open });
+    if (data.invalidSettings) status(data.warning, { stay: true, source: open, protect: true });
     else if (data.warning && !developNotices.has(name)) {
       current.developNotice = data.warning;
       status();
@@ -1379,7 +1383,7 @@ function reportFrameBase() {
 }
 
 function syncBaseWarning() {
-  baseWarning.hidden = tool === "base" || !baseIsGuessed();
+  baseWarning.hidden = !current || tool === "base" || !baseIsGuessed();
   if (baseWarning.hidden) {
     $("base-auto").removeAttribute("aria-describedby");
     if (noteSource === baseWarning) status();

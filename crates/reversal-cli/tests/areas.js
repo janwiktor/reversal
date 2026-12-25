@@ -373,3 +373,7 @@ await lastMeasure;
 await open("a.dng");
 await open("b.dng");
 check(warnedOverImage(), "A hidden Setup panel swallowed the warning");
+await open("missing.dng");
+endMotion($("note"), "fade", true);
+check(!current && $("base-warning").hidden && !warnedOverImage(),
+  "A failed open left the previous frame's film base warning");
