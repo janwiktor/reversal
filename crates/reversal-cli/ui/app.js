@@ -249,6 +249,8 @@ const DOUBLE_CLICK_MS = 400;
 let noteTimer = 0, dismissTimer = 0;
 let noteSource = null;  // the control or operation the message belongs to
 let noteAction = null;  // what the message's own button does
+// One reminder per frame while this roll is open, independent of Undo history.
+const developNotices = new Set();
 // An interrupted save can be resumed or canceled. Dismissing its offer
 // hides it for this visit without changing the list kept in the folder.
 let offer = null;
@@ -259,6 +261,13 @@ function status(text = "", { stay = false, progress = false, reveal = false, act
   // An alert can interrupt the offer until the alert is dismissed.
   if ((noteSource?.saving || noteSource === open || noteSource === refresh || offer) && text && !stay && !text.includes("\n")) return;
   if (offer && !text) { if (!offerShown) showOffer(); return; }
+  // Wait for the picture and for any interrupted save to give the message room.
+  if (!text && current?.developNotice && !$("view").hidden) {
+    text = current.developNotice;
+    current.developNotice = null;
+    developNotices.add(current.file);
+    source = developNotices;
+  }
   noteSource = source;
   offerShown = !!action?.offer;
   const [head, ...rest] = text.split("\n");
@@ -1060,8 +1069,8 @@ let sliderEdit = null, sliderEnd = null;
 let savingFiles = null;
 
 function snapshot() {
-  const { settings, baseFound, filmDetected, warning } = current;
-  return structuredClone({ settings, baseFound, filmDetected, warning });
+  const { settings, baseFound, filmDetected } = current;
+  return structuredClone({ settings, baseFound, filmDetected });
 }
 
 // The engine reads coordinates and angles as f32 and may return object fields in a
@@ -1274,7 +1283,7 @@ async function open(name) {
   clearTimeout(straightenTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   negativeKept = false;
-  if (noteSource === open || noteSource === refresh || noteSource === measure) status();
+  if (noteSource === open || noteSource === refresh || noteSource === developNotices || noteSource === measure) status();
   opening = name;
   current = null;  // no edits while nothing is open
   markCurrent(name);
@@ -1287,15 +1296,17 @@ async function open(name) {
   try {
     const data = await ask(`/api/load?file=${encodeURIComponent(name)}`);
     if (request !== openRequest) return;  // another frame was chosen meanwhile
-    current = { file: name, settings: data.settings, auto: data.auto, defaultAreaPercent: data.defaultAreaPercent, warning: data.invalidSettings ? null : data.warning, baseFound: data.baseFound, filmDetected: data.filmDetected };
+    current = { file: name, settings: data.settings, auto: data.auto, defaultAreaPercent: data.defaultAreaPercent, baseFound: data.baseFound, filmDetected: data.filmDetected };
     current.settings.hints ??= {};
     current.remembered = JSON.stringify(current.settings);
     attachHistory();
     syncControls();
-    // The film base icon remains available when the settings warning takes priority.
-    // Report both before rendering so a preview error can still be read.
+    // The film base icon remains available when a settings warning takes priority.
     if (data.invalidSettings) status(data.warning, { stay: true, source: open });
-    else reportFrameBase();
+    else if (data.warning && !developNotices.has(name)) {
+      current.developNotice = data.warning;
+      status();
+    } else reportFrameBase();
     await refresh();
     if (request !== openRequest) return;
     // Open, it has a positive to show in the list. Asked for after the image itself, which
@@ -1364,18 +1375,25 @@ function reportFrameBase() {
   else status();
 }
 
-function showSetupNote() {
+function syncBaseWarning() {
   baseWarning.hidden = tool === "base" || !baseIsGuessed();
   if (baseWarning.hidden) {
     $("base-auto").removeAttribute("aria-describedby");
     if (noteSource === baseWarning) status();
   } else $("base-auto").setAttribute("aria-describedby", "base-warning-text");
-  $("setup-note").textContent = current.warning ?? "";
-  $("setup-note").hidden = !current.warning;
+}
+
+// Opening a tool or comparing previews isn't an edit.
+function clearDevelopNoticeOnEdit() {
+  if (!current.developNotice && noteSource !== developNotices) return;
+  if (!current.pendingFilm && JSON.stringify(current.settings) === current.remembered) return;
+  current.developNotice = null;
+  if (noteSource === developNotices) status();
 }
 
 let syncedFrame = null;  // the frame the controls last showed
 function syncControls() {
+  clearDevelopNoticeOnEdit();
   const film = filmNow();
   // The panel under the image is as tall as what it shows, so its edge slides when the film type
   // changes that, to where everything else that changes with it leaves the panel.
@@ -1418,7 +1436,7 @@ function showControls(film) {
   const customBase = tool === "base" || !!hints().base;
   press($("base-auto"), !customBase && !hints().base_rgb);
   $("roll-state").hidden = !!hints().base || !hints().base_rgb;
-  showSetupNote();
+  syncBaseWarning();
   press($("base-draw"), customBase);
   press($("show-areas"), tool === "show");
   press($("negative"), negativeNow());
@@ -2221,7 +2239,6 @@ function finishSetup(accepted) {
     a.straighten = adj().straighten;
     state.settings.hints = structuredClone(settings.hints);
     state.settings.estimate = settings.estimate;
-    state.warning = current.warning;
     state.baseFound = current.baseFound;
     state.filmDetected = current.filmDetected;
   }
@@ -2243,6 +2260,7 @@ function cancelSetup() {
 // Measures the frame as it's set now. A later call replaces an earlier one still on its way.
 let latestMeasure = 0, lastMeasure = null;
 function measure(changedHint = null) {
+  clearDevelopNoticeOnEdit();
   // Every measurement includes the current angle and center size.
   clearTimeout(straightenTimer);
   clearTimeout(areaTimer);
@@ -2272,7 +2290,6 @@ async function measureNow(changedHint) {
     current.baseFound = baseFound;
     current.filmDetected = filmDetected;
     current.pendingFilm = null;
-    if (changedHint) current.warning = null;
     // A crop on the measured area follows it, checked now because the crop may have changed meanwhile.
     if (adj().crop && sameRect(adj().crop, areaBefore)) adj().crop = { ...estimate.area };
     if (tool === "crop" && sameRect(draft, areaBefore)) draft = { ...estimate.area };
@@ -2770,7 +2787,7 @@ async function refresh() {
     showDetail();
     $("view").hidden = false;
     $("message").hidden = true;
-    if (noteSource === refresh) status();
+    if (noteSource === refresh || (frame.developNotice && !noteSource)) status();
     fit();
     if (tool === "show") {
       await loadHolder();

@@ -9,7 +9,7 @@ await waitFor(() => current && !opening);
 
 // The settings warning takes priority over the sample scan's missing film base.
 check(words() === "Could not read saved settings on this frame. Using defaults" &&
-  $("note").getAttribute("role") === "alert" && $("setup-note").hidden &&
+  $("note").getAttribute("role") === "alert" && !$("setup-note") &&
   !$("base-warning").hidden, "Missing or duplicated settings warning");
 check(settingsKey(current.settings) === settingsKey(current.auto), "Invalid settings leaked into defaults");
 status("Tone changed");

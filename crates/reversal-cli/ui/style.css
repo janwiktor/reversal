@@ -518,7 +518,6 @@ section h2 { font-size: var(--text); font-weight: 600; margin-bottom: 2px; line-
 /* Extend the icon's touch target over the label, clear of Detect. */
 #base-warning { display: grid; place-items: center; padding: 0; border: 0; background: none; height: var(--hit); color: var(--warn); }
 #base-warning::after { left: auto; width: var(--hit); }
-#setup-note { color: var(--warn); margin-top: 6px; }
 /* Black and white has no color to develop. */
 body[data-film="bw"] :is(#color, #modes [data-mode="color"]) { display: none; }
 

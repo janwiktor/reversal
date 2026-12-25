@@ -1777,6 +1777,13 @@ mod tests {
         } else if script == "settings" {
             std::fs::create_dir_all(state.folder.sidecar("b.dng")).unwrap();
             std::fs::write(state.folder.sidecar("a.dng"), b"broken settings").unwrap();
+        } else if script == "older" {
+            for file in ["a.dng", "b.dng"] {
+                let mut old = state.ensure_loaded(file).unwrap().auto.clone();
+                old.model = invert::MODEL_VERSION - 1;
+                old.adjust.exposure = 10.0;
+                state.folder.save_settings(file, &old).unwrap();
+            }
         }
         let server = Arc::new(server);
         let serving = server.clone();
@@ -1817,6 +1824,13 @@ mod tests {
     #[test]
     fn drawing_and_adjusting_a_sample_waits_for_confirmation() {
         let dir = run_page_test("areas");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn older_develop_settings_warn_once_per_frame_until_edited() {
+        let dir = run_page_test("older");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

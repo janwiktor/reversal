@@ -137,7 +137,9 @@ Measurement runs on the scan downsampled by 4. Pixels of light through holes and
 
 Exposure and color balance go into the pixels. Tone shaping goes into the profile curve, so it stays adjustable in a raw editor and never costs stored data.
 
-A settings file records a model version. When the model changes, older settings keep the user's choices and are measured again, with a warning. A settings file can also hold the user's choices alone, as when adjustments are copied to a frame that was never opened: the frame is measured when it's next opened or saved, with nothing to warn of.
+A settings file records the conversion model version. When the model changes, Reversal keeps the user's choices and measures the frame again. “Develop settings come from an older version of Reversal. Check your adjustments.” appears with the preview once per frame per roll visit. For settings from a newer model, the message says “newer”. It fades, and editing any setting clears it immediately. Once the edit is saved, the reminder stays cleared until the model changes again. Saving a DNG with unmodified older settings includes the reminder in Details.
+
+Copying adjustments can change Develop without reading the scan. When that changes adjustments on a frame measured with another model, the settings file records the model used for Develop separately. Opening or saving the frame still measures it again, without repeating the reminder. A file with choices alone, as when copying to a frame that was never opened, also needs measurement and has no warning.
 
 When saved settings contain invalid data, the frame opens with defaults and a warning that stays until dismissed or replaced. Before changing the file, Reversal saves a separate copy of the original bytes. If that backup fails, the original stays in place. Autosave, Copy and film base matching follow the same rule.
 
@@ -171,7 +173,7 @@ The layout follows the window, and in each one the frames list and the tools tak
 
 ### Writing
 
-UI text uses simple, declarative language, explains briefly, and uses established UI terms where they exist. A message says what happened and what to do. One term means one thing everywhere: a frame is one file in the list, and a scan is its whole image. Custom means set by the user, measure covers everything Reversal reads from a scan, and film terms the audience knows stay, such as film base and clear film. Clipped describes the preview. Beyond DNG range means the DNG cannot store those values. Messages over the image and warnings in a panel omit the final period. Dialogs and tooltips keep full punctuation.
+UI text uses simple, declarative language, explains briefly, and uses established UI terms where they exist. A message says what happened and what to do. One term means one thing everywhere: a frame is one file in the list, and a scan is its whole image. Custom means set by the user, measure covers everything Reversal reads from a scan, and film terms the audience knows stay, such as film base and clear film. Clipped describes the preview. Beyond DNG range means the DNG cannot store those values. Messages over the image and warnings in a panel generally omit the final period. The Develop version reminder, dialogs and tooltips keep full punctuation.
 
 ### Setup
 
