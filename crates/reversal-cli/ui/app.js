@@ -244,8 +244,8 @@ const READ_MS = 3500, READ_MS_PER_CHAR = 40, READ_FREE_CHARS = 40, READ_MAX_MS =
 const DOUBLE_CLICK_MS = 400;
 let noteTimer = 0, dismissTimer = 0;
 let noteAction = null;  // what the message's own button does
-// An offer to finish a save that was cut short, as { text, label, reveal }, until it's answered:
-// taken, or put away by the user. Other messages come and go around it.
+// An interrupted save can be resumed or canceled. Dismissing its offer
+// hides it for this visit without changing the list kept in the folder.
 let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // `action` is { label, run }: one thing to do about the message, which closes it.
@@ -262,7 +262,7 @@ function status(text = "", { stay = false, reveal = false, action = null } = {})
   clearTimeout(dismissTimer);
   const stays = !!text && (stay || rest.length > 0);
   // No message hides the last one, which keeps its words while it fades.
-  if (!text) { hideNote(); return; }
+  if (!text) { noteAction = null; hideNote(); return; }
   showNote(() => {
     // A message that stays needs reading, so it interrupts; a confirmation waits its turn.
     $("note").setAttribute("role", stays ? "alert" : "status");
@@ -272,6 +272,9 @@ function status(text = "", { stay = false, reveal = false, action = null } = {})
     $("note-details").hidden = !rest.length;
     $("reveal").hidden = !reveal;
     noteAction = action?.run ?? null;
+    $("note").toggleAttribute("data-offer", offerShown);
+    $("note-cancel").hidden = !offerShown;
+    $("note-action").classList.toggle("strong", offerShown);
     $("note-action").hidden = !action;
     $("note-action").textContent = action?.label ?? "";
     // Without buttons, a message is its words alone.
@@ -333,19 +336,17 @@ $("note").addEventListener("click", (e) => {
   if (e.detail > 1 || e.target.closest("button, #note-more")) return;
   dismissTimer = setTimeout(() => { if (getSelection().isCollapsed) dismissNote(); }, DOUBLE_CLICK_MS);
 });
-// The user puts the message away. If it's the offer, that's its answer.
 function dismissNote() {
-  if (offerShown) forgetOffer();
-  status();
+  if (offerShown) withdrawOffer();
+  else status();
 }
 // For the keyboard and screen readers, which can't click the box.
 $("note-dismiss").addEventListener("click", dismissNote);
+$("note-cancel").addEventListener("click", () => answerOffer(cancelRemaining));
 $("note-action").addEventListener("click", () => {
   const run = noteAction;
-  // Once: the message fades for a moment after it's answered. The offer waits for other work.
-  if (!run || (offerShown && batch)) return;
-  noteAction = null;
-  if (offerShown) offer = null;
+  if (!run) return;
+  if (offerShown) { answerOffer(run); return; }
   status();
   run();
 });
@@ -1656,7 +1657,7 @@ async function save(files) {
   // A sample changes the conversion. Give the user a chance to confirm it before
   // writing this frame with the previous measurement.
   if (sampleChanged() && files.includes(current.file)) {
-    status("Choose Done or Cancel before saving this frame");
+    status("Choose Done or Cancel before saving this frame", { stay: !!offer });
     return;
   }
   try {
@@ -1673,30 +1674,47 @@ async function save(files) {
   }
 }
 
-// A save that was cut short, by the app being closed or the device needing a rest, left frames
-// unsaved, and the folder lists them. They're offered until the user takes the offer, puts it
-// away, or saves something else: the list is only dropped then, so that closing the app or
-// leaving the folder with the offer on screen loses nothing.
-function offerRest(text, label, reveal = false) {
+// Use the same remaining list immediately after an interruption and on reopening.
+// The original result can also provide issues and access to the DNGs already saved.
+function offerRest(issues = [], reveal = false) {
   if (!unfinished.length) return false;
-  offer = { text, label, reveal };
+  offer = { issues, reveal };
   showOffer();
   return true;
 }
 function showOffer() {
-  const files = unfinished;
-  status(offer.text, { stay: true, reveal: offer.reveal, action: { label: offer.label, offer: true, run: () => save(files) } });
+  const left = `${plural(unfinished.length, "frame")} left to save`;
+  status([left, ...issueLines(offer.issues)].join("\n"), {
+    stay: true, reveal: offer.reveal,
+    action: { label: "Resume", offer: true, run: () => save(unfinished) },
+  });
 }
-// The offer goes without an answer: there's nothing left for it to save.
 function withdrawOffer() {
   if (!offer) return;
   offer = null;
   if (offerShown) status();
 }
-function forgetOffer() {
-  offer = null;
-  unfinished = [];
-  api("/api/export/forget", {}).catch(() => {});
+
+// Only one answer can be in flight. A failed request leaves the offer
+// available again when the user dismisses the error.
+async function answerOffer(run) {
+  if (!offerShown || !offer || offer.pending || batch) return;
+  const answering = offer;
+  answering.pending = true;
+  try {
+    await run();
+  } finally {
+    answering.pending = false;
+  }
+}
+async function cancelRemaining() {
+  try {
+    await api("/api/export/forget", {});
+    unfinished = [];
+    withdrawOffer();
+  } catch (e) {
+    couldNot("cancel remaining saves", e);
+  }
 }
 
 // ---------- Matching the film base across a roll ----------
@@ -1937,11 +1955,10 @@ async function followBatch() {
   showSelection();
   lastPath = finished.last_path;
   const reveal = !!(shell && lastPath);
-  const summary = batchSummary(finished);
   // Stopped for now, not by the user: the rest is still wanted.
-  if (finished.canceled && offerRest(summary, "Save the rest", reveal)) return;
+  if (finished.canceled && offerRest(finished.issues, reveal)) return;
   // Confirmations fade on every device. Issues stay visible with their details.
-  status(summary, { reveal });
+  status(batchSummary(finished), { reveal });
   if (reveal && shellCan.sharesSaves && !finished.canceled && !finished.issues.length) toShell("reveal", { path: lastPath, from: placeOf($("export")), unasked: true });
 }
 
@@ -2967,8 +2984,7 @@ for (const id of ["choose-folder", "start-open"]) $(id).addEventListener("click"
 loadFiles().then(() => {
   // A folder opens on its first frame: an empty stage only asks for a tap that's always the same.
   if (!current && !opening && frames.length) open(frames[0].name);
-  const left = unfinished.length;
-  offerRest(`Saving stopped with ${plural(left, "frame")} left`, left > 1 ? "Save them" : "Save it");
+  offerRest();
 }).catch((e) => { $("message").textContent = `Could not list files: ${e.message}`; }).finally(() => toShell("ready"));
 // Reloaded while saving: pick the progress back up.
 ask("/api/export/status").then((s) => { if (s.running) { batch = s; updateSaveButton(); followBatch(); } }).catch(() => {});

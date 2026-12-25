@@ -445,6 +445,15 @@ body[data-tool="base"] { --draft: var(--base); }
 .float-text { grid-area: text; margin: 0; overflow-wrap: anywhere; }
 .float-actions { grid-area: actions; display: flex; gap: 6px; }
 #note { -webkit-user-select: text; user-select: text; }
+.note-choice { display: flex; gap: 6px; }
+.note-choice:has(#note-action[hidden]) { display: none; }
+/* On a narrow stage, wrap the actions below the remaining count. Keep Cancel
+   and Resume together and leave room for touch targets between rows. */
+#note[data-offer], #note[data-offer] .float-actions {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; row-gap: max(6px, calc(var(--hit) - var(--control-h)));
+}
+#note[data-offer] #note-text { margin-right: auto; }
+#note[data-offer] #note-more { flex-basis: 100%; margin-top: 0; }
 /* A message with no buttons is its words alone, with even margins. */
 #note[data-bare] { padding-right: 12px; column-gap: 0; }
 #note[data-bare] .float-actions { display: none; }

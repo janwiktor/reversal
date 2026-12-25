@@ -86,7 +86,7 @@ Choose a folder of scans. DNGs are saved to a `positives` folder inside it.
 
 ## Working through a roll
 
-The controls work the same on every device. Each frame remembers its settings as you change them. Select several frames to save them together, each with its own settings; frames you haven't touched get the automatic conversion. Copy to selected gives the selected frames the open frame's tone and color, and leaves their crop, straightening and setup alone. If a save is cut short, Reversal offers the frames it didn't reach when the folder is next open.
+The controls work the same on every device. Each frame remembers its settings as you change them. Select several frames to save them together, each with its own settings; frames you haven't touched get the automatic conversion. Copy to selected gives the selected frames the open frame's tone and color, and leaves their crop, straightening and setup alone. If a save is interrupted, choose **Resume** to save the remaining frames or **Cancel** to clear the queue. Dismissing the message keeps the queue for the next time you open the roll.
 
 Hold the image to see the positive with your Setup and crop, before any Develop adjustments. Release to return to your edits. Hold the **Original negative** button or N to see the scan with the same framing.
 
