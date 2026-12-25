@@ -110,6 +110,44 @@ check(sameRect(hints().analysis, accepted), "Cancel changed the sample");
 undo();
 check(settingsKey(current.settings) === initial, "Adjusting the sample took more than one undo");
 
+// Only a custom film base needs a reminder when the picture turns under it.
+const straighten = async (angle) => {
+  straightenMoved(angle);
+  await measureStraightened();
+  endMotion($("note"), "fade", true);
+};
+for (const customArea of [false, true]) {
+  if (customArea) await setHint("analysis", accepted);
+  dismissNote();
+  await straighten(1);
+  check($("note").hidden, "Straightening without a custom base left a confirmation");
+  undo();
+  if (customArea) undo();
+}
+
+// A slow measurement keeps progress until it ends. Undo cancels it immediately,
+// and even a late reply cannot bring back the message.
+const fetchMeasurement = window.fetch;
+let reply;
+window.fetch = (url, options) => url === "/api/estimate"
+  ? new Promise((resolve) => { reply = () => resolve(Response.json({
+      estimate: current.settings.estimate, baseFound: current.baseFound, filmDetected: current.filmDetected,
+    })); })
+  : fetchMeasurement(url, options);
+for (const cancel of [false, true]) {
+  straightenMoved(2);
+  const pending = measureStraightened();
+  check($("note").hidden, "Progress flashed on a quick measurement");
+  await waitFor(() => !$("note").hidden && $("note-words").textContent === "Measuring…");
+  if (cancel) undo();
+  reply();
+  await pending;
+  endMotion($("note"), "fade", true);
+  check($("note").hidden, "Stale progress after measuring");
+  if (!cancel) undo();
+}
+window.fetch = fetchMeasurement;
+
 // Supply a known patch and a failed detection independently of the tiny test scan.
 const found = current.baseFound, originalBase = current.settings.estimate.base_area;
 const patch = { x0: 0.8, x1: 0.83, y0: 0.1, y1: 0.9 };
@@ -159,6 +197,33 @@ await waitFor(() => $("overlay").querySelectorAll("rect.base, rect.area, rect.cr
 const stroke = (name) => getComputedStyle($("overlay").querySelector("rect." + name));
 for (const name of ["crop", "area", "base"]) check(stroke(name).strokeDasharray !== "none", name + " is solid");
 check(stroke("area").strokeDashoffset !== stroke("crop").strokeDashoffset, "Coincident outlines hide each other");
+
+// An unchanged angle needs no check. A drag gives one reminder on release.
+dismissNote();
+await straighten(adj().straighten);
+check($("note").hidden, "Same angle asked to check the film base");
+await start("crop");
+key("ArrowRight");
+const cropDraft = draft;
+const range = $("straighten");
+pointer("pointerdown", 0.5, 0.5, range);
+straightenMoved(1);
+straightenMoved(2);
+check(!noteAction, "Reminder appeared during a drag");
+pointer("pointerup", 0.5, 0.5, range);
+await lastMeasure;
+check(tool === "crop" && $("note").getAttribute("role") === "status" &&
+  $("note-words").textContent === "Check film base after straightening" &&
+  !$("note-action").hidden && $("note-action").textContent === "Show areas", "Missing film base reminder");
+$("note-action").click();
+check(tool === "show" && sameRect(adj().crop, cropDraft) && !noteAction, "Show areas lost the open crop");
+await straighten(3);
+$("base-draw").click();
+check(!noteAction && tool === "base", "Reminder could replace a new sample draft");
+key("Escape");
+await straighten(4);
+undo();
+check(!noteAction, "Undo left a stale reminder");
 
 // A late Detect result can seed the editor, but must never replace a new drawing.
 const fetchScan = window.fetch;

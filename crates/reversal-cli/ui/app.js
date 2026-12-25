@@ -243,14 +243,14 @@ const READ_MS = 3500, READ_MS_PER_CHAR = 40, READ_FREE_CHARS = 40, READ_MAX_MS =
 // A click starts a dismissal that a second click, selecting a word, takes back.
 const DOUBLE_CLICK_MS = 400;
 let noteTimer = 0, dismissTimer = 0;
-let noteSource = null;  // the control that can bring this message back
+let noteSource = null;  // the control or operation the message belongs to
 let noteAction = null;  // what the message's own button does
 // An interrupted save can be resumed or canceled. Dismissing its offer
 // hides it for this visit without changing the list kept in the folder.
 let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // `action` is { label, run }: one thing to do about the message, which closes it.
-function status(text = "", { stay = false, reveal = false, action = null, source = null } = {}) {
+function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null } = {}) {
   if (offer && !action?.offer) {
     // A confirmation that would fade isn't worth losing the offer for, and nothing but the
     // user puts the offer away. A message that needs reading takes its place for a while.
@@ -282,7 +282,7 @@ function status(text = "", { stay = false, reveal = false, action = null, source
     // Without buttons, a message is its words alone.
     $("note").toggleAttribute("data-bare", !rest.length && !reveal && !action);
   });
-  if (!stays) fadeLater(Math.min(READ_MAX_MS, READ_MS + READ_MS_PER_CHAR * Math.max(0, head.length - READ_FREE_CHARS)));
+  if (!stays && !progress) fadeLater(Math.min(READ_MAX_MS, READ_MS + READ_MS_PER_CHAR * Math.max(0, head.length - READ_FREE_CHARS)));
 }
 // What failed needs reading, so it stays.
 const couldNot = (what, e) => status(`Could not ${what}: ${e.message}`, { stay: true });
@@ -1102,6 +1102,7 @@ function undo() {
   }
   changed();
   if (wasGuess !== baseIsGuessed()) reportFrameBase();
+  else if (noteAction === showAreas && live.adjust.straighten !== adj().straighten) status();
 }
 $("undo").addEventListener("click", undo);
 
@@ -1418,9 +1419,7 @@ function straightenMoved(angle) {
 }
 async function measureStraightened() {
   if (!straightenUnmeasured || !current) return;
-  // A custom area keeps its place on the scan while the picture turns under it.
-  const custom = hints().base || hints().analysis;
-  return measure(custom ? "Colors measured again. Check custom areas in Show areas" : "Colors measured again for the new angle");
+  return measure();
 }
 // Saved settings must hold what was measured for their angle, so saving and leaving wait for it.
 async function measureSettled() {
@@ -1544,10 +1543,14 @@ for (const name of Object.keys(DRAW_TOOLS)) {
     setTool(name);
   });
 }
-$("show-areas").addEventListener("click", () => {
+function showAreas() {
   if (!current) return;
   applyOpenCrop();
-  setTool(tool === "show" ? null : "show");
+  setTool("show");
+}
+$("show-areas").addEventListener("click", () => {
+  if (tool === "show") setTool(null);
+  else showAreas();
 });
 $("area-auto").addEventListener("click", () => {
   finishDrawing();
@@ -2094,6 +2097,7 @@ async function setFilm(film) {
 // last good setup for a failed or canceled request, without rolling back other adjustments.
 let pendingSetup = null;
 function beginSetup(name) {
+  if (noteAction === showAreas || noteSource === measure) status();
   finishSlider();
   pendingSetup ??= { name, before: snapshot(), past: [] };
   ++latestMeasure;
@@ -2130,6 +2134,7 @@ function finishSetup(accepted) {
 }
 
 function cancelSetup() {
+  if (noteSource === measure) status();
   ++latestMeasure;
   clearTimeout(areaTimer);
   clearTimeout(straightenTimer);
@@ -2155,7 +2160,12 @@ function measure(done, changedHint = null) {
 async function measureNow(done, changedHint) {
   const file = current.file, id = ++latestMeasure;
   const areaBefore = current.settings.estimate.area;
-  status("Measuring…");
+  // Most measurements finish too quickly to need progress. A slow one
+  // keeps its message until it settles, unless a warning needs the space.
+  const progress = setTimeout(() => {
+    if (id !== latestMeasure || (!$("note").hidden && $("note").getAttribute("role") === "alert")) return;
+    status("Measuring…", { progress: true, source: measure });
+  }, 200);
   try {
     // Measuring again keeps the film type, so moving an area can't switch the conversion.
     const film = filmNow();
@@ -2173,15 +2183,25 @@ async function measureNow(done, changedHint) {
     if (tool === "crop" && sameRect(draft, areaBefore)) draft = { ...estimate.area };
     // Warn on an explicit return to Detect or when another edit loses clear film.
     const warnBase = baseIsGuessed() && (changedHint === "base" || !baseIsGuessed(pendingSetup.before));
+    // Straightening turns the picture under a fixed sample. A thin strip can miss the film.
+    const previous = pendingSetup.before.settings;
+    const checkBase = hints().base && previous.hints.base &&
+      Math.fround(adj().straighten) !== Math.fround(previous.adjust.straighten);
     finishSetup(true);
     if (followBase) draft = baseToAdjust();
     if (warnBase && tool !== "base" && !offer) showBaseWarning();
-    else status(done);
+    else if (checkBase && !onAreas()) {
+      status("Check film base after straightening", {
+        action: { label: $("show-areas").textContent, run: showAreas },
+      });
+    } else if (done || noteSource === measure) status(done);
   } catch (e) {
     if (current?.file !== file || id !== latestMeasure) return true;
     cancelSetup();
     couldNot("measure", e);
     return false;
+  } finally {
+    clearTimeout(progress);
   }
   changed(0);
   return true;
@@ -2277,6 +2297,7 @@ function setTool(t) {
   // stays where it was moved to.
   if (t && (!tool || t === "size")) zoomOut();
   tool = t;
+  if (noteAction === showAreas && (!current || onAreas())) status();
   document.body.dataset.tool = t ?? "";
   document.body.toggleAttribute("data-draws", toolDraws());
   draftDrag = null;
