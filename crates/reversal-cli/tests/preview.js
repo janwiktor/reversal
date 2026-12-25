@@ -33,6 +33,10 @@ $("note-details").click();
 check(!$("note-more").hidden && $("note-more").textContent === "Engine unavailable", "Missing diagnostic");
 status("Tone changed");
 check(noteSource === refresh && retry.textContent === "Retry", "A confirmation displaced Retry");
+status("Saved 1 of 2 DNGs\nb.dng: Storage full", { source: batchSummary, retain: true });
+check(words() === "Saved 1 of 2 DNGs" && !$("note-details").hidden, "Preview hid the save result");
+dismissNote();
+check(noteSource === refresh && retry.textContent === "Retry", "Save result lost the preview Retry");
 adj().exposure = 1;
 respond = null;
 retry.click();
@@ -50,8 +54,11 @@ respond = () => Response.json({ reason: "Out of memory", error: "Allocation fail
 retry.click();
 await waitFor(() => !rendering);
 check(words() === "Could not update preview. Out of memory", "Lost the confirmed cause on a failed Retry");
+status("Saved a-positive.dng", { source: batchSummary, retain: true });
 respond = null;
 await refresh();
+check(words() === "Saved a-positive.dng", "Preview recovery erased a save result");
+dismissNote();
 check(!noteAction && shownShot !== previous, "Successful refresh left a stale error or cached the bad image");
 
 // Let the old failure arrive only after another frame opens.

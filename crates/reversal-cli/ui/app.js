@@ -250,7 +250,15 @@ const READ_MS = 3500, READ_MS_PER_CHAR = 40, READ_FREE_CHARS = 40, READ_MAX_MS =
 const DOUBLE_CLICK_MS = 400;
 let noteTimer = 0, dismissTimer = 0;
 let noteSource = null;  // the control or operation the message belongs to
-let noteProtected = false;  // a decision, retry or unreadable settings warning
+let noteProtected = false;  // a routine confirmation must not displace this message
+// Retain at most one result or Retry per operation. If another message takes
+// its place, bring it back on dismissal unless the operation already recovered.
+const pendingNotes = new Map();
+const noteKey = (source) => source?.saving ? settingsFailed : source;
+function resolveNote(key) {
+  pendingNotes.delete(key);
+  if (noteKey(noteSource) === key) status();
+}
 let noteAction = null;  // what the message's own button does
 // One reminder per frame while this roll is open, independent of Undo history.
 const developNotices = new Set();
@@ -259,11 +267,23 @@ const developNotices = new Set();
 let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // An action has a label and a run function. Decisions add a separate Cancel button.
-function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null, protect = false } = {}) {
-  // A routine confirmation mustn't take away a warning, Retry or an interrupted save.
-  // An alert can interrupt the offer until the alert is dismissed.
-  if ((noteProtected || offer) && text && !stay && !text.includes("\n")) return;
-  if (offer && !text) { if (!offerShown) showOffer(); return; }
+function status(text = "", options = {}) {
+  const { stay = false, progress = false, reveal = false, action = null, retain = false } = options;
+  let { source = null } = options;
+  const stays = !!text && (stay || text.includes("\n"));
+  if (text) {
+    if (offer && !stays && !retain) return;
+    if (noteProtected && !stays && !retain && !(action && noteSource === open)) return;
+    if (retain) {
+      pendingNotes.delete(noteKey(source));
+      pendingNotes.set(noteKey(source), { text, options });
+    }
+  } else {
+    pendingNotes.delete(noteKey(noteSource));
+    const previous = Array.from(pendingNotes.values()).at(-1);
+    if (previous) return status(previous.text, previous.options);
+    if (offer) { if (!offerShown) showOffer(); return; }
+  }
   // Wait for the picture and for any interrupted save to give the message room.
   if (!text && current?.developNotice && !$("view").hidden) {
     text = current.developNotice;
@@ -276,8 +296,8 @@ function status(text = "", { stay = false, progress = false, reveal = false, act
   const [head, ...rest] = text.split("\n");
   clearTimeout(noteTimer);
   clearTimeout(dismissTimer);
-  const stays = !!text && (stay || rest.length > 0);
-  noteProtected = stays && (!!action || protect);
+  // A film warning can always be recalled from its icon.
+  noteProtected = stays && source !== baseWarning;
   // No message hides the last one, which keeps its words while it fades.
   if (!text) { noteAction = null; hideNote(); return; }
   showNote(() => {
@@ -302,10 +322,10 @@ function status(text = "", { stay = false, progress = false, reveal = false, act
   if (!stays && !progress) fadeLater(Math.min(READ_MAX_MS, READ_MS + READ_MS_PER_CHAR * Math.max(0, head.length - READ_FREE_CHARS)));
 }
 // What failed needs reading, so it stays.
-const couldNot = (what, e) => status(`Could not ${what}: ${e.message}`, { stay: true });
+const couldNot = (what, e, source = null) => status(`Could not ${what}: ${e.message}`, { stay: true, source });
 function retryNotice(head, details, source, run) {
   status(details ? `${head}\n${details}` : head, {
-    stay: true, source, action: { label: "Retry", run },
+    stay: true, source, retain: source !== open, action: { label: "Retry", run },
   });
 }
 // A message fades in, and one that follows it while it shows keeps the box: the words change at
@@ -1210,7 +1230,7 @@ async function rememberSettings(leaving = false) {
       const state = await frame.writing;
       if (sent !== writeNumber) return;
       frame.remembered = json;
-      if (noteSource?.saving === frame && json === JSON.stringify(frame.settings)) status();
+      if (json === JSON.stringify(frame.settings)) resolveNote(settingsFailed);
       const f = frames.find((x) => x.name === frame.file);
       if (f) { Object.assign(f, state); showFrameStates(); }
       refreshThumb(frame.file);
@@ -1229,7 +1249,8 @@ async function rememberSettings(leaving = false) {
 // switch keeps that destination until the user dismisses it or chooses another.
 function settingsFailed(error, next = null) {
   const frame = current, request = openRequest;
-  if (!next && noteSource?.saving === frame) next = noteSource.next;
+  const previous = pendingNotes.get(settingsFailed)?.options.source;
+  if (!next && previous?.saving === frame) next = previous.next;
   const reason = error.reason || (error.status === 404 ? "Frame unavailable" : "");
   const head = "Could not save settings" + (reason ? `. ${reason}` : "");
   retryNotice(head, error.message !== reason && error.message, { saving: frame, next }, () => {
@@ -1291,8 +1312,10 @@ async function open(name) {
   opening = name;
   current = null;  // no edits while nothing is open
   // Retire the previous frame's messages even if the next scan can't open.
+  resolveNote(refresh);
+  resolveNote(settingsFailed);
   syncBaseWarning();
-  if ([open, refresh, developNotices, measure].includes(noteSource)) status();
+  if ([open, developNotices, measure].includes(noteSource)) status();
   markCurrent(name);
   setTool(null);
   $("message").textContent = "Opening the raw file…";
@@ -1309,10 +1332,10 @@ async function open(name) {
     attachHistory();
     syncControls();
     // The film base icon remains available when a settings warning takes priority.
-    if (data.invalidSettings) status(data.warning, { stay: true, source: open, protect: true });
+    if (data.invalidSettings) status(data.warning, { stay: true, source: open });
     else if (data.warning && !developNotices.has(name)) {
       current.developNotice = data.warning;
-      status();
+      if (!noteProtected) status();
     } else reportFrameBase();
     await refresh();
     if (request !== openRequest) return;
@@ -1378,6 +1401,7 @@ function baseIsGuessed({ baseFound, settings } = current) {
 }
 // Keep an outstanding offer to finish a save. The warning is still available in Setup.
 function reportFrameBase() {
+  if (noteProtected || noteSource === batchSummary) return;
   if (baseIsGuessed() && tool !== "base" && !offer) showBaseWarning();
   else status();
 }
@@ -1791,6 +1815,7 @@ $("copy-adjust").addEventListener("click", () => {
 
 async function copyAdjustments(adjust, color, files) {
   copying = true;
+  resolveNote(copyAdjustments);
   updateSaveButton();
   try {
     const { copied } = await ask("/api/adjust/copy", { adjust, color, files });
@@ -1799,7 +1824,9 @@ async function copyAdjustments(adjust, color, files) {
     const target = e.file ? ` to ${e.file.replace(/[\r\n]/g, " ")}` : "";
     const head = `Could not copy Develop settings${target}`;
     const result = e.copied === 0 ? "No frames changed" : e.copied ? `Develop settings copied to ${plural(e.copied, "frame")}` : "";
-    status([head, result, e.message].filter(Boolean).join("\n"), { stay: true });
+    status([head, result, e.message].filter(Boolean).join("\n"), {
+      stay: true, source: copyAdjustments, retain: true,
+    });
   } finally {
     // Also when it failed: the frames before the one it failed at have changed.
     await loadFiles();
@@ -1841,6 +1868,7 @@ async function save(files) {
   if (!await settingsReady()) return;
   try {
     batch = await ask("/api/export", { files });
+    resolveNote(batchSummary);
     savingFiles = new Set(files);
     // A save lists its own frames, in place of what an earlier one left.
     unfinished = [];
@@ -1856,6 +1884,7 @@ async function save(files) {
 // The original result can also provide issues and access to the DNGs already saved.
 function offerRest(issues = [], reveal = false) {
   if (!unfinished.length) return false;
+  pendingNotes.delete(batchSummary);  // the offer carries this save’s result
   offer = { issues, reveal };
   showOffer();
   return true;
@@ -2143,7 +2172,7 @@ async function followBatch() {
   // Stopped for now, not by the user: the rest is still wanted.
   if (finished.canceled && offerRest(finished.issues, reveal)) return;
   // Confirmations fade on every device. Issues stay visible with their details.
-  status(batchSummary(finished), { reveal });
+  status(batchSummary(finished), { reveal, source: batchSummary, retain: true });
   if (reveal && shellCan.sharesSaves && !finished.canceled && !finished.issues.length) toShell("reveal", { path: lastPath, from: placeOf($("export")), unasked: true });
 }
 
@@ -2332,7 +2361,7 @@ async function measureNow(changedHint) {
   } catch (e) {
     if (current?.file !== file || id !== latestMeasure) return true;
     cancelSetup();
-    couldNot("measure", e);
+    couldNot("measure", e, measure);
     return false;
   } finally {
     clearTimeout(progress);
@@ -2805,7 +2834,8 @@ async function refresh() {
     showDetail();
     $("view").hidden = false;
     $("message").hidden = true;
-    if (noteSource === refresh || (frame.developNotice && !noteSource)) status();
+    resolveNote(refresh);
+    if (frame.developNotice && !noteProtected && !noteSource) status();
     fit();
     if (tool === "show") {
       await loadHolder();

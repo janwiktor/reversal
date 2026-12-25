@@ -24,6 +24,14 @@ select("a.dng", "b.dng");
 confirm.click();
 check(!noteAction && (await saved()).exposure === 0, "A stale question copied to a changed selection");
 
+// A decision must not lose the source frame's unresolved settings write.
+await autosave();
+settingsFailed(new Error("Offline"));
+copy.click();
+cancel.click();
+check(noteSource?.saving === current && confirm.textContent === "Retry", "Cancel lost the settings Retry");
+dismissNote();
+
 // Cancel belongs to the decision on screen, even over an interrupted save.
 unfinished = ["c.dng"];
 offerRest();
@@ -81,6 +89,8 @@ for (const failure of [
   const target = failure.file ? " to " + failure.file : "";
   check(words() === "Could not copy Develop settings" + target && $("note").getAttribute("role") === "alert" &&
     !$("note-details").hidden && cancel.hidden && !noteAction, "Failure lost its target or actions");
+  status("Develop settings reset");
+  check(words() === "Could not copy Develop settings" + target, "A confirmation displaced a copy failure");
   $("note-details").click();
   const progress = failure.copied === 1 ? "Develop settings copied to 1 frame\n" :
     failure.copied === 0 ? "No frames changed\n" : "";

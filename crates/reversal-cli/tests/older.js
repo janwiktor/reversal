@@ -46,6 +46,15 @@ await autosave();
 check(adj().exposure === 10 && !showing() && !(await saved("b.dng")).warning,
   "Undo restored the old version or reminder");
 
+// A preview arriving after a batch error must not consume the result.
+current.developNotice = reminder;
+status("Saved 1 of 2 DNGs\nA frame failed");
+await refresh();
+check($("note-words").textContent === "Saved 1 of 2 DNGs", "A reminder hid the save issue");
+dismissNote();
+check(showing(), "Dismissal lost the delayed reminder");
+dismissNote();
+
 // A Setup change alone also updates the model.
 await open("a.dng");
 await setHint("analysis", { x0: 0.1, y0: 0.1, x1: 0.9, y1: 0.9 });
