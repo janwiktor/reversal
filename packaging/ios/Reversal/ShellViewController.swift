@@ -90,7 +90,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         ) { [weak self] _ in
             guard let self, self.busy, ProcessInfo.processInfo.thermalState == .critical else { return }
             self.stopForNow()
-            self.tell("Saving paused", "This \(deviceName) is too hot to go on. Save the rest when it has cooled.")
+            self.tell("Saving paused", "This \(deviceName) is too hot to go on. Resume when it has cooled.")
         }
     }
 

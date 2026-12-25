@@ -5,7 +5,7 @@ while (!current || opening) await new Promise((resolve) => setTimeout(resolve, 1
 
 const button = $("export");
 const expect = (label, enabled = false) => {
-  check($("export-label").textContent === label && button.disabled !== enabled, "Expected " + label);
+  check($("export-label").textContent === label && button.getAttribute("aria-disabled") === String(!enabled), "Expected " + label);
   check(!button.hasAttribute("title"), "Saving left a tooltip");
 };
 const progress = (changes) => {
@@ -25,8 +25,10 @@ window.fetch = (url, options) => {
   return originalFetch(url, options);
 };
 
+button.focus();
 progress({ total: 1, queued: 1, done: 0, failed: 0, active: [] });
 expect("Saving…");
+check(document.activeElement === button, "Saving lost keyboard focus");
 button.click();
 progress({ queued: 0, done: 9, active: ["a.dng", "b.dng"] });
 expect("Finishing…");
@@ -46,14 +48,14 @@ progress();
 button.click();
 check(requests === 1, "Duplicate stop request");
 respond(Response.json({ error: "Offline" }, { status: 500 }));
-while (button.disabled) await new Promise((resolve) => setTimeout(resolve, 10));
+while (button.getAttribute("aria-disabled") === "true") await new Promise((resolve) => setTimeout(resolve, 10));
 expect("Stop 3/12", true);
 button.click();
 respond(Response.json({}));
 progress({ canceled: true, queued: 0 });
 expect("Stopping…");
 await followBatch();
-check(!button.disabled && button.title === shortcut("S") && !$("save-progress").textContent,
+check(!button.disabled && !button.hasAttribute("aria-disabled") && button.title === shortcut("S") && !$("save-progress").textContent,
   "Save didn't return to idle");
 progress();
 expect("Stop 3/12", true);

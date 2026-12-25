@@ -167,7 +167,7 @@ struct HomeView: View {
                 }
                 Button("Cancel", role: .cancel) { deleting = nil }
             } message: { _ in
-                Text("This removes the scans and DNGs from Reversal. Save a copy of any DNGs you want to keep. Your original files stay where they are.")
+                Text("This removes the scans and DNGs from Reversal. DNGs you haven’t copied elsewhere will be lost. Your original files stay where they are.")
             }
         }
     }

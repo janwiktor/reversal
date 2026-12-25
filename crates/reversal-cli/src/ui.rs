@@ -725,9 +725,9 @@ impl State {
                 let job: CancelJob = read_body(req)?;
                 self.batch.cancel();
                 if !job.later {
-                    self.folder
-                        .saving_forgotten()
-                        .map_err(|e| (500, e.to_string()))?;
+                    if let Err(error) = self.folder.saving_forgotten() {
+                        self.batch.report_stop_error(error);
+                    }
                 }
                 Ok(json_resp(200, &self.batch.status()))
             }
@@ -1400,6 +1400,16 @@ mod tests {
         engine.state.folder.saving_starts(&left);
         assert_eq!(post(&mut engine, "/api/export/forget", "{}"), 200);
         assert_eq!(unfinished(&mut engine), json!([]));
+        // A Stop still stops work when its recovery list can't be cleared.
+        let blocked = dir.join("positives/.reversal-saving.json");
+        std::fs::create_dir(&blocked).unwrap();
+        assert_eq!(post(&mut engine, "/api/export/cancel", "{}"), 200);
+        assert!(engine.state.batch.status()["issues"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Could not clear"));
+        assert_eq!(post(&mut engine, "/api/export/forget", "{}"), 500);
+        std::fs::remove_dir(blocked).unwrap();
         // A save that gets through its frames leaves no list, also when every frame fails:
         // these aren't raw files.
         assert_eq!(post(&mut engine, "/api/export", both), 200);

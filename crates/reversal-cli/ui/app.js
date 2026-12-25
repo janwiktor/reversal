@@ -634,15 +634,20 @@ function updateSaveButton() {
     const { total } = batch;
     const stopping = stopRequest || batch.canceled;
     button.removeAttribute("title");
-    button.disabled = !canStopSave();
+    // Keep keyboard focus while the button reports progress. Its handler
+    // uses the same guard for mouse, touch and keyboard activation.
+    const canStop = canStopSave();
+    button.disabled = false;
+    button.setAttribute("aria-disabled", String(!canStop));
     label.textContent = stopping ? "Stopping…" : total === 1 ? "Saving…"
-      : button.disabled ? "Finishing…" : `Stop ${frameInWork(batch)}/${total}`;
+      : !canStop ? "Finishing…" : `Stop ${frameInWork(batch)}/${total}`;
     button.style.setProperty("--done", `${shareDone(batch)}%`);
     // The button isn't announced as it changes, so progress is told separately.
     const told = stopping ? "Stopping…" : `Saving ${frameInWork(batch)} of ${total}`;
     if ($("save-progress").textContent !== told) $("save-progress").textContent = told;
     return;
   }
+  button.removeAttribute("aria-disabled");
   button.title = shortcut("S");
   $("save-progress").textContent = "";
   label.textContent = selected.size ? `Save ${plural(selected.size, "DNG")}` : "Save DNG";

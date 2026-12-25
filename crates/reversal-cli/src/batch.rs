@@ -180,6 +180,14 @@ impl Batch {
         progress.queue.clear();
     }
 
+    /// Stop was accepted, but the list may still be offered on reopening.
+    pub fn report_stop_error(&self, error: std::io::Error) {
+        lock(&self.0).issues.push(Issue {
+            file: String::new(),
+            message: format!("Could not clear the remaining saves: {error}"),
+        });
+    }
+
     pub fn is_running(&self) -> bool {
         lock(&self.0).running
     }
