@@ -84,9 +84,12 @@ const placeOf = (button) => { const r = button.getBoundingClientRect(); return [
 async function api(path, body, keepalive = false) {
   const res = await fetch(path, body ? { method: "POST", keepalive, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
   if (!res.ok) {
-    let msg = `${res.status}`;
-    try { msg = (await res.json()).error; } catch {}
-    throw new Error(msg);
+    let problem;
+    try { problem = await res.json(); } catch {}
+    const error = new Error(problem?.error || `HTTP ${res.status}`);
+    error.reason = problem?.reason;
+    error.status = res.status;
+    throw error;
   }
   return res;
 }
@@ -251,12 +254,10 @@ let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // `action` is { label, run }: one thing to do about the message, which closes it.
 function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null } = {}) {
-  if (offer && !action?.offer) {
-    // A confirmation that would fade isn't worth losing the offer for, and nothing but the
-    // user puts the offer away. A message that needs reading takes its place for a while.
-    if (!text) { if (!offerShown) showOffer(); return; }
-    if (!stay && !text.includes("\n")) return;
-  }
+  // A routine confirmation mustn't take away Retry or an interrupted save.
+  // An alert can interrupt the offer until the alert is dismissed.
+  if ((noteSource?.saving || offer) && text && !stay && !text.includes("\n")) return;
+  if (offer && !text) { if (!offerShown) showOffer(); return; }
   noteSource = source;
   offerShown = !!action?.offer;
   const [head, ...rest] = text.split("\n");
@@ -274,7 +275,7 @@ function status(text = "", { stay = false, progress = false, reveal = false, act
     $("note-details").hidden = !rest.length;
     $("reveal").hidden = !reveal;
     noteAction = action?.run ?? null;
-    $("note").toggleAttribute("data-offer", offerShown);
+    $("note").toggleAttribute("data-wrap", offerShown || (!!action && rest.length > 0));
     $("note-cancel").hidden = !offerShown;
     $("note-action").classList.toggle("strong", offerShown);
     $("note-action").hidden = !action;
@@ -1153,6 +1154,7 @@ async function rememberSettings(leaving = false) {
       const state = await frame.writing;
       if (sent !== writeNumber) return;
       frame.remembered = json;
+      if (noteSource?.saving === frame && json === JSON.stringify(frame.settings)) status();
       const f = frames.find((x) => x.name === frame.file);
       if (f) { Object.assign(f, state); showFrameStates(); }
       refreshThumb(frame.file);
@@ -1167,9 +1169,36 @@ async function rememberSettings(leaving = false) {
   }
 }
 
+// Retry uses the live settings. A failed autosave during a blocked frame
+// switch keeps that destination until the user dismisses it or chooses another.
+function settingsFailed(error, next = null) {
+  const frame = current, request = openRequest;
+  if (!next && noteSource?.saving === frame) next = noteSource.next;
+  const reason = error.reason || (error.status === 404 ? "Frame unavailable" : "");
+  const head = "Could not save settings" + (reason ? `. ${reason}` : "");
+  const details = error.message && error.message !== reason ? `\n${error.message}` : "";
+  const run = () => {
+    if (frame !== current || request !== openRequest) return;
+    if (next) open(next);
+    else autosave();
+  };
+  status(head + details, {
+    stay: true, source: { saving: frame, next }, action: { label: "Retry", run },
+  });
+}
+
+async function autosave() {
+  const frame = current, request = openRequest;
+  try {
+    await rememberSettings();
+  } catch (e) {
+    if (frame === current && request === openRequest) settingsFailed(e);
+  }
+}
+
 function rememberSoon() {
   clearTimeout(rememberTimer);
-  rememberTimer = setTimeout(() => rememberSettings().catch((e) => couldNot("save settings", e)), 300);
+  rememberTimer = setTimeout(autosave, 300);
 }
 
 let openRequest = 0;
@@ -1180,7 +1209,8 @@ async function open(name) {
   try {
     await rememberSettings(true);
   } catch (e) {
-    couldNot("save settings, so this frame stays open", e);
+    // A failed measurement already reported its cause and rolled back the edit.
+    if (request === openRequest && e !== measurementFailed) settingsFailed(e, name);
     return;
   }
   if (request !== openRequest) return;
@@ -1424,10 +1454,11 @@ async function measureStraightened() {
   return measure();
 }
 // Saved settings must hold what was measured for their angle, so saving and leaving wait for it.
+const measurementFailed = new Error("Could not measure the new settings");
 async function measureSettled() {
   if (centerSizeUnmeasured) measureCenterSize();
   else if (straightenUnmeasured) measureStraightened();
-  if ((await lastMeasure) === false) throw new Error("Could not measure the new settings");
+  if ((await lastMeasure) === false) throw measurementFailed;
 }
 const straightenHeld = holdable($("straighten"), measureStraightened);
 

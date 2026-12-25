@@ -465,6 +465,24 @@ fn json_resp(code: u16, v: &serde_json::Value) -> Response {
     }
 }
 
+// Give the page a short reason only when the OS identifies it. Keep the
+// original diagnostic for Details, including the platform-specific error code.
+fn settings_write_error(error: std::io::Error) -> Response {
+    use std::io::ErrorKind;
+    let reason = match error.kind() {
+        ErrorKind::StorageFull => Some("Storage full"),
+        ErrorKind::QuotaExceeded => Some("Storage quota exceeded"),
+        ErrorKind::PermissionDenied => Some("Permission denied"),
+        ErrorKind::ReadOnlyFilesystem => Some("Read-only file system"),
+        ErrorKind::NotFound => Some("File or folder unavailable"),
+        _ => None,
+    };
+    json_resp(
+        500,
+        &json!({ "error": error.to_string(), "reason": reason }),
+    )
+}
+
 fn query_param(url: &str, key: &str) -> Option<String> {
     let query = url.split_once('?')?.1;
     query.split('&').find_map(|kv| {
@@ -996,7 +1014,9 @@ impl State {
             }
             self.folder.save_settings(&job.file, &job.settings)
         };
-        saved.map_err(|e| (500, e.to_string()))?;
+        if let Err(error) = saved {
+            return Ok(settings_write_error(error));
+        }
         if let Some(writer) = job.writer {
             self.writes.retain(|&(id, _)| id != writer);
             self.writes.insert(0, (writer, job.sequence));
@@ -1130,6 +1150,22 @@ fn export_workers() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_errors_keep_the_diagnostic_and_only_label_known_causes() {
+        use std::io::ErrorKind;
+        for (kind, reason) in [
+            (ErrorKind::StorageFull, Some("Storage full")),
+            (ErrorKind::PermissionDenied, Some("Permission denied")),
+            (ErrorKind::Other, None),
+        ] {
+            let response = settings_write_error(std::io::Error::new(kind, "system detail"));
+            assert_eq!(response.status, 500);
+            let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(body["error"], "system detail");
+            assert_eq!(body["reason"], json!(reason));
+        }
+    }
 
     /// A roll vote on frames that all read the same base, each shot at a shutter time, with
     /// where its base came from, the thinnest film it measured, and whether it counts.
@@ -1665,6 +1701,13 @@ mod tests {
     #[test]
     fn drawing_and_adjusting_a_sample_waits_for_confirmation() {
         let dir = run_page_test("areas");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn retry_saves_the_latest_settings_before_switching_frames() {
+        let dir = run_page_test("retry");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
