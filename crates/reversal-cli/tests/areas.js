@@ -239,6 +239,7 @@ window.fetch = (url, options) => url === "/api/estimate"
 await setHint("base", null);
 check($("note-words").textContent === "Film base detected", "Detect did not confirm a usable sample");
 undo();
+check(noteSource !== measure, "Undo left the Detect confirmation over a custom sample");
 for (const editFirst of [false, true]) {
   const detecting = setHint("base", null);
   $("base-draw").click();
@@ -251,6 +252,13 @@ for (const editFirst of [false, true]) {
   key("Escape");
   undo();
 }
+// An explicit sample drawn at the new angle supersedes the pending check.
+straightenMoved(5);
+const turning = measureStraightened();
+await setHint("base", { x0: 0.1, y0: 0.1, x1: 0.2, y1: 0.3 });
+await turning;
+check(!noteAction, "Asked to check a sample drawn after straightening");
+undo();
 window.fetch = fetchScan;
 
 // Exercise the touch layout in the desktop web view, including real hit testing.

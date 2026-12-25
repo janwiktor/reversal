@@ -1102,6 +1102,7 @@ function undo() {
   }
   changed();
   if (wasGuess !== baseIsGuessed()) reportFrameBase();
+  else if (noteSource === measure && !pendingSetup) status();
   else if (noteAction === showAreas && live.adjust.straighten !== adj().straighten) status();
 }
 $("undo").addEventListener("click", undo);
@@ -2185,7 +2186,7 @@ async function measureNow(changedHint) {
     const warnBase = baseIsGuessed() && (changedHint === "base" || !baseIsGuessed(pendingSetup.before));
     // Straightening turns the picture under a fixed sample. A thin strip can miss the film.
     const previous = pendingSetup.before.settings;
-    const checkBase = hints().base && previous.hints.base &&
+    const checkBase = hints().base && sameRect(hints().base, previous.hints.base) &&
       Math.fround(adj().straighten) !== Math.fround(previous.adjust.straighten);
     finishSetup(true);
     if (followBase) draft = baseToAdjust();
