@@ -362,8 +362,35 @@ $("note-action").addEventListener("click", () => {
 
 
 // ---------- Files ----------
+let listRequest = 0;
+$("list-retry").addEventListener("click", loadFiles);
 async function loadFiles() {
-  const data = await ask("/api/files");
+  const request = ++listRequest;
+  const error = $("list-error"), retry = $("list-retry");
+  retry.disabled = true;
+  let data;
+  try {
+    data = await ask("/api/files");
+    if (request !== listRequest) return;
+  } catch (e) {
+    if (request !== listRequest) return;
+    // On a refresh keep the last list and the open image. The result of a
+    // save or copy still has its own message, and Retry only reads the list.
+    if (frames.length || current || opening) $("roll-head").after(error);
+    else {
+      $("message").hidden = true;
+      $("stage").append(error);
+    }
+    $("list-problem").textContent = "Could not list files" + (e.reason === "Permission denied" ? ". Permission denied" : "");
+    error.hidden = false;
+    return;
+  } finally {
+    if (request === listRequest) retry.disabled = false;
+  }
+  const first = !folderPath;
+  // Recover a newly interrupted save, but keep a dismissed offer dismissed.
+  const recovering = !error.hidden && !unfinished.length;
+  error.hidden = true;
   folderPath = data.folder;
   unfinished = data.unfinished ?? [];
   // An offer has nothing left to save once the folder lists no such frames.
@@ -379,9 +406,15 @@ async function loadFiles() {
   list.replaceChildren(...frames.map(frameRow));
   list.scrollTop = scroll;
   watchThumbs();
-  if (!frames.length) $("message").textContent = "No raw files in this folder. Open a folder with NEF, CR2, CR3, ARW, RAF or DNG scans";
+  if (!frames.length && !current && !opening) {
+    $("message").textContent = "No raw files in this folder. Open a folder with NEF, CR2, CR3, ARW, RAF or DNG scans";
+    $("message").hidden = false;
+  }
   markCurrent(frameNow());
   updateSaveButton();
+  // A folder opens on its first frame, including after a failed first read.
+  if (first && !current && !opening && frames.length) open(frames[0].name);
+  if (first || recovering) offerRest();
 }
 
 function frameRow(f) {
@@ -1734,7 +1767,7 @@ async function copyAdjustments(adjust, color, files) {
     await ask("/api/adjust/copy", { adjust, color, files });
   } finally {
     // Also when it failed: the frames before the one it failed at have changed.
-    await loadFiles().catch(() => {});
+    await loadFiles();
     for (const name of files) refreshThumb(name);
   }
   status(`${color ? "Tone and color" : "Tone"} copied to ${plural(files.length, "frame")}`);
@@ -3154,11 +3187,7 @@ setBusy(false);
 showHistRows(false, false, { now: true });
 for (const id of ["choose-folder", "start-open"]) $(id).addEventListener("click", () => toShell("chooseFolder"));
 
-loadFiles().then(() => {
-  // A folder opens on its first frame: an empty stage only asks for a tap that's always the same.
-  if (!current && !opening && frames.length) open(frames[0].name);
-  offerRest();
-}).catch((e) => { $("message").textContent = `Could not list files: ${e.message}`; }).finally(() => toShell("ready"));
+loadFiles().finally(() => toShell("ready"));
 // Reloaded while saving: pick the progress back up.
 ask("/api/export/status").then((s) => { if (s.running) { batch = s; updateSaveButton(); followBatch(); } }).catch(() => {});
 addEventListener("pagehide", saveOnExit);

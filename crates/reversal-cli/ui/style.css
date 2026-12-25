@@ -422,7 +422,11 @@ body[data-tool="base"] { --draft: var(--base); }
     .draft-h.n, .draft-h.s { left: 50%; transform: translateX(-50%); width: min(100%, var(--hit)); }
   }
 }
-#message { position: absolute; color: var(--ink-quiet); font-size: 13px; line-height: 18px; text-align: center; max-width: 40ch; }
+#message, #list-error { color: var(--ink-quiet); font-size: 13px; line-height: 18px; text-align: center; max-width: 40ch; }
+#message, #stage > #list-error { position: absolute; }
+#list-error { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 10px; }
+#stage > #list-error { flex-direction: column; }
+#list-retry { color: var(--ink); }
 /* What floats over the image shares one look: a tool's bar at the top, in room the image makes
    for it, and messages at the foot, which pass over the image. They're see-through. Only the
    bars take pointers, so the image stays draggable around them. */
