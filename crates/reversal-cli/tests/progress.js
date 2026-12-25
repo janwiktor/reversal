@@ -55,6 +55,7 @@ respond(Response.json({}));
 progress({ canceled: true, queued: 0 });
 expect("Stopping…");
 await followBatch();
+check($("note-words").textContent === "Saved 2 of 12 DNGs", "Stop didn't report just the saved count");
 check(!button.disabled && !button.hasAttribute("aria-disabled") && button.title === shortcut("S") && !$("save-progress").textContent,
   "Save didn't return to idle");
 progress();

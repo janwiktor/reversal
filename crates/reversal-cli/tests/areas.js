@@ -97,9 +97,12 @@ check(draft.x0 > moved.x0 && draft.x1 === moved.x1, "Focused edge did not move a
 check(latestMeasure === measurement && settingsKey(current.settings) === initial, "Draft changed the conversion");
 await save([current.file]);
 check(!batch && tool === "area", "Save bypassed confirmation");
+check($("note-words").textContent === "Choose Done or Cancel before saving", "Missing sample decision");
 const accepted = draft;
 key("Enter");
 await lastMeasure;
+endMotion($("note"), "fade", true);
+check($("note").hidden, "Accepting the area left a prompt or confirmation");
 check(!tool && sameRect(accepted, hints().analysis), "Enter lost the adjustment");
 check(sameRect(adj().crop, current.settings.estimate.area), "Measured crop did not follow confirmation");
 await start("area");
@@ -187,6 +190,8 @@ check(sameRect(draft, strip), "Orientation changed scan coordinates");
 $("tool-done").click();
 await lastMeasure;
 check(!tool && sameRect(hints().base, strip), "Done lost the film base");
+endMotion($("note"), "fade", true);
+check($("note").hidden, "Custom film base left a confirmation");
 await start("base");
 check(sameRect(draft, strip), "Custom did not reopen the film base");
 key("ArrowUp");
@@ -231,6 +236,9 @@ window.fetch = (url, options) => url === "/api/estimate"
   ? Promise.resolve(Response.json({ estimate: { ...current.settings.estimate, base_area: patch },
       baseFound: true, filmDetected: current.filmDetected }))
   : fetchScan(url, options);
+await setHint("base", null);
+check($("note-words").textContent === "Film base detected", "Detect did not confirm a usable sample");
+undo();
 for (const editFirst of [false, true]) {
   const detecting = setHint("base", null);
   $("base-draw").click();
@@ -309,7 +317,8 @@ key("Escape");
 $("dock").style.maxHeight = "248px";
 const warned = () => !$("base-warning").hidden && box("base-warning").height > 0 &&
   box("base-warning").top >= box("dock").top && box("base-warning").bottom <= box("dock").bottom;
-const warnedOverImage = () => !$("note").hidden && $("note-words").textContent.includes("No clear film");
+const warnedOverImage = () => !$("note").hidden &&
+  $("note-words").textContent === "No film base detected. Using estimated values";
 await open("b.dng");
 check(!current.baseFound && warned() && warnedOverImage(), "No visible warning on opening a scan without clear film");
 const icon = box("base-warning");

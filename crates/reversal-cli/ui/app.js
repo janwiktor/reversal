@@ -14,8 +14,8 @@ const FILMS = ["color", "bw"];
 const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 const DRAW_TOOLS = {
   crop: { name: "Crop", start: cropToAdjust, text: "Drag to set crop for DNG export" },
-  area: { name: "Measured area", start: measuredArea, hint: "analysis", text: "Measure the picture only. Avoid film edges and holes" },
-  base: { name: "Film base", start: baseToAdjust, hint: "base", text: "Choose clear, unexposed film away from holes and edge markings" },
+  area: { name: "Measured area", start: measuredArea, hint: "analysis", text: "Select image area only. Avoid film edges and sprocket holes" },
+  base: { name: "Film base", start: baseToAdjust, hint: "base", text: "Select clear, unexposed film away from sprocket holes and edge markings" },
 };
 
 let current = null;   // { file, settings }, and what the scan was read as
@@ -1191,6 +1191,7 @@ async function open(name) {
   clearTimeout(straightenTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   negativeKept = false;
+  if (noteSource === measure) status();
   opening = name;
   current = null;  // no edits while nothing is open
   markCurrent(name);
@@ -1706,7 +1707,7 @@ async function save(files) {
   // A sample changes the conversion. Give the user a chance to confirm it before
   // writing this frame with the previous measurement.
   if (sampleChanged() && files.includes(current.file)) {
-    status("Choose Done or Cancel before saving this frame", { stay: !!offer });
+    status("Choose Done or Cancel before saving", { stay: !!offer, source: sampleChanged });
     return;
   }
   try {
@@ -2045,12 +2046,12 @@ function inFolder(path) {
 // What went wrong, a line for each frame, or for the whole task where no frame is named.
 const issueLines = (issues) => issues.map((i) => (i.file ? `${i.file}: ${i.message}` : i.message));
 
-function batchSummary({ done, total, issues, canceled, last_path }) {
+function batchSummary({ done, total, issues, last_path }) {
   const saved = last_path && inFolder(last_path);
   // Where DNGs leave through the shell, the folder they're kept in is no news: the name will do.
   const name = saved && shellCan.export ? saved.slice(saved.lastIndexOf("/") + 1) : saved;
   const where = saved && !shellCan.export ? ` to ${saved.slice(0, saved.lastIndexOf("/"))}` : "";
-  const head = total === 1 && done === 0 ? "Could not save the DNG" : total === 1 && done === 1 ? `Saved ${name}` : `Saved ${done === total ? done : `${done} of ${total}`} DNGs${where}${canceled ? ", then stopped" : ""}`;
+  const head = total === 1 && done === 0 ? "Could not save the DNG" : total === 1 && done === 1 ? `Saved ${name}` : `Saved ${done === total ? done : `${done} of ${total}`} DNGs${where}`;
   return [head, ...issueLines(issues)].join("\n");
 }
 
@@ -2069,8 +2070,7 @@ async function setHint(key, rect) {
   beginSetup(key === "base" ? "Film base" : "Measured area");
   hints()[key] = rect;
   if (key === "base") hints().base_rgb = null;
-  return measure(key === "base" ? (rect ? "Custom film base set" : "Film base set to Detect")
-                         : (rect ? "Custom measured area set" : "Measured area set to Center"), key);
+  return measure(key);
 }
 
 // The detected type is no choice at all, so choosing it again goes back to detecting.
@@ -2090,7 +2090,7 @@ async function setFilm(film) {
   hints().film = film === current.filmDetected ? null : film;
   current.pendingFilm = film;
   syncControls();
-  return measure(film === "bw" ? "Processing as black and white" : "Processing as color");
+  return measure("film");
 }
 
 // While measuring, the new hints and the old estimate don't belong together. Keep the
@@ -2147,17 +2147,17 @@ function cancelSetup() {
 
 // Measures the frame as it's set now. A later call replaces an earlier one still on its way.
 let latestMeasure = 0, lastMeasure = null;
-function measure(done, changedHint = null) {
+function measure(changedHint = null) {
   // Every measurement includes the current angle and center size.
   clearTimeout(straightenTimer);
   clearTimeout(areaTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   if (tool === "size") setTool(null);
-  lastMeasure = measureNow(done, changedHint);
+  lastMeasure = measureNow(changedHint);
   return lastMeasure;
 }
 // True once the frame holds the result, or a newer call has taken over.
-async function measureNow(done, changedHint) {
+async function measureNow(changedHint) {
   const file = current.file, id = ++latestMeasure;
   const areaBefore = current.settings.estimate.area;
   // Most measurements finish too quickly to need progress. A slow one
@@ -2194,7 +2194,11 @@ async function measureNow(done, changedHint) {
       status("Check film base after straightening", {
         action: { label: $("show-areas").textContent, run: showAreas },
       });
-    } else if (done || noteSource === measure) status(done);
+    } else if (changedHint === "base" && !hints().base && baseFound && tool !== "base") {
+      status("Film base detected", { source: measure });
+    } else if (changedHint === "film") {
+      status(film === "bw" ? "Processed as black and white" : "Processed as color", { source: measure });
+    } else if (noteSource === measure) status();
   } catch (e) {
     if (current?.file !== file || id !== latestMeasure) return true;
     cancelSetup();
@@ -2297,7 +2301,7 @@ function setTool(t) {
   // stays where it was moved to.
   if (t && (!tool || t === "size")) zoomOut();
   tool = t;
-  if (noteAction === showAreas && (!current || onAreas())) status();
+  if (noteSource === sampleChanged || (noteAction === showAreas && (!current || onAreas()))) status();
   document.body.dataset.tool = t ?? "";
   document.body.toggleAttribute("data-draws", toolDraws());
   draftDrag = null;
