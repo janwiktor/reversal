@@ -247,6 +247,10 @@ The preview has a quarter of the scan's pixels each way: all that a fitted image
 
 The engine keeps the full scan of the frame on screen for this, in 16 bits a channel, which holds what a sensor records in half the memory: 144 MB for 24 megapixels. A frame keeps it from being opened, so its first zoom is sharp at once; a frame that was kept ready to show decodes it again when first zoomed, and so does a scan over about 26 megapixels on iOS, where memory is tight. Only one frame's is kept, and it's let go when another frame opens, when a save or a roll's film base starts, since those decode scans of their own, and when the system is short of memory, after which none is decoded for 30 s.
 
+If the standard preview fails, the last usable image of this frame stays on screen. “Could not update preview” stays with **Details** and **Retry**. Retry uses the latest edits. A successful update or opening another frame clears the error. Only a confirmed allocation failure adds “Out of memory”.
+
+If full-resolution detail fails, the standard preview stays visible without a message. The page asks for the part still in view when the engine's memory pause ends. For other transient failures it tries once more after a second. Panning or zooming can request detail again.
+
 ### Profiles
 
 | Profile | Rendering |

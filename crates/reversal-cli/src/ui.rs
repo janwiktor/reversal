@@ -959,11 +959,18 @@ impl State {
             return Err((409, "busy saving".to_string()));
         }
         self.ensure_loaded(&job.file)?;
-        let resting = self.trimmed.is_some_and(|at| at.elapsed() < DETAIL_REST);
-        if self.detail.is_none() && resting {
-            return Err((503, "short of memory".to_string()));
-        }
         if self.detail.is_none() {
+            if let Some(wait) = self
+                .trimmed
+                .and_then(|at| DETAIL_REST.checked_sub(at.elapsed()))
+            {
+                let seconds = wait.as_secs_f64().ceil().to_string();
+                return Ok(json_resp(
+                    503,
+                    &json!({"error": "Full-resolution detail temporarily unavailable"}),
+                )
+                .with_header("Retry-After", &seconds));
+            }
             let path = self.folder.resolve(&job.file)?;
             let scan = reversal_core::decode::decode(&path).map_err(|e| (500, e.to_string()))?;
             self.detail = Some((job.file.clone(), Scan16::new(&scan)));
@@ -1685,6 +1692,44 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn preview_stays_available_while_detail_waits_after_a_memory_warning() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+
+        let dir = std::env::temp_dir().join(format!("reversal-trim-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        scan_recording(&dir.join("a.dng"), a_shot());
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        let settings = engine.state.ensure_loaded("a.dng").unwrap().auto.clone();
+        let job = DetailJob {
+            file: "a.dng".into(),
+            settings,
+            full: false,
+            negative: false,
+            part: NRect::FULL,
+            pixels: 64,
+        };
+        engine.trim();
+        let state = &mut engine.state;
+        let paused = state.detail(&job).unwrap();
+        assert_eq!(paused.status, 503);
+        let seconds: u64 = header_of(&paused, "Retry-After").unwrap().parse().unwrap();
+        assert!((1..=DETAIL_REST.as_secs()).contains(&seconds));
+        let preview = state
+            .preview(&Job {
+                file: job.file.clone(),
+                settings: job.settings.clone(),
+                full: false,
+                negative: false,
+            })
+            .unwrap();
+        assert_eq!(preview.status, 200);
+        assert!(state.detail.is_none());
+        state.trimmed = Some(Instant::now() - DETAIL_REST);
+        assert_eq!(state.detail(&job).unwrap().status, 200);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     fn run_page_test(script: &str) -> PathBuf {
         use crate::pipeline::tests::{a_shot, scan_recording};
@@ -1713,6 +1758,13 @@ mod tests {
         thread.join().unwrap();
         assert!(result.unwrap().success());
         dir
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn preview_failures_retry_with_the_current_edits_and_detail_recovers_silently() {
+        let dir = run_page_test("preview");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(target_os = "macos")]
