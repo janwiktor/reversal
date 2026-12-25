@@ -173,6 +173,7 @@ for (const editFirst of [false, true]) {
   if (editFirst) draw(0.1, 0.1, 0.3, 0.8);
   const expected = editFirst ? draft : patch;
   await detecting;
+  check($("base-warning").hidden, "A detected patch showed a warning");
   check(sameRect(draft, expected), "Detect lost the starting patch or replaced a drawing");
   key("Escape");
   undo();
@@ -235,3 +236,57 @@ for (const width of [320, 393, 430]) {
     page.elementFromPoint(angle.left + angle.width / 2, centerY) === page.getElementById("straighten-val"),
     "Straighten should show a standard value field above the track's right end at " + width + "px");
 }
+phone.remove();
+
+// The small test scan has no clear film. The warning must be visible without
+// scrolling a phone-height Setup panel, or opening Setup when it's tucked away.
+key("Escape");
+$("dock").style.maxHeight = "248px";
+const warned = () => !$("base-warning").hidden && box("base-warning").height > 0 &&
+  box("base-warning").top >= box("dock").top && box("base-warning").bottom <= box("dock").bottom;
+const warnedOverImage = () => !$("note").hidden && $("note-words").textContent.includes("No clear film");
+await open("b.dng");
+check(!current.baseFound && warned() && warnedOverImage(), "No visible warning on opening a scan without clear film");
+const icon = box("base-warning");
+const measuredTop = box("l-area").top;
+check(icon.right <= box("base-auto").left && icon.left >= box("base-label").right &&
+  hit(icon.right - 42, icon.top + 1) === $("base-warning"), "Warning target too small or overlaps Detect");
+$("note-dismiss").click();
+endMotion($("note"), "fade", true);
+check(warned() && !warnedOverImage(), "Dismissing the warning should leave its icon");
+$("base-warning").click();
+check(warnedOverImage() && $("note").getAttribute("role") === "alert", "Icon did not restore the warning");
+hints().base_rgb = [0.2, 0.3, 0.4];
+syncControls();
+endMotion($("note"), "fade", true);
+check($("base-warning").hidden && !warnedOverImage(), "A roll base left a warning about detection");
+check(box("l-area").top === measuredTop, "Warning shifted the controls");
+hints().base_rgb = null;
+syncControls();
+$("base-warning").click();
+await start("base");
+endMotion($("note"), "fade", true);
+check($("base-warning").hidden && !warnedOverImage(), "The warning covered the sample editor");
+key("Escape");
+check(warned(), "Cancel did not restore the warning icon");
+await start("base");
+draw(0.1, 0.1, 0.2, 0.8);
+$("tool-done").click();
+await lastMeasure;
+check(hints().base && $("base-warning").hidden, "Custom left a warning about detection");
+$("base-auto").click();
+await lastMeasure;
+check(!hints().base && warned() && warnedOverImage(), "Detect reported success on a guessed film base");
+undo();
+endMotion($("note"), "fade", true);
+check(hints().base && $("base-warning").hidden && !warnedOverImage(), "Undo left a stale warning");
+$("setup").style.display = "none";
+await open("a.dng");
+await open("b.dng");
+endMotion($("note"), "fade", true);
+check(!warnedOverImage(), "Opening a saved custom base warned about detection");
+$("base-auto").click();
+await lastMeasure;
+await open("a.dng");
+await open("b.dng");
+check(warnedOverImage(), "A hidden Setup panel swallowed the warning");

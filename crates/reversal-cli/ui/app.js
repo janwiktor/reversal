@@ -243,19 +243,21 @@ const READ_MS = 3500, READ_MS_PER_CHAR = 40, READ_FREE_CHARS = 40, READ_MAX_MS =
 // A click starts a dismissal that a second click, selecting a word, takes back.
 const DOUBLE_CLICK_MS = 400;
 let noteTimer = 0, dismissTimer = 0;
+let noteSource = null;  // the control that can bring this message back
 let noteAction = null;  // what the message's own button does
 // An interrupted save can be resumed or canceled. Dismissing its offer
 // hides it for this visit without changing the list kept in the folder.
 let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // `action` is { label, run }: one thing to do about the message, which closes it.
-function status(text = "", { stay = false, reveal = false, action = null } = {}) {
+function status(text = "", { stay = false, reveal = false, action = null, source = null } = {}) {
   if (offer && !action?.offer) {
     // A confirmation that would fade isn't worth losing the offer for, and nothing but the
     // user puts the offer away. A message that needs reading takes its place for a while.
     if (!text) { if (!offerShown) showOffer(); return; }
     if (!stay && !text.includes("\n")) return;
   }
+  noteSource = source;
   offerShown = !!action?.offer;
   const [head, ...rest] = text.split("\n");
   clearTimeout(noteTimer);
@@ -1090,6 +1092,7 @@ function undo() {
   const history = pendingSetup ?? current.history;
   if (!history.past.length) { cancelSetup(); return; }
   const { before } = history.past.pop();
+  const wasGuess = baseIsGuessed();
   const live = current.settings;
   Object.assign(current, before);
   // A later adjustment can be undone while a film or angle change is pending.
@@ -1098,6 +1101,7 @@ function undo() {
     adj().straighten = live.adjust.straighten;
   }
   changed();
+  if (wasGuess !== baseIsGuessed()) reportFrameBase();
 }
 $("undo").addEventListener("click", undo);
 
@@ -1204,10 +1208,11 @@ async function open(name) {
     attachHistory();
     syncControls();
     await refresh();
+    if (request !== openRequest) return;
     // Open, it has a positive to show in the list. Asked for after the image itself, which
     // the engine then answers first.
     refreshThumb(name);
-    status();
+    reportFrameBase();
   } catch (e) {
     if (request === openRequest) $("message").textContent = `Could not open ${name}: ${e.message}`;
   } finally {
@@ -1249,12 +1254,29 @@ function paintSlider(range) {
   range.style.setProperty("--to", Math.max(at, origin));
 }
 
-// What could spoil this frame's conversion stays in view with the controls that fix it.
+const baseWarning = $("base-warning");
+function showBaseWarning() {
+  status($("base-warning-text").textContent, { stay: true, source: baseWarning });
+}
+baseWarning.addEventListener("click", showBaseWarning);
+
+function baseIsGuessed({ baseFound, settings } = current) {
+  return !baseFound && !settings.hints.base && !settings.hints.base_rgb;
+}
+// Keep an outstanding offer to finish a save. The warning is still available in Setup.
+function reportFrameBase() {
+  if (baseIsGuessed() && tool !== "base" && !offer) showBaseWarning();
+  else status();
+}
+
 function showSetupNote() {
-  const guessing = !current.baseFound && !hints().base && !hints().base_rgb;
-  const note = current.warning ?? (guessing ? "No clear film detected. Draw it with Custom, or take it from other frames with Match film base" : "");
-  $("setup-note").textContent = note;
-  $("setup-note").hidden = !note;
+  baseWarning.hidden = tool === "base" || !baseIsGuessed();
+  if (baseWarning.hidden) {
+    $("base-auto").removeAttribute("aria-describedby");
+    if (noteSource === baseWarning) status();
+  } else $("base-auto").setAttribute("aria-describedby", "base-warning-text");
+  $("setup-note").textContent = current.warning ?? "";
+  $("setup-note").hidden = !current.warning;
 }
 
 let syncedFrame = null;  // the frame the controls last showed
@@ -1534,6 +1556,7 @@ $("area-auto").addEventListener("click", () => {
 $("base-auto").addEventListener("click", () => {
   finishDrawing();
   if (current && (hints().base || hints().base_rgb)) setHint("base", null);
+  else if (current && baseIsGuessed()) showBaseWarning();
 });
 $("base-roll").addEventListener("click", openRollFlow);
 for (const film of FILMS) $(`film-${film}`).addEventListener("click", () => setFilm(film));
@@ -2044,7 +2067,7 @@ async function setHint(key, rect) {
   hints()[key] = rect;
   if (key === "base") hints().base_rgb = null;
   return measure(key === "base" ? (rect ? "Custom film base set" : "Film base set to Detect")
-                         : (rect ? "Custom measured area set" : "Measured area set to Center"), true);
+                         : (rect ? "Custom measured area set" : "Measured area set to Center"), key);
 }
 
 // The detected type is no choice at all, so choosing it again goes back to detecting.
@@ -2119,17 +2142,17 @@ function cancelSetup() {
 
 // Measures the frame as it's set now. A later call replaces an earlier one still on its way.
 let latestMeasure = 0, lastMeasure = null;
-function measure(done, clearsWarning = false) {
+function measure(done, changedHint = null) {
   // Every measurement includes the current angle and center size.
   clearTimeout(straightenTimer);
   clearTimeout(areaTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   if (tool === "size") setTool(null);
-  lastMeasure = measureNow(done, clearsWarning);
+  lastMeasure = measureNow(done, changedHint);
   return lastMeasure;
 }
 // True once the frame holds the result, or a newer call has taken over.
-async function measureNow(done, clearsWarning) {
+async function measureNow(done, changedHint) {
   const file = current.file, id = ++latestMeasure;
   const areaBefore = current.settings.estimate.area;
   status("Measuring…");
@@ -2144,13 +2167,16 @@ async function measureNow(done, clearsWarning) {
     current.baseFound = baseFound;
     current.filmDetected = filmDetected;
     current.pendingFilm = null;
-    if (clearsWarning) current.warning = null;
+    if (changedHint) current.warning = null;
     // A crop on the measured area follows it, checked now because the crop may have changed meanwhile.
     if (adj().crop && sameRect(adj().crop, areaBefore)) adj().crop = { ...estimate.area };
     if (tool === "crop" && sameRect(draft, areaBefore)) draft = { ...estimate.area };
+    // Warn on an explicit return to Detect or when another edit loses clear film.
+    const warnBase = baseIsGuessed() && (changedHint === "base" || !baseIsGuessed(pendingSetup.before));
     finishSetup(true);
     if (followBase) draft = baseToAdjust();
-    status(done);
+    if (warnBase && tool !== "base" && !offer) showBaseWarning();
+    else status(done);
   } catch (e) {
     if (current?.file !== file || id !== latestMeasure) return true;
     cancelSetup();
