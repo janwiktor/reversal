@@ -65,7 +65,7 @@ use serde_json::json;
 use tiny_http::{Header, Server};
 
 use crate::batch::{lock, Batch, Done};
-use crate::folder::{saved_settings, Folder};
+use crate::folder::{saved_settings, Folder, SettingsWarning};
 use crate::folder::{BaseSource, RollReading};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
@@ -820,7 +820,10 @@ impl State {
             Ok(Response::new("image/jpeg", bytes).with_header("Cache-Control", "no-store"))
         };
         // Its settings as they stand: an edit, or a roll's base, changes how it looks.
-        let sidecar = std::fs::read(self.folder.sidecar(file)).ok();
+        let sidecar = self
+            .folder
+            .read_sidecar(file)
+            .map_err(|e| (500, e.to_string()))?;
         let shows = fingerprint(sidecar.as_deref());
         // A frame that is or was open, drawn with these settings before: the list asks for its
         // picture again after every save, and drawing an open frame again takes a moment.
@@ -897,12 +900,20 @@ impl State {
 
     fn load(&mut self, file: &str) -> Handled {
         self.ensure_loaded(file)?;
-        let sidecar = std::fs::read(self.folder.sidecar(file));
+        let sidecar = match self.folder.read_sidecar(file) {
+            Ok(sidecar) => sidecar,
+            Err(e) => {
+                return Ok(json_resp(
+                    500,
+                    &json!({ "reason": "Could not access saved settings", "error": e.to_string() }),
+                ));
+            }
+        };
         let loaded = &self.cache[file];
         let auto = loaded.auto.clone();
         let (current, warning) = match sidecar {
-            Ok(bytes) => saved_settings(&bytes, &auto, &loaded.small),
-            Err(_) => (auto.clone(), None),
+            Some(bytes) => saved_settings(&bytes, &auto, &loaded.small),
+            None => (auto.clone(), None),
         };
         let straight = loaded.small.straighten(current.adjust.straighten);
         let reading = invert::read_frame(&straight, &current.hints);
@@ -912,7 +923,8 @@ impl State {
                 "filmDetected": reading.film,
                 "auto": auto,
                 "settings": current,
-                "warning": warning,
+                "warning": warning.map(SettingsWarning::message),
+                "invalidSettings": warning == Some(SettingsWarning::Invalid),
                 "defaultAreaPercent": invert::DEFAULT_AREA_PERCENT,
                 "baseFound": reading.base_found,
             }),
@@ -1675,6 +1687,9 @@ mod tests {
         let (server, mut state, port) = bind(dir.clone(), 0).unwrap();
         if script == "interrupted" {
             state.folder.saving_starts(&["b.dng".to_string()]);
+        } else if script == "settings" {
+            std::fs::create_dir_all(state.folder.sidecar("b.dng")).unwrap();
+            std::fs::write(state.folder.sidecar("a.dng"), b"broken settings").unwrap();
         }
         let server = Arc::new(server);
         let serving = server.clone();
@@ -1701,6 +1716,22 @@ mod tests {
     #[test]
     fn drawing_and_adjusting_a_sample_waits_for_confirmation() {
         let dir = run_page_test("areas");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn invalid_settings_allow_edits_but_inaccessible_settings_require_retry() {
+        let dir = run_page_test("settings");
+        let folder = Folder::new(dir.clone());
+        let path = folder.sidecar("a.dng");
+        assert_eq!(
+            std::fs::read(path.with_extension("json.bak")).unwrap(),
+            b"broken settings"
+        );
+        let saved: Settings = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.adjust.exposure, 25.0);
+        assert!(folder.sidecar("b.dng").is_dir());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

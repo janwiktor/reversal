@@ -254,9 +254,9 @@ let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // `action` is { label, run }: one thing to do about the message, which closes it.
 function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null } = {}) {
-  // A routine confirmation mustn't take away Retry or an interrupted save.
+  // A routine confirmation mustn't take away a settings warning or an interrupted save.
   // An alert can interrupt the offer until the alert is dismissed.
-  if ((noteSource?.saving || offer) && text && !stay && !text.includes("\n")) return;
+  if ((noteSource?.saving || noteSource === open || offer) && text && !stay && !text.includes("\n")) return;
   if (offer && !text) { if (!offerShown) showOffer(); return; }
   noteSource = source;
   offerShown = !!action?.offer;
@@ -1222,7 +1222,7 @@ async function open(name) {
   clearTimeout(straightenTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   negativeKept = false;
-  if (noteSource === measure) status();
+  if (noteSource === open || noteSource === measure) status();
   opening = name;
   current = null;  // no edits while nothing is open
   markCurrent(name);
@@ -1235,19 +1235,30 @@ async function open(name) {
   try {
     const data = await ask(`/api/load?file=${encodeURIComponent(name)}`);
     if (request !== openRequest) return;  // another frame was chosen meanwhile
-    current = { file: name, settings: data.settings, auto: data.auto, defaultAreaPercent: data.defaultAreaPercent, warning: data.warning, baseFound: data.baseFound, filmDetected: data.filmDetected };
+    current = { file: name, settings: data.settings, auto: data.auto, defaultAreaPercent: data.defaultAreaPercent, warning: data.invalidSettings ? null : data.warning, baseFound: data.baseFound, filmDetected: data.filmDetected };
     current.settings.hints ??= {};
     current.remembered = JSON.stringify(current.settings);
     attachHistory();
     syncControls();
+    // The film base icon remains available when the settings warning takes priority.
+    // Report both before rendering so a preview error can still be read.
+    if (data.invalidSettings) status(data.warning, { stay: true, source: open });
+    else reportFrameBase();
     await refresh();
     if (request !== openRequest) return;
     // Open, it has a positive to show in the list. Asked for after the image itself, which
     // the engine then answers first.
     refreshThumb(name);
-    reportFrameBase();
   } catch (e) {
-    if (request === openRequest) $("message").textContent = `Could not open ${name}: ${e.message}`;
+    if (request !== openRequest) return;
+    if (e.reason) {
+      // No editable defaults when the file may hold settings we couldn't access.
+      $("message").textContent = `Could not open ${name}`;
+      status(`${e.reason}\n${e.message}`, {
+        stay: true, source: open,
+        action: { label: "Retry", run: () => { if (request === openRequest) open(name); } },
+      });
+    } else $("message").textContent = `Could not open ${name}: ${e.message}`;
   } finally {
     if (request === openRequest) {
       opening = null;
@@ -1639,7 +1650,8 @@ document.addEventListener("keydown", (e) => {
   // Up and down walk the frames, unless a slider or text box has the keys.
   if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.target.matches("input[type=range], input[type=text]")) {
     e.preventDefault();
-    const at = frames.findIndex((f) => f.name === frameNow());
+    // A frame whose settings could not be opened still has a place in the list.
+    const at = frames.findIndex((f) => f.name === shownName);
     const next = frames[e.key === "ArrowUp" ? Math.max(at - 1, 0) : Math.min(at + 1, frames.length - 1)];
     if (next && next.name !== frameNow()) open(next.name);
   }

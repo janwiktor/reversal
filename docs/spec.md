@@ -63,6 +63,7 @@ BaselineExposure is 0 for every look, and no profile has an exposure offset. Eac
 | --- | --- | --- |
 | DNG | `positives/<name>-positive.dng` in the scans folder | `<name>-positive.dng` next to the input, or `-o` |
 | A frame's current settings | `positives/<file>.reversal.json` | None |
+| Invalid settings before replacement | `positives/<file>.reversal.json.bak`, then `.bak.1`, `.bak.2` and so on | None |
 | Settings used for the saved DNG | `positives/<file>.reversal.in-dng.json` | None |
 | Frames a running save hasn't reached | `positives/.reversal-saving.json`, removed when the save ends | None |
 
@@ -137,6 +138,10 @@ Measurement runs on the scan downsampled by 4. Pixels of light through holes and
 Exposure and color balance go into the pixels. Tone shaping goes into the profile curve, so it stays adjustable in a raw editor and never costs stored data.
 
 A settings file records a model version. When the model changes, older settings keep the user's choices and are measured again, with a warning. A settings file can also hold the user's choices alone, as when adjustments are copied to a frame that was never opened: the frame is measured when it's next opened or saved, with nothing to warn of.
+
+When saved settings contain invalid data, the frame opens with defaults and a warning that stays until dismissed or replaced. Before changing the file, Reversal saves a separate copy of the original bytes. If that backup fails, the original stays in place. Autosave, Copy and film base matching follow the same rule.
+
+When the settings file cannot be accessed, the frame stays closed. Details shows the cause and Retry opens the frame again. Export reports a failure for that frame. A missing settings file is normal for an untouched scan.
 
 ## Controls and workflow
 
