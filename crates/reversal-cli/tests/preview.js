@@ -76,3 +76,23 @@ check(performance.now() - pausedAt >= 990, "Requested detail before the engine's
 await waitFor(() => detailNow());
 check(detailAttempts === 3 && shownShot === fitted && !noteSource && !$("detail").hidden,
   "Detail didn't recover silently over the standard preview");
+
+// A white preview clips highlights. Only the engine knows what the DNG keeps.
+const white = document.createElement("canvas");
+white.width = white.height = 8;
+const ctx = white.getContext("2d");
+ctx.fillStyle = "white";
+ctx.fillRect(0, 0, white.width, white.height);
+const highlights = new Image();
+await loadImage(highlights, white.toDataURL());
+const label = $("clip-label"), high = $("clip-high"), stored = $("stored");
+histogram(highlights, 0);
+check(label.title === "Clipped in preview only." && high.title === "Highlights clipped in preview only." &&
+  stored.hidden, "Missing preview-only explanation");
+histogram(highlights, 0.0008);
+check(!label.title && !high.title && !stored.hidden && stored.textContent === "0.08% of pixels beyond DNG range" &&
+  stored.title === "Lower Exposure to preserve highlights.", "DNG and preview clipping contradicted each other");
+histogram(highlights, CLIP_STORED / 2);
+check(!label.title && !high.title && stored.hidden, "Small DNG loss was described as preview only");
+histogram(highlights, 0);
+check(label.title && high.title, "Preview hints didn't return after lowering exposure");

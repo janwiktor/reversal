@@ -3139,11 +3139,12 @@ function histogram(img, storedClipped) {
   const lowOver = low / n > CLIP_SHOWN, highOver = high / n > CLIP_SHOWN, storedOver = storedClipped >= CLIP_STORED;
   $("clip-low").classList.toggle("over", lowOver);
   $("clip-high").classList.toggle("over", highOver);
-  $("clip-high").title = highOver && !storedOver ? "The DNG keeps these. Lower Whites or use Flat to see them." : "";
-  // "Clipped" above is only the preview's and the DNG keeps it; these pixels are gone for good.
+  // Even below the DNG warning threshold, clipping may extend beyond the preview.
+  const previewOnly = storedClipped === 0;
+  $("clip-label").title = previewOnly ? "Clipped in preview only." : "";
+  $("clip-high").title = highOver && previewOnly ? "Highlights clipped in preview only." : "";
   // The words go in first, so the box grows to their height.
-  $("stored").textContent = `${(storedClipped * 100).toFixed(2)}% of highlights beyond DNG range`;
-  $("stored").title = "Brighter than the DNG can store. Lower Exposure to keep them.";
+  $("stored").textContent = `${(storedClipped * 100).toFixed(2)}% of pixels beyond DNG range`;
   showHistRows(lowOver || highOver, storedOver);
 }
 

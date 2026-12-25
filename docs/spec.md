@@ -171,7 +171,7 @@ The layout follows the window, and in each one the frames list and the tools tak
 
 ### Writing
 
-UI text uses simple, declarative language, explains briefly, and uses established UI terms where they exist. A message says what happened and what to do. One term means one thing everywhere: a frame is one file in the list, and a scan is its whole image. Custom means set by the user, measure covers everything Reversal reads from a scan, and film terms the audience knows stay, such as film base and clear film. Clipped means clipped in the preview, which the DNG keeps; beyond DNG range means brighter than the DNG can store, and gone for good. Messages over the image and warnings in a panel end without a period; dialogs and tooltips keep full punctuation.
+UI text uses simple, declarative language, explains briefly, and uses established UI terms where they exist. A message says what happened and what to do. One term means one thing everywhere: a frame is one file in the list, and a scan is its whole image. Custom means set by the user, measure covers everything Reversal reads from a scan, and film terms the audience knows stay, such as film base and clear film. Clipped describes the preview. Beyond DNG range means the DNG cannot store those values. Messages over the image and warnings in a panel omit the final period. Dialogs and tooltips keep full punctuation.
 
 ### Setup
 
@@ -265,7 +265,7 @@ All three share the tone sliders. The DNG carries all three. A black and white f
 
 ### Feedback
 
-The preview uses a quarter-size scan and the chosen profile's curve in ProPhoto, approximating how a raw editor opens the file. The histogram shows display clipping, and a separate warning appears only when pixels exceed what the DNG can store, measured on the picture. In the side panel it fades in over the top of the histogram, across its width, so the panel doesn't move under a slider being dragged; where the histogram floats, it sits under the clipping numbers. Display clipping is recoverable; stored clipping isn't.
+The preview uses a quarter-size scan and the chosen profile's curve in ProPhoto, approximating how a raw editor opens the file. The histogram shows display clipping. Its tooltips say “preview only” when the engine reports no DNG clipping. At 0.05% or more, a separate warning shows the percentage of pixels with at least one channel at or above the DNG limit. It counts all pixels in the crop, or the measured area if there is no crop. The tooltip suggests lowering Exposure to preserve highlights. In the side panel it fades in over the top of the histogram, across its width, so the panel doesn't move under a slider being dragged; where the histogram floats, it sits under the clipping numbers. Display clipping is recoverable; stored clipping isn't.
 
 ### Frames and saving
 
