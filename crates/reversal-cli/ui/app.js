@@ -51,7 +51,7 @@ let renderAgain = false;
 //   rolls: chooseFolder opens its start screen, with the rolls it keeps, so the way there
 //     stays in the bar
 //   sharesSaves: when a save ends with no problems, the page asks for reveal itself, saying
-//     unasked, and the shell shows where the DNGs can go. Share… stays for later
+//     unasked, and the shell shows where the DNGs can go. The toolbar can share them later
 // A shell whose answer has changed says so with a shellchange event, and the page asks again.
 // reveal and export say where their button is, as { from: [x, y, width, height] }, for a shell
 // that shows its choices next to it.
@@ -1937,11 +1937,11 @@ async function followBatch() {
   showSelection();
   lastPath = finished.last_path;
   const reveal = !!(shell && lastPath);
+  const summary = batchSummary(finished);
   // Stopped for now, not by the user: the rest is still wanted.
-  if (finished.canceled && offerRest(batchSummary(finished), "Save the rest", reveal)) return;
-  // Like any message, a save's result fades unless it has problems to read. Where its button
-  // is the way out for the DNG, it waits to be used or put away.
-  status(batchSummary(finished), { reveal, stay: reveal && !!shellCan.export });
+  if (finished.canceled && offerRest(summary, "Save the rest", reveal)) return;
+  // Confirmations fade on every device. Issues stay visible with their details.
+  status(summary, { reveal });
   if (reveal && shellCan.sharesSaves && !finished.canceled && !finished.issues.length) toShell("reveal", { path: lastPath, from: placeOf($("export")), unasked: true });
 }
 
