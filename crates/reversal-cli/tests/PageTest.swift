@@ -21,6 +21,12 @@ let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 let config = WKWebViewConfiguration()
 config.websiteDataStore = .nonPersistent()
+// What a test needs in place before the page starts, such as a request that fails.
+let starting = CommandLine.arguments[1].replacingOccurrences(of: ".js", with: ".start.js")
+if let script = try? String(contentsOfFile: starting, encoding: .utf8) {
+    config.userContentController.addUserScript(
+        WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+}
 let view = WKWebView(frame: CGRect(x: 0, y: 0, width: Double(CommandLine.arguments[3])!, height: 800), configuration: config)
 let test = PageTest()
 view.navigationDelegate = test
