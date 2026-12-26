@@ -314,16 +314,13 @@ function status(text = "", options = {}) {
     $("note-details").hidden = !rest.length;
     $("reveal").hidden = !reveal;
     noteAction = action?.run ?? null;
-    // Two buttons fit beside the text. Only an extra action needs another row.
-    $("note").toggleAttribute("data-wrap", !!action?.cancel && (reveal || rest.length > 0));
     $("note-cancel").hidden = !action?.cancel;
     $("note-cancel").title = action?.cancelTitle ?? "";
     $("note-cancel").onclick = action?.cancel ?? null;
     $("note-action").classList.toggle("strong", !!action?.cancel);
     $("note-action").hidden = !action;
     $("note-action").textContent = action?.label ?? "";
-    // Without buttons, a message is its words alone.
-    $("note").toggleAttribute("data-bare", !rest.length && !reveal && !action);
+    $("note").toggleAttribute("data-bare", !reveal && !action);
   });
   if (!stays && !progress) fadeLater(Math.min(READ_MAX_MS, READ_MS + READ_MS_PER_CHAR * Math.max(0, head.length - READ_FREE_CHARS)));
 }
@@ -350,16 +347,16 @@ function showNote(write) {
   write();
   const to = note.getBoundingClientRect().width;
   if (Math.abs(from - to) < 1) return;
-  const text = $("note-text"), words = $("note-words");
+  const text = $("note-text"), line = $("note-line");
   if (to > from) {
-    words.style.width = `${text.getBoundingClientRect().width}px`;
+    line.style.width = `${text.getBoundingClientRect().width}px`;
     const edge = token("--soft-edge");
     // The edge stays soft while the box grows, and sharpens as it settles.
     move(text, "edge", { "--edge": [edge, edge, "0px"], offset: [0, 0.7, 1] }, { ...motion("--slide"), easing: "linear" });
   }
   move(note, "size", { width: [`${from}px`, `${to}px`] }, motion("--slide"), {
     flags: ["moving"],
-    after: () => { words.style.width = ""; endMotion(text, "edge"); },
+    after: () => { line.style.width = ""; endMotion(text, "edge"); },
   });
 }
 function hideNote() {
@@ -1890,18 +1887,17 @@ async function save(files) {
 }
 
 // Use the same remaining list immediately after an interruption and on reopening.
-// The original result can also provide issues and access to the DNGs already saved.
-function offerRest(issues = [], reveal = false) {
+function offerRest(issues = []) {
   if (!unfinished.length) return false;
   pendingNotes.delete(batchSummary);  // the offer carries this save’s result
-  offer = { issues, reveal };
+  offer = { issues };
   showOffer();
   return true;
 }
 function showOffer() {
   const left = `${plural(unfinished.length, "frame")} left to save`;
   status([left, ...issueLines(offer.issues)].join("\n"), {
-    stay: true, reveal: offer.reveal,
+    stay: true,
     action: {
       label: "Resume", offer: true, run: () => save(unfinished),
       cancel: () => answerOffer(cancelRemaining), cancelTitle: "Cancel the remaining saves and keep saved DNGs",
@@ -2177,9 +2173,9 @@ async function followBatch() {
   if (finished.done === finished.total && !shellCan.export) selected.clear();
   showSelection();
   lastPath = finished.last_path;
+  // Keep the offer focused on what to do with the remaining frames.
+  if (finished.canceled && offerRest(finished.issues)) return;
   const reveal = !!(shell && lastPath);
-  // Stopped for now, not by the user: the rest is still wanted.
-  if (finished.canceled && offerRest(finished.issues, reveal)) return;
   // Confirmations fade on every device. Issues stay visible with their details.
   status(batchSummary(finished), { reveal, source: batchSummary, retain: true });
   if (reveal && shellCan.sharesSaves && !finished.canceled && !finished.issues.length) toShell("reveal", { path: lastPath, from: placeOf($("export")), unasked: true });

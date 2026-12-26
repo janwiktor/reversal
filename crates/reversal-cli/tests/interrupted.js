@@ -47,15 +47,28 @@ check(!batch && !lastPath && await remaining() === "", "Cancel started a save or
 // the remaining frames, regardless of which ones are selected now.
 selected.add("a.dng");
 unfinished = ["b.dng"];
-offerRest([{ file: "a.dng", message: "Failed" }], true);
-check(left() === "1 frame left to save" && !$("reveal").hidden, "Immediate offer differs from reopening");
+status("Saved 1 of 2 DNGs", { reveal: true });
+check(!$("reveal").hidden, "Missing access to the saved DNG");
+offerRest();
+check($("reveal").hidden && $("note-details").hidden, "Offer kept a previous save action");
+offerRest([{ file: "a.dng", message: "Failed" }]);
+check(left() === "1 frame left to save" && $("reveal").hidden, "Issue restored the save action");
 endMotion($("note"), "size", true);
-$("messages").style.width = "296px";
-check(box("note-cancel").top === box("note-action").top && $("note").scrollWidth <= $("note").clientWidth,
-  "Extra actions split the decision or overflowed the phone");
+const details = $("note-details");
+check(getComputedStyle(details).textDecorationLine === "underline" && details.getAttribute("aria-expanded") === "false",
+  "Details should start as a collapsed, underlined link");
+for (const width of [320, 390, 440]) {
+  $("messages").style.width = `${width - 24}px`;
+  check(box("note-details").right < box("note-cancel").left && box("note-cancel").top === box("note-action").top &&
+    $("note").scrollWidth <= $("note").clientWidth, "Details crowded the decision at " + width + "px");
+}
 $("messages").style.width = "";
-$("note-details").click();
-check($("note-more").textContent.includes("a.dng") && offerShown, "Lost failure details");
+details.click();
+check(!$("note-more").hidden && $("note-more").textContent.includes("a.dng") &&
+  details.getAttribute("aria-expanded") === "true" && offerShown, "Lost failure details");
+details.click();
+check($("note-more").hidden && details.getAttribute("aria-expanded") === "false" && offerShown,
+  "Collapsing Details dismissed the offer");
 $("note-action").click();
 $("note-cancel").click();
 await waitFor(() => !batch && lastPath);
