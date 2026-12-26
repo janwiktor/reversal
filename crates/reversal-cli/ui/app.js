@@ -445,6 +445,7 @@ async function loadFiles() {
   $("folder").textContent = data.folder.split("/").filter(Boolean).pop() ?? data.folder;
   $("choose-folder").title = shell ? `${data.folder}\nOpen another folder…` : data.folder;
   frames = data.files;
+  $("reset-roll").hidden = !frames.some((f) => f.matched);
   const names = new Set(frames.map((f) => f.name));
   for (const name of selected) if (!names.has(name)) selected.delete(name);
   const list = $("files");
@@ -717,6 +718,7 @@ function updateSaveButton() {
   toShell("busy", { busy: !!batch });
   showCount();
   const saving = batch?.task === "save";
+  $("reset-roll").disabled = copying || !!batch || !!opening;
   $("copy-adjust").disabled = copying || !!batch || !current || !copyTargets().length;
   withdrawStaleCopy();
   button.classList.toggle("saving", saving);
@@ -1729,7 +1731,8 @@ $("base-matched").addEventListener("click", () => {
   finishDrawing();
   if (current?.settings.roll && (hints().base || !hints().base_rgb)) setHint("base", null, current.settings.roll.rgb);
 });
-$("base-roll").addEventListener("click", openRollFlow);
+$("base-roll").addEventListener("click", () => openRollFlow("intro"));
+$("reset-roll").addEventListener("click", () => openRollFlow("reset"));
 for (const film of FILMS) $(`film-${film}`).addEventListener("click", () => setFilm(film));
 $("tool-cancel").addEventListener("click", () => setTool(null));
 $("tool-done").addEventListener("click", finishTool);
@@ -1951,18 +1954,18 @@ async function cancelRemaining() {
 // Three steps, because this reaches past the frame on screen: say what will happen, read every
 // frame without changing anything, then let the user choose which readings count.
 let roll = null;  // { step, files, readings, ticked, vote }
-const ROLL_TASKS = { reading: "roll-read", applying: "roll" };
-const changingRoll = (job) => job?.task === "roll";
+const ROLL_TASKS = { reading: "roll-read", applying: "roll", resetting: "roll-reset" };
+const changingRoll = (job) => job?.task === "roll" || job?.task === "roll-reset";
 const SOURCE = { picked: "Custom", detected: "Detected", unsure: "Estimated" };
 
 function rollFrames() {
   return selected.size ? selectedNames() : frames.map((f) => f.name);
 }
 
-function openRollFlow() {
+function openRollFlow(step) {
   if (batch) { status("Wait for the save to finish"); return; }
   finishDrawing();
-  roll = { step: "intro", files: rollFrames() };
+  roll = { step, files: rollFrames() };
   showRollDialog();
 }
 // Shows the roll flow's current step, opening its dialog if it's closed.
@@ -1976,7 +1979,7 @@ function closeRollFlow() {
   if ($("roll-flow").open) $("roll-flow").close();
 }
 function rollFailed(e) {
-  const action = roll?.step === "applying" ? "apply film base" : "measure film base";
+  const action = roll?.step === "resetting" ? "reset film base matching" : roll?.step === "applying" ? "apply film base" : "measure film base";
   closeRollFlow();
   status(`Could not ${action}\n${e.message}`, { stay: true, source: rollSummary, retain: true });
 }
@@ -1991,7 +1994,12 @@ function rollButtons(cancel, go, enabled = true) {
 
 function showRollFlow() {
   const body = $("roll-body");
-  if (roll.step === "intro") {
+  $("roll-title").textContent = roll.step === "reset" || roll.step === "resetting" ? "Reset film base matching" : "Match film base";
+  if (roll.step === "reset") {
+    body.innerHTML = `<p>This will reset film base matching for the entire roll. Each frame will use its own detected or custom film base.</p>
+      <p>Measured areas and Develop settings will stay unchanged.</p>`;
+    rollButtons("Cancel", "Reset");
+  } else if (roll.step === "intro") {
     const count = roll.files.length;
     if (count < 2) {
       body.innerHTML = frames.length < 2 ? "<p>Open a roll with at least two frames.</p>"
@@ -2018,14 +2026,17 @@ function showRollFlow() {
 function showRollProgress() {
   const progress = $("roll-progress");
   if (!progress || !batch) return;
-  const verb = { reading: "Measuring film base", applying: "Applying film base" };
+  const verb = { reading: "Measuring film base", applying: "Applying film base", resetting: "Resetting film base" };
   const words = `${verb[roll.step]}… ${frameInWork(batch)}/${batch.total}`;
   if (progress.textContent !== words) progress.textContent = words;
   progress.nextElementSibling.firstElementChild.style.width = `${shareDone(batch)}%`;
 }
 
 function showRollReview() {
-  $("roll-body").innerHTML = `<p>Select frames to use as references. All ${plural(roll.readings.length, "frame")} will use the matched film base.</p>
+  const targets = new Set(roll.readings.map((r) => r.file));
+  const removed = frames.filter((f) => f.matched && !targets.has(f.name)).length;
+  $("roll-body").innerHTML = `<p>Select frames to use as references. All ${plural(targets.size, "frame")} will use the matched film base.</p>
+    ${removed ? `<p class="warn">This will remove the previous match from ${plural(removed, "frame")} outside the selection.</p>` : ""}
     <p class="warn" id="roll-warning" hidden></p>
     <div id="roll-table"></div><div id="roll-result" role="status"></div>`;
   const table = $("roll-table");
@@ -2155,17 +2166,22 @@ async function rollInterrupted() {
   if (roll.step === "reading") {
     rollFailed(new Error("Measuring was interrupted"));
   } else {
+    const words = roll.step === "resetting"
+      ? "Could not confirm the film base reset\nReset was interrupted, so some frames may still be matched. Reset again to be sure"
+      : "Could not confirm the film base match\nMatching was interrupted, so some frames may not be matched. Match the roll again to be sure";
     await reopenAfterRoll();
     closeRollFlow();
     await loadFiles();
-    status("Could not confirm the film base match\nMatching was interrupted, so some frames may not be matched. Match the roll again to be sure", { stay: true, source: rollSummary, retain: true });
+    status(words, { stay: true, source: rollSummary, retain: true });
   }
   updateSaveButton();
   if (batch) followBatch();
 }
 
 $("roll-go").addEventListener("click", () => {
-  if (roll?.step === "intro") {
+  if (roll?.step === "reset") {
+    startRollTask("resetting", "/api/roll/reset", {});
+  } else if (roll?.step === "intro") {
     startRollTask("reading", "/api/roll", { files: roll.files });
   } else if (roll?.step === "review") {
     startRollTask("applying", "/api/roll/apply", roll.vote);
@@ -2257,9 +2273,13 @@ async function followBatch() {
     // Keep the dialog up until the open frame has the new measurements. Undo or a
     // delayed autosave of its previous setup would overwrite the roll's result.
     await reopenAfterRoll();
+    // The list still shows the earlier match if it can't be read again.
+    const targets = roll?.readings?.length;
     closeRollFlow();
     await loadFiles();
-    status(rollSummary(finished), { source: rollSummary, retain: true });
+    status(rollSummary(finished, targets ?? frames.filter((f) => f.matched).length), { source: rollSummary, retain: true });
+    // Without the match, this frame can be back to a guessed base. Say so after the result.
+    if (current && !opening) reportFrameBase();
     return;
   }
   await loadFiles();
@@ -2284,14 +2304,15 @@ async function reopenAfterRoll() {
   await open(file);
 }
 
-function rollSummary({ total, failed, issues, canceled }) {
+function rollSummary({ task, failed, issues, canceled }, matched) {
   if (canceled) return "Stopped. No changes made";
+  const reset = task === "roll-reset";
   // Writing is the last step, and its error names no frame of its own. What else is left
   // here is something to know about a frame that did change.
   const stuck = issues.some((i) => !i.file);
   const head = failed ? "Could not read all frames. No changes made"
-    : stuck ? "Could not finish applying the film base"
-    : `Film base matched across ${plural(total, "frame")}`;
+    : stuck ? reset ? "Could not finish resetting film base matching" : "Could not finish applying the film base"
+    : reset ? "Film base matching reset" : `Film base matched across ${plural(matched, "frame")}`;
   return [head, ...issueLines(issues)].join("\n");
 }
 
