@@ -23,7 +23,7 @@ await autosave();
 await open("b.dng");
 const retry = $("note-action");
 check(!current && $("setup").inert && $("export").disabled && !$("note-details").hidden &&
-  retry.textContent === "Retry" && words() === "Could not access saved settings",
+  retry.textContent === "Retry" && $("note-line").textContent === "Could not access saved settings. Details",
   "An access error allowed editing defaults or hid Retry");
 $("note-details").click();
 check($("note-more").textContent.length > 0, "Missing access diagnostic");

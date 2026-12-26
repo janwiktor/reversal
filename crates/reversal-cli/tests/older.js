@@ -57,7 +57,7 @@ current.developNotice = reminder;
 current.pendingBaseWarning = true;
 status("Saved 1 of 2 DNGs\nA frame failed");
 await refresh();
-check($("note-words").textContent === "Saved 1 of 2 DNGs", "A reminder hid the save issue");
+check($("note-line").textContent === "Saved 1 of 2 DNGs. Details", "A reminder hid the save issue");
 dismissNote();
 check(showing(), "Dismissal lost the delayed reminder");
 dismissNote();

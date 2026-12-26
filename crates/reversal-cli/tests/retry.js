@@ -25,7 +25,7 @@ window.fetch = (url, options) => {
 // A normal autosave failure keeps the diagnostic out of the headline.
 editExposure(10);
 await waitFor(() => retry.textContent === "Retry");
-check(words() === "Could not save settings" && $("note").getAttribute("role") === "alert",
+check($("note-line").textContent === "Could not save settings. Details" && $("note").getAttribute("role") === "alert",
   "Unknown failure supplied a reason or faded");
 $("note-details").click();
 check(!$("note-more").hidden && $("note-more").textContent === failure.error, "Lost diagnostic");
@@ -44,11 +44,11 @@ check(attempts === 2 && await exposureOnDisk() === 15 && current.file === "a.dng
 failure = { reason: "Storage full", error: "No space left on device (os error 28)" };
 editExposure(20);
 await open("b.dng");
-check(current.file === "a.dng" && words() === "Could not save settings. Storage full",
+check(current.file === "a.dng" && $("note-line").textContent === "Could not save settings. Storage full. Details",
   "Failed write didn't block the switch or explain why");
 check($("note-more").textContent === failure.error, "Known error lost technical details");
 await save(["a.dng"]);
-check(!batch && words() === "Could not save settings. Storage full" && retry.textContent === "Retry",
+check(!batch && $("note-line").textContent === "Could not save settings. Storage full. Details" && retry.textContent === "Retry",
   "Save replaced the settings Retry with an export error");
 editExposure(25);
 await autosave();

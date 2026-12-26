@@ -452,9 +452,10 @@ body[data-tool="base"] { --draft: var(--base); }
 .float-text { grid-area: text; margin: 0; overflow-wrap: anywhere; }
 .float-actions { grid-area: actions; display: flex; gap: 6px; }
 #note { -webkit-user-select: text; user-select: text; }
-/* Details expands in place and wraps with the words, leaving the buttons together. */
+/* Let a long filename wrap inside the pair, with Details on its final line. */
+#note-end { display: inline-flex; align-items: flex-end; vertical-align: bottom; gap: .3em; max-width: 100%; }
+#note-end:has(#note-details[hidden]) { display: none; }
 #note-details { height: var(--leading); padding: 0 2px; text-shadow: inherit; }
-#note:has(#note-details:not([hidden])) { min-height: var(--hit); }
 #note[data-bare] { padding-right: 12px; column-gap: 0; }
 #note[data-bare] .float-actions { display: none; }
 /* Read aloud and reached with the keyboard, out of the grid; it shows over the box's right end

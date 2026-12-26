@@ -27,14 +27,14 @@ window.fetch = (url, options) => {
 // Even a failed first preview offers recovery, with no guess at the cause.
 await open("b.dng");
 check($("view").hidden && $("message").textContent === "b.dng", "Still opening or showing another frame");
-check(words() === "Could not update preview" && $("note").getAttribute("role") === "alert",
+check($("note-line").textContent === "Could not update preview. Details" && $("note").getAttribute("role") === "alert",
   "A temporary failure was misidentified or faded");
 $("note-details").click();
 check(!$("note-more").hidden && $("note-more").textContent === "Engine unavailable", "Missing diagnostic");
 status("Tone changed");
 check(noteSource === refresh && retry.textContent === "Retry", "A confirmation displaced Retry");
 status("Saved 1 of 2 DNGs\nb.dng: Storage full", { source: batchSummary, retain: true });
-check(words() === "Saved 1 of 2 DNGs" && !$("note-details").hidden, "Preview hid the save result");
+check($("note-line").textContent === "Saved 1 of 2 DNGs. Details" && !$("note-details").hidden, "Preview hid the save result");
 dismissNote();
 check(noteSource === refresh && retry.textContent === "Retry", "Save result lost the preview Retry");
 adj().exposure = 1;
@@ -53,7 +53,7 @@ check(noteSource === refresh && shots.positive === previous && $("photo").src ==
 respond = () => Response.json({ reason: "Out of memory", error: "Allocation failed" }, { status: 500 });
 retry.click();
 await waitFor(() => !rendering);
-check(words() === "Could not update preview. Out of memory", "Lost the confirmed cause on a failed Retry");
+check($("note-line").textContent === "Could not update preview. Out of memory. Details", "Lost the confirmed cause on a failed Retry");
 status("Saved a-positive.dng", { source: batchSummary, retain: true });
 respond = null;
 await refresh();

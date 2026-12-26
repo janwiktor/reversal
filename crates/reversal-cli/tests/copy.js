@@ -98,10 +98,10 @@ for (const failure of [
   confirm.click();
   await waitFor(() => !copying);
   const target = failure.file ? " to " + failure.file : "";
-  check(words() === "Could not copy Develop settings" + target && $("note").getAttribute("role") === "alert" &&
+  check($("note-line").textContent === "Could not copy Develop settings" + target + ". Details" && $("note").getAttribute("role") === "alert" &&
     !$("note-details").hidden && cancel.hidden && !noteAction, "Failure lost its target or actions");
   status("Develop settings reset");
-  check(words() === "Could not copy Develop settings" + target, "A confirmation displaced a copy failure");
+  check($("note-line").textContent === "Could not copy Develop settings" + target + ". Details", "A confirmation displaced a copy failure");
   $("note-details").click();
   const progress = failure.copied === 1 ? "Develop settings copied to 1 frame\n" :
     failure.copied === 0 ? "No frames changed\n" : "";

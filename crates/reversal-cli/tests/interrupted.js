@@ -43,6 +43,22 @@ $("note-action").click();
 await waitFor(() => !offer);
 check(!batch && !lastPath && await remaining() === "", "Cancel started a save or kept the list");
 
+// A touch target can extend beyond the text without making the message taller.
+$("note").style.setProperty("--hit", "44px");
+status("Saved 0 of 12 DNGs");
+const plainHeight = box("note").height;
+status("Could not save the DNG.\nFailed");
+check($("note-line").textContent === "Could not save the DNG. Details", "Repeated the final period");
+check(box("note").height === plainHeight, "Details added padding to a message without actions");
+$("note").style.removeProperty("--hit");
+$("messages").style.width = "296px";
+status("Could not save " + "LongName".repeat(12) + ".dng\nFailed");
+endMotion($("note"), "size", true);
+check($("note").scrollWidth <= $("note").clientWidth && box("note-last").bottom === box("note-details").bottom,
+  "A long filename pushed Details out of the message");
+$("messages").style.width = "";
+dismissNote();
+
 // An interruption can also leave details of a partial failure. Resume saves only
 // the remaining frames, regardless of which ones are selected now.
 selected.add("a.dng");
@@ -52,13 +68,15 @@ check(!$("reveal").hidden, "Missing access to the saved DNG");
 offerRest();
 check($("reveal").hidden && $("note-details").hidden, "Offer kept a previous save action");
 offerRest([{ file: "a.dng", message: "Failed" }]);
-check(left() === "1 frame left to save" && $("reveal").hidden, "Issue restored the save action");
+check($("note-line").textContent === "1 frame left to save. Details" && $("reveal").hidden, "Issue restored the save action");
 endMotion($("note"), "size", true);
 const details = $("note-details");
 check(getComputedStyle(details).textDecorationLine === "underline" && details.getAttribute("aria-expanded") === "false",
   "Details should start as a collapsed, underlined link");
 for (const width of [320, 390, 440]) {
   $("messages").style.width = `${width - 24}px`;
+  check(Math.abs(box("note-last").bottom - box("note-details").bottom) < 1,
+    "Details wrapped alone at " + width + "px");
   check(box("note-details").right < box("note-cancel").left && box("note-cancel").top === box("note-action").top &&
     $("note").scrollWidth <= $("note").clientWidth, "Details crowded the decision at " + width + "px");
 }
