@@ -125,7 +125,7 @@ def chart(w, h, x, y, xt, yt, xl, yl, series, extra=None, xf=str, yf=str, title=
 def fig_pipeline():
     bw, bh, gx, x0, y1, y2 = 168, 78, 26, 8, 14, 140
     row1 = [
-        ("Decode", "Raw → linear RGB", "LibRaw, AHD, gamma 1", False),
+        ("Decode", "Raw → linear RGB", "level at the film base", True),
         ("Measure", "Base, area, film type,", "gray curves, anchor", True),
         ("Density above base", "−log10(T / T_base)", "removes the mask", True),
         ("Gray curves", "R, B onto green density", "fitted per frame", True),
