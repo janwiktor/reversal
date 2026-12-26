@@ -405,9 +405,12 @@ async function loadFiles() {
   const request = ++listRequest;
   const error = $("list-error"), retry = $("list-retry");
   retry.disabled = true;
-  let data;
+  const first = !folderPath;
+  let data, underway;
   try {
-    data = await ask("/api/files");
+    // A page reloaded during a save or a match has to know before a frame opens: an edit could
+    // put back the settings a match is replacing.
+    [data, underway] = await Promise.all([ask("/api/files"), first ? ask("/api/export/status") : null]);
     if (request !== listRequest) return;
   } catch (e) {
     if (request !== listRequest) return;
@@ -426,7 +429,10 @@ async function loadFiles() {
   } finally {
     if (request === listRequest) retry.disabled = false;
   }
-  const first = !folderPath;
+  if (underway?.running) {
+    batch = underway;
+    resumeRoll();
+  }
   // Recover a newly interrupted save, but keep a dismissed offer dismissed.
   const recovering = !error.hidden && !unfinished.length;
   error.hidden = true;
@@ -456,6 +462,7 @@ async function loadFiles() {
   // A folder opens on its first frame, including after a failed first read.
   if (first && !current && !opening && frames.length) open(frames[0].name);
   if (first || recovering) offerRest();
+  if (underway?.running) followBatch();
 }
 
 function frameRow(f) {
@@ -1155,7 +1162,7 @@ function finishSlider() {
 }
 
 function undoLabel() {
-  if (!current || opening || batch?.task === "roll" ||
+  if (!current || opening || changingRoll(batch) ||
       (batch?.task === "save" && (!savingFiles || savingFiles.has(current.file)))) return null;
   if (toolDraws()) return "Cancel " + DRAW_TOOLS[tool].name.toLowerCase();
   const history = pendingSetup ?? current.history;
@@ -1198,7 +1205,7 @@ const writer = Array.from(crypto.getRandomValues(new Uint32Array(2)));
 let writeNumber = 0;
 function writeSettings(frame, closing = false) {
   const job = {
-    file: frame.file, settings: frame.settings, adjust_only: batch?.task === "roll",
+    file: frame.file, settings: frame.settings, adjust_only: changingRoll(batch),
     writer, sequence: ++writeNumber,
   };
   // The page can't wait for measurement on its way out. Let the engine finish it.
@@ -1224,7 +1231,7 @@ async function rememberSettings(leaving = false) {
       await frame.writing;
       continue;
     }
-    if (batch?.task === "roll" && !leaving) return;
+    if (changingRoll(batch) && !leaving) return;
     if (pendingSetup) {
       if (!leaving) return; // settling the measurement schedules another autosave
       await measureSettled();
@@ -1406,7 +1413,7 @@ function baseIsGuessed({ baseFound, settings } = current) {
 // Keep the warning with its frame until the message ahead of it clears.
 function reportFrameBase() {
   current.pendingBaseWarning = tool !== "base" && baseIsGuessed();
-  if (noteProtected || noteSource === batchSummary || offer) return;
+  if (noteProtected || noteSource === batchSummary || noteSource === rollSummary || offer) return;
   if (current.pendingBaseWarning && !current.developNotice) showBaseWarning();
   else status();
 }
@@ -1940,6 +1947,8 @@ async function cancelRemaining() {
 // Three steps, because this reaches past the frame on screen: say what will happen, read every
 // frame without changing anything, then let the user choose which readings count.
 let roll = null;  // { step, files, readings, issues, ticked, voted }
+const ROLL_TASKS = { reading: "roll-read", applying: "roll" };
+const changingRoll = (job) => job?.task === "roll";
 const SOURCE = { picked: "Custom", detected: "Detected", unsure: "No clear film" };
 
 function rollFrames() {
@@ -1963,12 +1972,14 @@ function closeRollFlow() {
   if ($("roll-flow").open) $("roll-flow").close();
 }
 function rollFailed(e) {
+  const action = roll?.step === "applying" ? "apply film base" : "measure film base";
   closeRollFlow();
-  couldNot("measure the roll", e);
+  status(`Could not ${action}\n${e.message}`, { stay: true, source: rollSummary, retain: true });
 }
 
 function rollButtons(cancel, go, enabled = true) {
   $("roll-cancel").textContent = cancel;
+  $("roll-cancel").disabled = false;
   $("roll-go").hidden = !go;
   $("roll-go").textContent = go ?? "";
   $("roll-go").disabled = !enabled;
@@ -1987,7 +1998,7 @@ function showRollFlow() {
     if (count < 2) body.insertAdjacentHTML("beforeend", `<p class="warn">Select at least two frames, or none to use the whole folder.</p>`);
     rollButtons("Cancel", `Measure ${frameWord}`, count >= 2);
   } else if (roll.step === "reading" || roll.step === "applying") {
-    body.innerHTML = `<p id="roll-progress"></p><div class="progress"><div></div></div>`;
+    body.innerHTML = `<p id="roll-progress" role="status"></p><div class="progress"><div></div></div>`;
     showRollProgress();
     rollButtons("Stop", null);
   } else {
@@ -1999,7 +2010,8 @@ function showRollProgress() {
   const progress = $("roll-progress");
   if (!progress || !batch) return;
   const verb = roll.step === "reading" ? "Measuring the film base on frame" : "Applying the film base to frame";
-  progress.textContent = `${verb} ${frameInWork(batch)} of ${batch.total}…`;
+  const words = `${verb} ${frameInWork(batch)} of ${batch.total}…`;
+  if (progress.textContent !== words) progress.textContent = words;
   progress.nextElementSibling.firstElementChild.style.width = `${shareDone(batch)}%`;
 }
 
@@ -2052,60 +2064,118 @@ const rollVote = (review) => ({ readings: review.readings, voters: review.readin
 // The roll's base and what strays from it come from the engine, like every other measurement.
 async function voteRoll() {
   const review = roll;
+  const vote = rollVote(review);
+  review.vote = vote;
   if (!review.ticked.size) { review.voted = null; showRollReview(); return; }
+  // Applying waits for the answer: a late one must not touch a match under way.
+  $("roll-go").disabled = true;
   try {
-    const { bases, differs } = await ask("/api/roll/vote", rollVote(review));
-    if (roll !== review) return;
+    const { bases, differs } = await ask("/api/roll/vote", vote);
+    if (roll?.vote !== vote) return;
     review.voted = { bases, differs: Object.fromEntries(review.readings.map((r, i) => [r.file, differs[i]])) };
     showRollReview();
   } catch (e) {
-    rollFailed(e);
+    if (roll?.vote === vote) rollFailed(e);
   }
 }
 
+let rollTasks = 0;
 async function startRollTask(step, url, body) {
   roll.step = step;
+  roll.id = `${writer.join("-")}-${++rollTasks}`;
   showRollFlow();
-  if (!await settingsReady()) return closeRollFlow();
+  resolveNote(rollSummary);
+  if (!await settingsReady() || roll.stopping) return closeRollFlow();
+  // The engine may be replacing settings from here on, so they stay locked until it answers.
+  batch = { task: ROLL_TASKS[step], running: true, active: [] };
+  updateSaveButton();
   try {
-    batch = await ask(url, body);
-    updateSaveButton();
-    followBatch();
+    batch = await ask(url, { ...body, id: roll.id });
   } catch (e) {
-    rollFailed(e);
+    if (e.status) {
+      batch = null;
+      updateSaveButton();
+      if (!roll.stopping) return rollFailed(e);
+      closeRollFlow();
+      status(rollSummary({ canceled: true }), { source: rollSummary, retain: true });
+      return;
+    }
+    // Without an answer it may have started all the same. Asking for its progress tells.
   }
+  followBatch();
+}
+
+function retryRoll(again) {
+  const progress = $("roll-progress");
+  if (progress) progress.textContent = "Could not get matching progress. Retrying…";
+  setTimeout(again, 1000);
+}
+
+// A page reloaded during a roll task picks up where it was.
+function resumeRoll() {
+  const step = Object.keys(ROLL_TASKS).find((step) => ROLL_TASKS[step] === batch?.task);
+  if (roll || !step) return;
+  roll = { step, id: batch.id };
+  showRollDialog();
+}
+
+// The engine doesn't have this task as its latest: the request got lost, the engine restarted, or
+// another page started something since. Nothing will tell how it ended, so read the frame again.
+async function rollInterrupted() {
+  let now;
+  try {
+    // From here on, a request still on its way starts nothing.
+    now = await ask("/api/export/cancel", { later: true, id: roll.id });
+  } catch (e) {
+    return retryRoll(rollInterrupted);
+  }
+  if (now.id === roll.id) return followBatch();
+  batch = now.running ? now : null;
+  if (roll.step === "reading") {
+    rollFailed(new Error("Measuring was interrupted"));
+  } else {
+    await reopenAfterRoll();
+    closeRollFlow();
+    await loadFiles();
+    status("Could not confirm the film base match\nMatching was interrupted, so some frames may not be matched. Match the roll again to be sure", { stay: true, source: rollSummary, retain: true });
+  }
+  updateSaveButton();
+  if (batch) followBatch();
 }
 
 $("roll-go").addEventListener("click", () => {
   if (roll?.step === "intro") {
     startRollTask("reading", "/api/roll", { files: roll.files });
   } else if (roll?.step === "review") {
-    startRollTask("applying", "/api/roll/apply", rollVote(roll));
+    startRollTask("applying", "/api/roll/apply", roll.vote);
   }
 });
 function cancelRollFlow() {
-  if (roll?.step === "reading" || roll?.step === "applying") {
+  if (ROLL_TASKS[roll?.step]) {
+    roll.stopping = true;
     $("roll-cancel").disabled = true;
     $("roll-cancel").textContent = "Stopping…";
-    // Measuring a roll saves nothing, so stopping it leaves the frames an earlier save didn't
-    // reach as they are listed.
-    api("/api/export/cancel", { later: true }).catch(() => {});
+    if (batch) stopRollTask();
   } else {
     closeRollFlow();
   }
+}
+function stopRollTask() {
+  // Keep the list of frames an earlier save didn't reach.
+  api("/api/export/cancel", { later: true, id: roll.id }).catch(() => {});
 }
 $("roll-cancel").addEventListener("click", cancelRollFlow);
 // Escape means the same as the button beside the action.
 $("roll-flow").addEventListener("cancel", (e) => { e.preventDefault(); cancelRollFlow(); });
 
 async function rollReadingsDone(finished) {
-  $("roll-cancel").disabled = false;
-  if (finished.canceled || finished.failed) {
+  const readings = finished.canceled || finished.failed || roll?.stopping ? null : await ask(`/api/roll/readings?id=${roll?.id ?? ""}`);
+  if (!readings || roll?.stopping) {
+    if (roll?.stopping) finished.canceled = true;
     closeRollFlow();
-    status(rollSummary(finished));
+    status(rollSummary(finished), { source: rollSummary, retain: true });
     return;
   }
-  const readings = await ask("/api/roll/readings");
   // Frames in list order, whichever finished first; a frame with no clear film gets no say,
   // unless none has any.
   const order = frames.map((f) => f.name);
@@ -2119,24 +2189,26 @@ async function rollReadingsDone(finished) {
 
 async function followBatch() {
   const saving = batch?.task === "save" ? batch.active : [];
+  let now;
   try {
-    batch = await ask("/api/export/status");
+    now = await ask("/api/export/status");
   } catch (e) {
+    // Keep settings locked until the match has actually been written.
+    if (roll || changingRoll(batch)) return retryRoll(followBatch);
     batch = null;
     stopRequest = null;
     updateSaveButton();
     couldNot("get save progress", e);
     return;
   }
-  const inRoll = batch.task === "roll" || batch.task === "roll-read";
-  // Reloaded during a roll: the flow picks up where it was.
-  if (inRoll && !roll) {
-    roll = { step: batch.task === "roll" ? "applying" : "reading" };
-    showRollDialog();
-  }
+  if (roll && now.id !== roll.id) return rollInterrupted();
+  batch = now;
+  resumeRoll();
   if (batch.running) {
-    if (inRoll) {
+    if (roll) {
       showRollProgress();
+      // Stop can come before the task does, or get lost on its way.
+      if (roll.stopping && !batch.canceled) stopRollTask();
     } else {
       updateSaveButton();
     }
@@ -2160,14 +2232,13 @@ async function followBatch() {
     rollReadingsDone(finished).catch(rollFailed);
     return;
   }
-  if (finished.task === "roll") {
+  if (changingRoll(finished)) {
     // Keep the dialog up until the open frame has the new measurements. Undo or a
     // delayed autosave of its previous setup would overwrite the roll's result.
     await reopenAfterRoll();
-    $("roll-cancel").disabled = false;
     closeRollFlow();
     await loadFiles();
-    status(rollSummary(finished));
+    status(rollSummary(finished), { source: rollSummary, retain: true });
     return;
   }
   await loadFiles();
@@ -2225,8 +2296,8 @@ $("reveal").addEventListener("click", (e) => { if (lastPath) toShell("reveal", {
 
 // Measuring a roll reads every frame's settings, so they wait until it's done.
 function rollBusy() {
-  if (batch?.task !== "roll") return false;
-  status("Matching the film base. Try again when it's done");
+  if (!changingRoll(batch)) return false;
+  status("Wait for film base matching to finish");
   return true;
 }
 
@@ -3263,6 +3334,4 @@ showHistRows(false, false, { now: true });
 for (const id of ["choose-folder", "start-open"]) $(id).addEventListener("click", () => toShell("chooseFolder"));
 
 loadFiles().finally(() => toShell("ready"));
-// Reloaded while saving: pick the progress back up.
-ask("/api/export/status").then((s) => { if (s.running) { batch = s; updateSaveButton(); followBatch(); } }).catch(() => {});
 addEventListener("pagehide", saveOnExit);
