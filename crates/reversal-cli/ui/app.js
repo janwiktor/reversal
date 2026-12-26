@@ -2007,13 +2007,11 @@ function showRollReview() {
   const body = $("roll-body");
   const scroll = body.querySelector("#roll-table")?.scrollTop ?? 0;
   const applied = roll.readings.filter((r) => r.source !== "picked");
-  const lost = roll.issues.length ? `<p class="warn" id="roll-issues"></p>` : "";
   const noClear = roll.readings.every((r) => r.source === "unsure");
   body.innerHTML = `<p>${noClear
       ? `<span class="warn">No clear film detected on any frame.</span> Selected frames set the film base from their thinnest film. Deselect any from other film, or cancel and set a custom film base on a frame that shows clear film.`
       : "Selected frames set the film base for the roll. Deselect any that look wrong."}</p>
-    ${lost}<div id="roll-table"></div><div id="roll-result"></div>`;
-  if (lost) body.querySelector("#roll-issues").textContent = issueLines(roll.issues).join("\n");
+    <div id="roll-table"></div><div id="roll-result"></div>`;
   const table = body.querySelector("#roll-table");
   roll.readings.forEach((r) => {
     const row = document.createElement("label");
@@ -2102,9 +2100,9 @@ $("roll-flow").addEventListener("cancel", (e) => { e.preventDefault(); cancelRol
 
 async function rollReadingsDone(finished) {
   $("roll-cancel").disabled = false;
-  if (finished.canceled) {
+  if (finished.canceled || finished.failed) {
     closeRollFlow();
-    status("Stopped. No frame changed");
+    status(rollSummary(finished));
     return;
   }
   const readings = await ask("/api/roll/readings");
@@ -2114,7 +2112,7 @@ async function rollReadingsDone(finished) {
   readings.sort((a, b) => order.indexOf(a.file) - order.indexOf(b.file));
   const clear = readings.filter((r) => r.source !== "unsure");
   roll ??= {};
-  Object.assign(roll, { step: "review", readings, issues: finished.issues, ticked: new Set((clear.length ? clear : readings).map((r) => r.file)), voted: null });
+  Object.assign(roll, { step: "review", readings, ticked: new Set((clear.length ? clear : readings).map((r) => r.file)), voted: null });
   showRollDialog();
   voteRoll();
 }
@@ -2185,23 +2183,22 @@ async function followBatch() {
   if (reveal && shellCan.sharesSaves && !finished.canceled && !finished.issues.length) toShell("reveal", { path: lastPath, from: placeOf($("export")), unasked: true });
 }
 
-// The open frame's base and measurements changed on disk: read them back, and keep the slider
-// moves made while measuring. A frame being opened already reads them.
+// The open frame's settings may have changed on disk: read them back. The dialog allowed no edits
+// meanwhile, so what the page still holds is older. A frame being opened may have read them too soon.
 async function reopenAfterRoll() {
-  if (!current) return;
-  const { file, settings: { adjust, custom_crop } } = current;
-  current.remembered = JSON.stringify(current.settings);
+  const file = frameNow();
+  if (!file) return;
+  if (current) current.remembered = JSON.stringify(current.settings);  // nothing here to save
   await open(file);
-  if (current?.file === file) {
-    current.settings.adjust = adjust;
-    current.settings.custom_crop = custom_crop;
-    changed(0);
-  }
 }
 
-function rollSummary({ total, issues, canceled }) {
-  const head = canceled ? "Stopped. No frame changed"
-    : issues.length ? "Could not apply the film base to every frame"
+function rollSummary({ total, failed, issues, canceled }) {
+  if (canceled) return "Stopped. No changes made";
+  // Writing is the last step, and its error names no frame of its own. What else is left
+  // here is something to know about a frame that did change.
+  const stuck = issues.some((i) => !i.file);
+  const head = failed ? "Could not read all frames. No changes made"
+    : stuck ? "Could not finish applying the film base"
     : `${total} frames now share one film base. Choose Detect on a frame to measure its own`;
   return [head, ...issueLines(issues)].join("\n");
 }

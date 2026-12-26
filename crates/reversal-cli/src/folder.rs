@@ -64,12 +64,13 @@ impl CopyError {
 /// behind, and the page offers to finish.
 const SAVING_LIST: &str = ".reversal-saving.json";
 
-/// A frame's analysis image and the share of the roll's film base it's to get, read before
-/// anything is written.
+/// A frame's settings with its roll's film base, and the ones they replace. Only settings are
+/// kept until the entire roll is ready, so a long roll doesn't hold every scan's analysis image
+/// in memory at once.
 pub struct RollFrame {
     file: String,
-    small: Rgb32,
-    base_rgb: [f32; 3],
+    before: Option<Vec<u8>>,
+    settings: Settings,
 }
 
 /// Where a frame's film base came from.
@@ -647,32 +648,75 @@ impl Folder {
         Ok(reading(detected.rgb, source, detected.picture))
     }
 
-    /// What giving a frame its roll's film base needs, read before anything is written.
-    pub fn prepare_roll_frame(&self, file: &str, base_rgb: [f32; 3]) -> Result<RollFrame, String> {
-        Ok(RollFrame {
+    /// The settings a frame gets with its roll's film base, ready before anything is written.
+    /// A base picked by hand on a frame stays. Anything the user should know about the settings
+    /// it starts from comes back as a warning.
+    pub fn prepare_roll_frame(
+        &self,
+        file: &str,
+        base_rgb: [f32; 3],
+    ) -> Result<(RollFrame, Option<SettingsWarning>), String> {
+        let before = self
+            .read_sidecar(file)
+            .map_err(|e| format!("Could not access saved settings: {e}"))?;
+        let (small, _) = self.roll_image(file)?;
+        let (mut settings, warning) = settings_from(before.as_deref(), &small);
+        settings.hints.base_rgb = Some(base_rgb);
+        let straight = small.straighten(settings.adjust.straighten);
+        let film = Some(settings.estimate.film);
+        settings.estimate = invert::measure_frame(&straight, &settings.hints, film).0;
+        let frame = RollFrame {
             file: file.to_string(),
-            small: self.roll_image(file)?.0,
-            base_rgb,
-        })
+            before,
+            settings,
+        };
+        Ok((frame, warning))
     }
 
-    /// Give frames their roll's film base, keeping everything else the user chose, also what
-    /// changed while preparing. A base picked by hand on a frame stays.
+    /// Write prepared frames. Every settings file is backed up where it can't be read, and
+    /// checked for changes, before the first is replaced. If a write fails, the frames already
+    /// written get their settings back.
     pub fn apply_roll_base(&self, frames: &[RollFrame]) -> Result<(), String> {
+        let _changing = lock(&self.sidecars);
+        let unchanged = |file: &str, e: io::Error| format!("{file}: {e}. No changes made");
         for frame in frames {
-            let _changing = lock(&self.sidecars);
-            let sidecar = self
-                .settings_for_update(&frame.file)
-                .map_err(|e| format!("{}: {e}", frame.file))?;
-            let (mut settings, _) = settings_from(sidecar.as_deref(), &frame.small);
-            settings.hints.base_rgb = Some(frame.base_rgb);
-            let straight = frame.small.straighten(settings.adjust.straighten);
-            let film = Some(settings.estimate.film);
-            settings.estimate = invert::measure_frame(&straight, &settings.hints, film).0;
-            self.write_settings(&frame.file, &settings)
-                .map_err(|e| format!("{}: {e}", frame.file))?;
+            self.settings_for_update(&frame.file)
+                .map_err(|e| unchanged(&frame.file, e))?;
+        }
+        // Checked last: another program doesn't wait for the lock, and backups take time.
+        for frame in frames {
+            let now = self.read_sidecar(&frame.file);
+            if now.map_err(|e| unchanged(&frame.file, e))? != frame.before {
+                return Err(format!(
+                    "{}: settings changed during matching. No changes made",
+                    frame.file
+                ));
+            }
+        }
+        for (i, frame) in frames.iter().enumerate() {
+            let Err(e) = self.write_settings(&frame.file, &frame.settings) else {
+                continue;
+            };
+            let restored = |frame: &&RollFrame| self.restore_settings(frame).is_ok();
+            let stuck = i - frames[..i].iter().filter(restored).count();
+            return Err(match stuck {
+                0 => unchanged(&frame.file, e),
+                _ => format!(
+                    "{}: {e}. {stuck} of {} frames changed",
+                    frame.file,
+                    frames.len()
+                ),
+            });
         }
         Ok(())
+    }
+
+    fn restore_settings(&self, frame: &RollFrame) -> io::Result<()> {
+        let path = self.sidecar(&frame.file);
+        match &frame.before {
+            Some(bytes) => reversal_core::write_atomic(&path, bytes),
+            None => std::fs::remove_file(path),
+        }
     }
 
     /// Write a frame's DNG with its remembered settings, or the automatic ones if it has none.
@@ -839,6 +883,70 @@ mod tests {
         assert!(folder.frame_state("a.NEF").edited);
         folder.save_settings("a.NEF", &changed).unwrap();
         assert!(!folder.frame_state("a.NEF").edited);
+    }
+
+    #[test]
+    fn matching_backs_up_settings_it_cannot_read_and_says_so() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+        let temp = TempFolder::new("roll-invalid");
+        let folder = &temp.0;
+        let file = "s.dng";
+        scan_recording(&folder.dir.join(file), a_shot());
+        let path = folder.sidecar(file);
+        std::fs::write(&path, b"broken").unwrap();
+        let (frame, warning) = folder.prepare_roll_frame(file, [0.2; 3]).unwrap();
+        assert_eq!(warning, Some(SettingsWarning::Invalid));
+        assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+        folder.apply_roll_base(&[frame]).unwrap();
+        let backup = path.with_extension("json.bak");
+        assert_eq!(std::fs::read(backup).unwrap(), b"broken");
+        let (_, warning) = folder.prepare_roll_frame(file, [0.2; 3]).unwrap();
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn a_concurrent_edit_prevents_writing_any_part_of_a_match() {
+        let temp = TempFolder::new("roll-concurrent");
+        let folder = &temp.0;
+        std::fs::write(folder.dir.join("b.NEF"), b"raw").unwrap();
+        let frames = ["a.NEF", "b.NEF"].map(|file| RollFrame {
+            file: file.into(),
+            before: None,
+            settings: settings(),
+        });
+        let mut changed = settings();
+        changed.adjust.exposure = 10.0;
+        folder.save_settings("b.NEF", &changed).unwrap();
+        assert!(folder.apply_roll_base(&frames).is_err());
+        assert!(!folder.sidecar("a.NEF").exists());
+        assert_eq!(
+            std::fs::read(folder.sidecar("b.NEF")).unwrap(),
+            settings_json(&changed)
+        );
+    }
+
+    #[test]
+    fn a_match_that_fails_while_writing_restores_the_frames_already_written() {
+        let temp = TempFolder::new("roll-partial");
+        let folder = &temp.0;
+        // The settings file's name just fits, and the temporary file written first doesn't.
+        let long = format!("{}.NEF", "c".repeat(236));
+        for file in ["b.NEF", &long] {
+            std::fs::write(folder.dir.join(file), b"raw").unwrap();
+        }
+        let mut edited = settings();
+        edited.adjust.exposure = 10.0;
+        folder.save_settings("a.NEF", &edited).unwrap();
+        let before = std::fs::read(folder.sidecar("a.NEF")).unwrap();
+        let frames = ["a.NEF", "b.NEF", &long].map(|file| RollFrame {
+            file: file.into(),
+            before: folder.read_sidecar(file).unwrap(),
+            settings: settings(),
+        });
+        let error = folder.apply_roll_base(&frames).unwrap_err();
+        assert!(error.starts_with(&long) && error.ends_with(". No changes made"));
+        assert_eq!(std::fs::read(folder.sidecar("a.NEF")).unwrap(), before);
+        assert!(!folder.sidecar("b.NEF").exists());
     }
 
     #[test]
@@ -1223,10 +1331,12 @@ mod tests {
         );
 
         std::fs::write(&path, b"broken").unwrap();
+        let mut matched = settings();
+        matched.hints.base_rgb = Some([0.2; 3]);
         let frame = RollFrame {
             file: "a.NEF".to_string(),
-            small: small_scan(),
-            base_rgb: [0.2; 3],
+            before: Some(b"broken".to_vec()),
+            settings: matched,
         };
         folder.apply_roll_base(&[frame]).unwrap();
         assert_eq!(
@@ -1249,7 +1359,12 @@ mod tests {
         assert!(folder.save_settings(file, &settings()).is_err());
         assert!(folder.save_adjustments(file, &settings()).is_err());
         assert!(folder.read_roll_base(file).is_err());
-        let frame = folder.prepare_roll_frame(file, [0.2; 3]).unwrap();
+        assert!(folder.prepare_roll_frame(file, [0.2; 3]).is_err());
+        let frame = RollFrame {
+            file: file.to_string(),
+            before: None,
+            settings: settings(),
+        };
         assert!(folder.apply_roll_base(&[frame]).is_err());
         assert!(folder.export_frame(file).unwrap_err().contains("settings"));
         assert!(!folder.output_path(file).exists());
