@@ -50,6 +50,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      macos_passed_locally: ${{ steps.local.outputs.passed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,12 +90,31 @@ jobs:
         run: cargo clippy --locked -p reversal-core --no-default-features --all-targets -- -D warnings
       - name: Test the core without LibRaw
         run: cargo test --locked -p reversal-core --no-default-features
+      # packaging/macos/local-check.sh runs the macOS tests on the owner's Mac and marks the commit.
+      # Last, so that a mark made right after the push is there by now.
+      - name: Look for macOS tests that passed locally
+        id: local
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          passed=false
+          if [ -n "$COMMIT" ]; then
+            passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT/statuses?per_page=100" --jq '
+              [.[] | select(.context == "macOS (local)")][0]
+              | .state == "success" and .creator.login == env.GITHUB_REPOSITORY_OWNER')" || passed=false
+          fi
+          echo "Passed locally: $passed"
+          echo "passed=$passed" >>"$GITHUB_OUTPUT"
 
-  # The platform the app ships on. macOS runners cost more, so this waits for Linux to pass.
+  # The platform the app ships on, but on Intel: GitHub is short of Apple Silicon Macs. The owner's
+  # Mac runs the same tests on Apple Silicon, and when they passed there, skipping them here counts
+  # as passing. macOS runners are scarce, so this waits for Linux to pass.
   macos:
     name: macOS (test)
     needs: [changes, linux]
-    runs-on: macos-26
+    if: needs.linux.outputs.macos_passed_locally != 'true'
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,29 +137,6 @@ jobs:
             dist/build/LibRaw-*
             dist/build/libraw-install-*
           key: libraw-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/macos/libraw.sh') }}
-      - name: Build LibRaw
-        run: |
-          build="$PWD/dist/build"
-          . packaging/macos/libraw.sh
-          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >>"$GITHUB_ENV"
-          echo "MACOSX_DEPLOYMENT_TARGET=$MACOS_TARGET" >>"$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test
-        run: cargo test --locked --workspace
-      # A scan's date is read back through the computer's time zone. A runner's is UTC, where a
-      # wrong way back would pass unnoticed.
-      - name: Test reading a scan's date in another time zone
-        run: TZ=Pacific/Auckland cargo test --locked -p reversal-core --test libraw_decode the_shot_is_read
-      - name: Test saving settings before leaving a roll
-        run: |
-          swiftc -target "$(uname -m)-apple-macos13.0" packaging/shared/SaveBeforeLeaving.swift \
-            packaging/tests/SaveBeforeLeavingTests.swift -o "$RUNNER_TEMP/test-save-before-leaving"
-          "$RUNNER_TEMP/test-save-before-leaving"
-      - name: Check that the binary starts
-        run: cargo run --locked -- --version
-      - name: Check that LibRaw is linked statically
-        run: |
-          if otool -L target/debug/reversal | grep raw; then
-            echo "The tests ran against a shared LibRaw, not the one the app ships with." >&2
-            exit 1
-          fi
+        run: packaging/macos/test.sh
