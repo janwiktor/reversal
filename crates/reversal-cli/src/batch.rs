@@ -26,7 +26,7 @@ pub struct Done {
 #[derive(Default, Serialize)]
 pub struct Progress {
     /// What's being done, for the page: "save", "roll" (applying a roll's film base) or
-    /// "roll-read" (reading each frame's film base first).
+    /// "roll-read" (reading each frame's film base first) or "roll-reset".
     pub task: &'static str,
     /// The page's name for this work, see [`Batch::is`]. Empty if it gave none.
     pub id: String,
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn cancel_on_the_last_frame_calls_off_the_last_step_but_not_a_save() {
-        for (task, stopped) in [("roll", true), ("save", false)] {
+        for (task, stopped) in [("roll", true), ("roll-reset", true), ("save", false)] {
             let batch = Batch::default();
             let (release, gate) = mpsc::channel::<()>();
             let gate = Mutex::new(gate);

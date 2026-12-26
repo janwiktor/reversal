@@ -50,6 +50,7 @@
 //!                                          readings that vote, and which readings stray from it
 //! POST /api/roll/apply {readings, voters, id}  give each reading's frame its share; nothing is
 //!                                          written unless all of them can be read
+//! POST /api/roll/reset {id}                restore local readings throughout the open roll
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
@@ -295,6 +296,12 @@ struct CancelJob {
 #[derive(Deserialize)]
 struct RollJob {
     files: Vec<String>,
+    #[serde(default)]
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct ResetJob {
     #[serde(default)]
     id: String,
 }
@@ -742,7 +749,11 @@ impl State {
             }
             (Method::Post, "/api/roll/apply") => {
                 let vote: RollVote = read_body(req)?;
-                self.once(vote.id.clone(), |state| state.apply_roll(vote))
+                self.once(vote.id.clone(), |state| state.change_roll(Some(vote)))
+            }
+            (Method::Post, "/api/roll/reset") => {
+                let job: ResetJob = read_body(req)?;
+                self.once(job.id, |state| state.change_roll(None))
             }
             (Method::Get, "/api/export/status") => Ok(json_resp(200, &self.batch.status())),
             (Method::Post, "/api/positives") => {
@@ -824,6 +835,7 @@ impl State {
                     "saved": state.saved,
                     "edited": state.edited,
                     "manualSetup": state.manual_setup,
+                    "matched": state.matched,
                 })
             })
             .collect();
@@ -1182,26 +1194,54 @@ impl State {
         Ok(json_resp(200, &self.batch.status()))
     }
 
-    fn apply_roll(&mut self, vote: RollVote) -> Handled {
-        self.detail = None;
-        let bases = vote.bases()?;
-        let files: Vec<String> = vote.readings.into_iter().map(|r| r.file).collect();
+    /// One match per folder. A new match also retires the previous one on
+    /// frames outside the selection. Reset is the same operation with no new bases.
+    fn change_roll(&mut self, vote: Option<RollVote>) -> Handled {
         let listing = self.folder.listing().map_err(listing_error)?;
-        for file in &files {
-            listing.resolve(file)?;
+        let mut base_of = HashMap::new();
+        if let Some(vote) = vote {
+            let bases = vote.bases()?;
+            for (reading, base) in vote.readings.into_iter().zip(bases) {
+                listing.resolve(&reading.file)?;
+                base_of.insert(reading.file, base);
+            }
+            if base_of.len() < 2 {
+                return Err((400, "select at least two frames".to_string()));
+            }
         }
-        let base_of: HashMap<String, [f32; 3]> = files.iter().cloned().zip(bases).collect();
+        let task = if base_of.is_empty() {
+            "roll-reset"
+        } else {
+            "roll"
+        };
+        // A frame whose settings can't be read may be matched too. Take it along: it fails
+        // with its reason, and nothing changes, rather than quietly keeping an old match.
+        let files: Vec<_> = listing
+            .files()
+            .iter()
+            .filter(|file| {
+                base_of.contains_key(*file)
+                    || listing.frame_state(file).matched
+                    || self.folder.read_sidecar(file).is_err()
+            })
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            return Err((400, "no matched film base".to_string()));
+        }
+        self.detail = None;
         let prepared = Arc::new(Mutex::new(Vec::with_capacity(files.len())));
         let total = files.len();
         let (folder, collected) = (self.folder.clone(), prepared.clone());
         let apply_folder = self.folder.clone();
         self.batch
             .start_then(
-                "roll",
+                task,
                 files,
                 1,
                 move |file| {
-                    let (frame, warning) = folder.prepare_roll_frame(file, base_of[file])?;
+                    let base = base_of.get(file).copied();
+                    let (frame, warning) = folder.prepare_roll_frame(file, base)?;
                     lock(&collected).push(frame);
                     Ok(Done {
                         warning: warning.map(|w| w.message().to_string()),
@@ -2043,7 +2083,7 @@ mod tests {
     }
 
     #[test]
-    fn a_match_that_cannot_read_a_frames_settings_changes_no_frame() {
+    fn a_roll_change_fails_on_unreadable_settings_instead_of_skipping_the_frame() {
         use crate::pipeline::tests::{a_shot, scan_recording};
 
         let dir = std::env::temp_dir().join(format!("reversal-roll-skip-{}", std::process::id()));
@@ -2054,32 +2094,41 @@ mod tests {
         }
         let mut engine = Engine::open(dir.clone(), None).unwrap();
         let state = &mut engine.state;
-        let read = |file: &&str| state.folder.read_roll_base(file).unwrap();
-        let readings: Vec<_> = files.iter().map(read).collect();
-        let mut finished = |readings: &[RollReading]| {
-            state
-                .apply_roll(RollVote {
-                    readings: readings.to_vec(),
-                    voters: vec![true; readings.len()],
-                    id: String::new(),
-                })
-                .unwrap();
+        let vote = |state: &State, files: &[&str]| {
+            let read = |file: &&str| state.folder.read_roll_base(file).unwrap();
+            Some(RollVote {
+                readings: files.iter().map(read).collect(),
+                voters: vec![true; files.len()],
+                id: String::new(),
+            })
+        };
+        let finished = |state: &mut State, vote| {
+            state.change_roll(vote).unwrap();
             while state.batch.is_running() {
                 std::thread::yield_now();
             }
             state.batch.status()
         };
-        let folder = Folder::new(dir.clone());
-        let sidecar = folder.sidecar("b.dng");
-        std::fs::create_dir_all(&sidecar).unwrap();
-        let status = finished(&readings);
-        assert_eq!(status["failed"], 1);
-        assert_eq!(status["issues"].as_array().unwrap().len(), 1);
-        assert_eq!(status["issues"][0]["file"], "b.dng");
-        assert!(!folder.sidecar("a.dng").exists() && !folder.sidecar("c.dng").exists());
+        let all = vote(state, &files);
+        assert_eq!(finished(state, all)["issues"], json!([]));
+        let sidecar = state.folder.sidecar("b.dng");
+        let matched = std::fs::read(&sidecar).unwrap();
+        std::fs::remove_file(&sidecar).unwrap();
+        std::fs::create_dir(&sidecar).unwrap();
+        let others = vote(state, &["a.dng", "c.dng"]);
+        for change in [others, None] {
+            let before = std::fs::read(state.folder.sidecar("a.dng")).unwrap();
+            let status = finished(state, change);
+            assert_eq!(status["failed"], 1);
+            assert_eq!(status["issues"][0]["file"], "b.dng");
+            let after = std::fs::read(state.folder.sidecar("a.dng")).unwrap();
+            assert_eq!(before, after);
+        }
         std::fs::remove_dir(&sidecar).unwrap();
-        assert_eq!(finished(&readings)["issues"], json!([]));
-        assert!(files.iter().all(|file| folder.sidecar(file).is_file()));
+        std::fs::write(&sidecar, matched).unwrap();
+        assert_eq!(finished(state, None)["issues"], json!([]));
+        let listing = state.folder.listing().unwrap();
+        assert!(files.iter().all(|file| !listing.frame_state(file).matched));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2094,6 +2143,13 @@ mod tests {
     #[test]
     fn a_matched_frame_can_switch_between_its_own_film_base_and_the_rolls() {
         let dir = run_page_test("roll");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn matching_again_or_resetting_a_roll_preserves_local_choices() {
+        let dir = run_page_test("roll-reset");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
