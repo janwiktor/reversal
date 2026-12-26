@@ -268,22 +268,22 @@ input[type="range"]:focus-visible { outline: none; --thumb-ring: var(--focus); -
 #where .sep { margin: 0 2px; }
 #crop-label, #geometry label { display: flex; align-items: center; color: var(--ink-quiet); }
 #crop-label { gap: 4px; }
-/* Leave room for −10.0° even with the smaller desktop fields. */
+/* The angle sits as far above the track as a value does in the side panel. The empty line under
+   the track makes up for it, less what a tall thumb takes from the line above, so the track is
+   level with the buttons beside it. Leave room for −10.0° even with the smaller desktop fields. */
 #geometry .slider {
-  flex: 1; min-width: 0; column-gap: 8px;
-  grid-template-areas: "label . val" "label range range";
-  grid-template-columns: auto minmax(0, 1fr) max(52px, var(--value));
+  position: relative; flex: 1; min-width: 0; column-gap: 8px;
+  grid-template:
+    "label . val" var(--slider-label-h)
+    "label range range" var(--slider-track-h)
+    "label . ." calc(var(--slider-label-h) + min(0px, var(--slider-track-h) - var(--thumb-hit)))
+    / auto minmax(0, 1fr) max(52px, var(--value));
 }
-@media (any-pointer: coarse) {
-  /* Keep the editable number clear of the thumb even at +10°. */
-  #geometry .slider { --slider-track-h: var(--thumb-hit); }
-  #geometry label { align-self: stretch; }
-  @media (min-width: 600px) {
-    /* In the drawer the whole line above the track is editable. */
-    #geometry .slider { --slider-label-h: calc(var(--hit) - 6px); }
-    #geometry .val { grid-column: 2 / -1; height: var(--hit); align-self: end; }
-  }
-}
+#geometry label { align-self: stretch; }
+/* The icon answers to the line above the track too, so all of it edits the angle, as the label's
+   line does in the side panel. */
+#geometry label::before { content: ""; position: absolute; inset: -4px 0 auto; height: calc(var(--slider-label-h) + 4px); }
+#geometry .val { position: relative; }
 #save { grid-area: save; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 10px; }
 .primary { padding: 0 14px; border: 0; border-radius: 4px; height: var(--control-h); background: var(--accent); color: var(--ink-on); font-weight: 500; white-space: nowrap; }
 @media (hover: hover) { .primary:not(:disabled):hover { background: #2a7ae0; } }

@@ -43,7 +43,20 @@ endMotion($("bar"), "size", true); // Offscreen WebKit can suspend animations.
 const box = (id) => $(id).getBoundingClientRect();
 check(box("crop-draw").right < box("rotate").left && box("rotate").right < box("flip").left &&
   box("flip").right < box("straighten").left, "Drawer tools out of order");
-check(box("straighten-val").top < box("straighten").top, "Angle should be above track");
+// The angle sits above the right end of the track, as near as in the side panel, and the track is
+// level with the buttons.
+const midY = (rect) => rect.top + rect.height / 2;
+const panelSlider = () => ({ height: box("exposure-val").height, width: box("exposure-val").width, gap: midY(box("exposure")) - midY(box("exposure-val")) });
+const checkStraighten = (rect, panel, where) => {
+  const angle = rect("straighten-val"), slider = rect("straighten");
+  check(angle.height === panel.height && angle.width < 60 && Math.abs(angle.right - slider.right) < 1,
+    "Angle should be a small field at the track's right end " + where);
+  check(Math.abs(midY(slider) - midY(angle) - panel.gap) < 1, "Angle is not as near the track as in the side panel " + where);
+  for (const id of ["rotate", "flip"]) {
+    check(Math.abs(midY(slider) - midY(rect(id))) < 1, "Straighten track is not level with " + id + " " + where);
+  }
+};
+checkStraighten(box, panelSlider(), "in the drawer");
 
 $("crop-frame").click();
 const initial = settingsKey(current.settings);
@@ -283,13 +296,16 @@ const enableTouch = (sheet) => {
   }
 };
 enableTouch(document.styleSheets[0]);
+checkStraighten(box, panelSlider(), "in the touch drawer");
 $("stage").style.transition = "none";
 await start("base");
 fit();
-const field = box("straighten-val"), track = box("straighten");
-check(field.height >= 44 && field.width >= track.width - 1 && field.bottom <= track.top + 1,
-  "The angle field lost touch space to the thumb");
 const hit = (x, y) => document.elementFromPoint(x, y);
+const track = box("straighten"), angleY = midY(box("straighten-val"));
+check(hit(track.right - 10, angleY) === $("straighten-val"), "The angle field is covered");
+hit(track.left + track.width / 2, angleY).click();
+check(document.activeElement === $("straighten-val"), "The line above the track should edit the angle");
+$("straighten-val").blur();
 setDraftView({ x0: 0, x1: 0.005, y0: 0.1, y1: 0.9 });
 const vertical = box("draft-box");
 check(edge("nw").left >= box("stage").left - 1, "Stage clipped a corner at the scan edge");
@@ -319,18 +335,18 @@ enableTouch(link.sheet);
 page.body.dataset.mode = "crop";
 page.body.dataset.frames = "closed";
 page.body.append($("crop-tools").cloneNode(true));
-const value = box("exposure-val");
+const panel = panelSlider();
 const rect = (id) => page.getElementById(id).getBoundingClientRect();
 page.getElementById("straighten").value = 10;
 for (const width of [320, 393, 430]) {
   phone.width = width;
   check(phone.clientWidth === width, "Phone viewport did not resize");
+  checkStraighten(rect, panel, "at " + width + "px");
   const angle = rect("straighten-val"), slider = rect("straighten");
-  const centerY = angle.top + angle.height / 2;
-  check(angle.width === value.width && angle.height === value.height && centerY < slider.top &&
-    Math.abs(angle.right - slider.right) < 1 && angle.right <= width &&
-    page.elementFromPoint(angle.left + angle.width / 2, centerY) === page.getElementById("straighten-val"),
-    "Straighten should show a standard value field above the track's right end at " + width + "px");
+  check(angle.width === panel.width && angle.right <= width, "Straighten should show a standard value field at " + width + "px");
+  // At the end of the track the thumb reaches the number, but the line beside it still edits it.
+  check(page.elementFromPoint(slider.left + slider.width / 2, midY(angle)).closest("label")?.htmlFor === "straighten",
+    "The line above the track should edit the angle at " + width + "px");
 }
 phone.remove();
 
