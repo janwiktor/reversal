@@ -162,6 +162,27 @@ Fits run on a model of the conversion's last steps that matches the engine to 1 
 | The same, judged by eye on 105 frames, 27 of them without a reference | 78 preferred with the new values, 6 with the old, 21 no preference. The new values were preferred on 7 of the 10 frames whose color error rose | Adopt as model 8 |
 | Frames that got worse | Two frames scanned through window mounts, already misread, turn green with the new starting curves. On one strip holding two pictures the gray search lands on another solution and the frame turns yellow. Milder starting curves, from the first pass of the averaging, kept about 90% of the gain and halved that swing | Keep the second pass. These frames have no solid neutral line for the search to hold, which is the search's and the base detection's to fix |
 
+### Gray curves beside the film base
+
+On one roll of Ektar 100 in the wider set, shadows came out cyan. Neutral shadows there miss the fitted curve by 0.03–0.04 right beside the film base, red low and blue high, where one bend through the base can't follow. The other rolls show almost none of it on average. The fix tested is a step in each curve, `step · (1 − e^(−g/0.05))`, which is nearly complete at 0.15, where the fit's first bin starts. It differs from the free offset rejected earlier: the curve still goes through the base, and the step has a limit.
+
+Scores are the engine's, hands-off unless stated, on 23 D5100 frames, the main test set and one more, and on the 49 wider ones, inside picture areas checked by eye. They aren't comparable with the tables above, which score other areas. Model 8 scores color error 5.24 and 8.44 here.
+
+| Tested | Effect | Decision |
+| --- | --- | --- |
+| A step either way, in measured areas drawn by hand | 6.34 on the D5100 frames against 5.34, with 18 of 23 worse, and 7.98 on the wider set against 8.47 | Reject |
+| One way per layer, red down and blue up, at most 0.04 | 5.28 and 7.84. On a scan made with light filtered against the orange mask, color error rose from 11.4 to 18.6: fitted from the first round, the step changed which pixels counted as gray | Keep the direction and the limit |
+| The same, fitted only in the last two of the five search rounds | 5.29 and 7.87, and that scan back at 11.3. In the last three rounds or the last one alone, about the same | Adopt |
+| Judged by eye against model 8, on the 60 of 112 frames that visibly changed, 20 of them without a reference | 27 preferred with the step, 4 without, 29 no preference. Without a reference, 12, 2 and 6 | Adopt as model 9 |
+| Red curve at the base, on 131 frames | It fell below 0 on 7 of them, so it had no inverse there. On the worst, the deepest shadows broke into speckles at full size, with 43% more grain in a\*, and 29% more on another | Require a slope at the base |
+| Least slope at the base of 0.1, 0.2 and 0.3, against none | 7.96, 8.00 and 8.05 against 7.87. Grain on the two frames above up by 10% and 23%, 5% and 15%, 1% and 8%. In the two worst spots on the first, fine red–green detail is up by 44–48%, 30–33% and 17–19%, against 88–108% without a least slope: much weaker, not gone | Adopt 0.2. It visibly moves 8 of the 112 frames from what was judged, all toward model 8 |
+| Wider steps, complete at 0.2–0.3 instead of 0.15, with limits of 0.04–0.06 and the slope at 0.2 or 0.3 | 8.01–8.07 in drawn areas, against 8.06 | Keep 0.15: the least slope decides the score, not the shape |
+| Four frames of a color chart, in drawn areas | Mean color error 10.02 and 10.05. Tint of the gray patches from 5.67 to 5.40 | No harm to colors outside the shadows |
+
+As built, color error is 5.29 and 8.00. On the wider set 13 frames are better by more than 0.5 and 4 worse, the worst by 1.3. The Ektar roll goes from 13.03 to 10.92 and the other 43 frames from 7.81 to 7.59. One D5100 frame gets worse by 2.5, where a dark wall turns olive, and was still preferred by eye. The direction and limits were chosen after seeing these frames, so the scores are optimistic, and another roll of Ektar would be the test that counts.
+
+Solving the step for every pixel made a conversion of a 61-megapixel scan half as long again. A table per frame brings that down to about 5%.
+
 ### Measured area
 
 | Tested | Effect | Decision |
