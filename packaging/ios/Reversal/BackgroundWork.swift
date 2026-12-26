@@ -115,7 +115,11 @@ final class BackgroundWork {
         let through = (status["done"] as? Int ?? 0) + (status["failed"] as? Int ?? 0)
         task.progress.totalUnitCount = Int64(max(total, 1))
         task.progress.completedUnitCount = Int64(through)
-        let saving = status["task"] as? String == "save"
-        task.updateTitle(saving ? "Saving DNGs" : "Matching the film base", subtitle: "\(through) of \(total)")
+        let title = switch status["task"] as? String {
+        case "save": "Saving DNGs"
+        case "roll-reset": "Resetting film base matching"
+        default: "Matching film base"
+        }
+        task.updateTitle(title, subtitle: "\(through) of \(total)")
     }
 }
