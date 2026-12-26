@@ -724,17 +724,20 @@ impl State {
                 // and the roll's is no darker than its thinnest film: none is flagged.
                 let clear_film = (vote.readings.iter().zip(&vote.voters))
                     .any(|(reading, &counts)| counts && reading.source != BaseSource::Unsure);
-                let differs: Vec<bool> = vote
+                let differences: Vec<_> = vote
                     .readings
                     .iter()
                     .zip(&bases)
                     .map(|(reading, &base)| {
-                        clear_film && invert::differs_from_roll(reading.base_rgb, base)
+                        if !clear_film {
+                            return None;
+                        }
+                        invert::roll_difference(reading.base_rgb, base)
                     })
                     .collect();
                 Ok(json_resp(
                     200,
-                    &json!({ "bases": bases, "differs": differs }),
+                    &json!({ "bases": bases, "differences": differences }),
                 ))
             }
             (Method::Post, "/api/roll/apply") => {
@@ -1455,7 +1458,8 @@ mod tests {
         // Each frame gets the roll's base at its own exposure, and is compared with that.
         let voted = ask_vote(&mut engine, vote);
         assert_bases(&voted, &[[0.5, 0.375, 0.25], [1.0, 0.75, 0.5]]);
-        assert_eq!(voted["differs"], json!([false, true]));
+        assert_eq!(voted["differences"][0], json!(null));
+        assert_eq!(voted["differences"][1][1], json!(-0.5));
         // With no clear film among the frames that count, the base is no darker than their
         // thinnest film, and no frame is flagged: each one's own base is a guess.
         let thin = Some([0.75, 0.5, 0.5]);
@@ -1465,7 +1469,7 @@ mod tests {
         ]);
         let voted = ask_vote(&mut engine, &floor);
         assert_bases(&voted, &[[0.75, 0.5, 0.5], [1.5, 1.0, 1.0]]);
-        assert_eq!(voted["differs"], json!([false, false]));
+        assert_eq!(voted["differences"], json!([null, null]));
         // A frame that doesn't count sets no floor.
         let left_out = roll_vote(&[(0.125, "unsure", None, true), (0.25, "unsure", thin, false)]);
         let voted = ask_vote(&mut engine, &left_out);
