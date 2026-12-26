@@ -308,22 +308,24 @@ impl Folder {
             .unwrap_or_default()
     }
 
-    /// Best effort: a save still works where the list can't be written.
-    fn write_saving(&self, files: &[String]) {
+    fn write_saving(&self, files: &[String]) -> std::io::Result<()> {
         let list = self.out_dir.join(SAVING_LIST);
         if files.is_empty() {
-            let _ = std::fs::remove_file(list);
-            return;
+            return match std::fs::remove_file(list) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            };
         }
-        let _ = std::fs::create_dir_all(&self.out_dir);
+        std::fs::create_dir_all(&self.out_dir)?;
         let json = serde_json::to_vec(files).expect("names serialize");
-        let _ = reversal_core::write_atomic(&list, &json);
+        reversal_core::write_atomic(&list, &json)
     }
 
     /// A save of `files` starts.
     pub fn saving_starts(&self, files: &[String]) {
         let _changing = lock(&self.saving);
-        self.write_saving(files);
+        // A save still works where the list can't be written.
+        let _ = self.write_saving(files);
     }
 
     /// The save is through with `file`, saved or failed.
@@ -332,14 +334,14 @@ impl Folder {
         let mut left = self.read_saving();
         if left.iter().any(|f| f == file) {
             left.retain(|f| f != file);
-            self.write_saving(&left);
+            let _ = self.write_saving(&left);
         }
     }
 
-    /// Nothing is left to offer: the user stopped the save, or was asked about the rest.
-    pub fn saving_forgotten(&self) {
+    /// Stop or Cancel discards only the list of remaining frames.
+    pub fn saving_forgotten(&self) -> std::io::Result<()> {
         let _changing = lock(&self.saving);
-        self.write_saving(&[]);
+        self.write_saving(&[])
     }
 
     /// The folder's scans, sorted by name.
@@ -609,8 +611,11 @@ mod tests {
         folder.saving_reached("gone.NEF");
         assert!(!folder.out_dir.join(SAVING_LIST).exists());
         folder.saving_starts(&files);
-        folder.saving_forgotten();
+        folder.saving_forgotten().unwrap();
         assert!(folder.listing().unfinished_save().is_empty());
+        folder.saving_forgotten().unwrap(); // Already gone.
+        std::fs::create_dir(folder.out_dir.join(SAVING_LIST)).unwrap();
+        assert!(folder.saving_forgotten().is_err());
     }
 
     #[test]

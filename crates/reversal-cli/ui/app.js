@@ -51,7 +51,7 @@ let renderAgain = false;
 //   rolls: chooseFolder opens its start screen, with the rolls it keeps, so the way there
 //     stays in the bar
 //   sharesSaves: when a save ends with no problems, the page asks for reveal itself, saying
-//     unasked, and the shell shows where the DNGs can go. Export… stays for later
+//     unasked, and the shell shows where the DNGs can go. The toolbar can share them later
 // A shell whose answer has changed says so with a shellchange event, and the page asks again.
 // reveal and export say where their button is, as { from: [x, y, width, height] }, for a shell
 // that shows its choices next to it.
@@ -62,7 +62,7 @@ let shellCan = {};
 // A shell that doesn't answer returns nothing here, and one that does returns a promise.
 const askShell = () => toShell("capabilities")?.then?.((can) => {
   shellCan = can ?? {};
-  if (shellCan.export) $("reveal").textContent = "Export…";
+  if (shellCan.export) $("reveal").textContent = "Share…";
   $("start-open").hidden = !shellCan.rolls;
   updateExportButton();
 });
@@ -244,8 +244,8 @@ const READ_MS = 3500, READ_MS_PER_CHAR = 40, READ_FREE_CHARS = 40, READ_MAX_MS =
 const DOUBLE_CLICK_MS = 400;
 let noteTimer = 0, dismissTimer = 0;
 let noteAction = null;  // what the message's own button does
-// An offer to finish a save that was cut short, as { text, label, reveal }, until it's answered:
-// taken, or put away by the user. Other messages come and go around it.
+// An interrupted save can be resumed or canceled. Dismissing its offer
+// hides it for this visit without changing the list kept in the folder.
 let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // `action` is { label, run }: one thing to do about the message, which closes it.
@@ -262,7 +262,7 @@ function status(text = "", { stay = false, reveal = false, action = null } = {})
   clearTimeout(dismissTimer);
   const stays = !!text && (stay || rest.length > 0);
   // No message hides the last one, which keeps its words while it fades.
-  if (!text) { hideNote(); return; }
+  if (!text) { noteAction = null; hideNote(); return; }
   showNote(() => {
     // A message that stays needs reading, so it interrupts; a confirmation waits its turn.
     $("note").setAttribute("role", stays ? "alert" : "status");
@@ -272,6 +272,9 @@ function status(text = "", { stay = false, reveal = false, action = null } = {})
     $("note-details").hidden = !rest.length;
     $("reveal").hidden = !reveal;
     noteAction = action?.run ?? null;
+    $("note").toggleAttribute("data-offer", offerShown);
+    $("note-cancel").hidden = !offerShown;
+    $("note-action").classList.toggle("strong", offerShown);
     $("note-action").hidden = !action;
     $("note-action").textContent = action?.label ?? "";
     // Without buttons, a message is its words alone.
@@ -333,19 +336,17 @@ $("note").addEventListener("click", (e) => {
   if (e.detail > 1 || e.target.closest("button, #note-more")) return;
   dismissTimer = setTimeout(() => { if (getSelection().isCollapsed) dismissNote(); }, DOUBLE_CLICK_MS);
 });
-// The user puts the message away. If it's the offer, that's its answer.
 function dismissNote() {
-  if (offerShown) forgetOffer();
-  status();
+  if (offerShown) withdrawOffer();
+  else status();
 }
 // For the keyboard and screen readers, which can't click the box.
 $("note-dismiss").addEventListener("click", dismissNote);
+$("note-cancel").addEventListener("click", () => answerOffer(cancelRemaining));
 $("note-action").addEventListener("click", () => {
   const run = noteAction;
-  // Once: the message fades for a moment after it's answered. The offer waits for other work.
-  if (!run || (offerShown && batch)) return;
-  noteAction = null;
-  if (offerShown) offer = null;
+  if (!run) return;
+  if (offerShown) { answerOffer(run); return; }
   status();
   run();
 });
@@ -614,7 +615,12 @@ const compactSave = matchMedia("(max-width: 425px)");
 const shortSave = matchMedia("(max-width: 359px)");
 for (const size of [compactSave, shortSave]) size.addEventListener("change", updateSaveButton);
 
-// While saving, the button stops the save and fills as frames finish.
+// A status poll can still show queued frames while the request to stop is in flight.
+let stopRequest = null;
+const canStopSave = () => batch?.task === "save" && batch.running && batch.total > 1 &&
+  batch.queued > 0 && !batch.canceled && !stopRequest;
+
+// The button fills as frames finish. Only frames still in the queue can be stopped.
 function updateSaveButton() {
   updateUndo();
   const button = $("export"), label = $("export-label");
@@ -623,19 +629,26 @@ function updateSaveButton() {
   const saving = batch?.task === "save";
   $("copy-adjust").disabled = !!batch || !current || !copyTargets().length;
   withdrawStaleCopy();
-  button.classList.toggle("cancel", saving);
-  button.title = saving ? "Finish the frames being saved, then stop." : shortcut("S");
+  button.classList.toggle("saving", saving);
   if (saving) {
-    const { total = 1 } = batch;
-    label.textContent = total > 1 ? `Stop · ${frameInWork(batch)} of ${total}` : "Stop saving";
-    if (compactSave.matches) label.textContent = total > 1 && !shortSave.matches ? `Stop ${frameInWork(batch)}/${total}` : "Stop";
+    const { total } = batch;
+    const stopping = stopRequest || batch.canceled;
+    button.removeAttribute("title");
+    // Keep keyboard focus while the button reports progress. Its handler
+    // uses the same guard for mouse, touch and keyboard activation.
+    const canStop = canStopSave();
+    button.disabled = false;
+    button.setAttribute("aria-disabled", String(!canStop));
+    label.textContent = stopping ? "Stopping…" : total === 1 ? "Saving…"
+      : !canStop ? "Finishing…" : `Stop ${frameInWork(batch)}/${total}`;
     button.style.setProperty("--done", `${shareDone(batch)}%`);
     // The button isn't announced as it changes, so progress is told separately.
-    const told = `Saving ${frameInWork(batch)} of ${total}`;
+    const told = stopping ? "Stopping…" : `Saving ${frameInWork(batch)} of ${total}`;
     if ($("save-progress").textContent !== told) $("save-progress").textContent = told;
-    button.disabled = false;
     return;
   }
+  button.removeAttribute("aria-disabled");
+  button.title = shortcut("S");
   $("save-progress").textContent = "";
   label.textContent = selected.size ? `Save ${plural(selected.size, "DNG")}` : "Save DNG";
   if (compactSave.matches && selected.size) label.textContent = `Save ${selected.size}`;
@@ -1643,7 +1656,18 @@ async function copyAdjustments(adjust, color, files) {
 
 $("export").addEventListener("click", async () => {
   if (batch) {
-    if (batch.task === "save") api("/api/export/cancel", {}).catch(() => {});
+    if (!canStopSave()) return;
+    const request = api("/api/export/cancel", {});
+    stopRequest = request;
+    updateSaveButton();
+    try {
+      await request;
+    } catch (e) {
+      if (stopRequest !== request) return;
+      stopRequest = null;
+      updateSaveButton();
+      couldNot("stop saving", e);
+    }
     return;
   }
   applyOpenCrop();
@@ -1656,7 +1680,7 @@ async function save(files) {
   // A sample changes the conversion. Give the user a chance to confirm it before
   // writing this frame with the previous measurement.
   if (sampleChanged() && files.includes(current.file)) {
-    status("Choose Done or Cancel before saving this frame");
+    status("Choose Done or Cancel before saving this frame", { stay: !!offer });
     return;
   }
   try {
@@ -1673,30 +1697,47 @@ async function save(files) {
   }
 }
 
-// A save that was cut short, by the app being closed or the device needing a rest, left frames
-// unsaved, and the folder lists them. They're offered until the user takes the offer, puts it
-// away, or saves something else: the list is only dropped then, so that closing the app or
-// leaving the folder with the offer on screen loses nothing.
-function offerRest(text, label, reveal = false) {
+// Use the same remaining list immediately after an interruption and on reopening.
+// The original result can also provide issues and access to the DNGs already saved.
+function offerRest(issues = [], reveal = false) {
   if (!unfinished.length) return false;
-  offer = { text, label, reveal };
+  offer = { issues, reveal };
   showOffer();
   return true;
 }
 function showOffer() {
-  const files = unfinished;
-  status(offer.text, { stay: true, reveal: offer.reveal, action: { label: offer.label, offer: true, run: () => save(files) } });
+  const left = `${plural(unfinished.length, "frame")} left to save`;
+  status([left, ...issueLines(offer.issues)].join("\n"), {
+    stay: true, reveal: offer.reveal,
+    action: { label: "Resume", offer: true, run: () => save(unfinished) },
+  });
 }
-// The offer goes without an answer: there's nothing left for it to save.
 function withdrawOffer() {
   if (!offer) return;
   offer = null;
   if (offerShown) status();
 }
-function forgetOffer() {
-  offer = null;
-  unfinished = [];
-  api("/api/export/forget", {}).catch(() => {});
+
+// Only one answer can be in flight. A failed request leaves the offer
+// available again when the user dismisses the error.
+async function answerOffer(run) {
+  if (!offerShown || !offer || offer.pending || batch) return;
+  const answering = offer;
+  answering.pending = true;
+  try {
+    await run();
+  } finally {
+    answering.pending = false;
+  }
+}
+async function cancelRemaining() {
+  try {
+    await api("/api/export/forget", {});
+    unfinished = [];
+    withdrawOffer();
+  } catch (e) {
+    couldNot("cancel remaining saves", e);
+  }
 }
 
 // ---------- Matching the film base across a roll ----------
@@ -1888,6 +1929,7 @@ async function followBatch() {
     batch = await ask("/api/export/status");
   } catch (e) {
     batch = null;
+    stopRequest = null;
     updateSaveButton();
     couldNot("get save progress", e);
     return;
@@ -1912,6 +1954,9 @@ async function followBatch() {
   }
   const finished = batch;
   batch = null;
+  stopRequest = null;
+  // Retire Stop before a tap during the folder refresh could start another save.
+  if (finished.task === "save") updateSaveButton();
   // A save or a roll's base changes how frames look, and frames asked for meanwhile waited.
   refreshThumbs();
   // A sharper part put off for the save can come now.
@@ -1932,16 +1977,15 @@ async function followBatch() {
     return;
   }
   await loadFiles();
-  // Where DNGs leave through the shell, the frames stay selected: Export… is the next step.
+  // Where DNGs leave through the shell, the frames stay selected: Share… is the next step.
   if (finished.done === finished.total && !shellCan.export) selected.clear();
   showSelection();
   lastPath = finished.last_path;
   const reveal = !!(shell && lastPath);
   // Stopped for now, not by the user: the rest is still wanted.
-  if (finished.canceled && offerRest(batchSummary(finished), "Save the rest", reveal)) return;
-  // Like any message, a save's result fades unless it has problems to read. Where its button
-  // is the way out for the DNG, it waits to be used or put away.
-  status(batchSummary(finished), { reveal, stay: reveal && !!shellCan.export });
+  if (finished.canceled && offerRest(finished.issues, reveal)) return;
+  // Confirmations fade on every device. Issues stay visible with their details.
+  status(batchSummary(finished), { reveal });
   if (reveal && shellCan.sharesSaves && !finished.canceled && !finished.issues.length) toShell("reveal", { path: lastPath, from: placeOf($("export")), unasked: true });
 }
 
@@ -2967,8 +3011,7 @@ for (const id of ["choose-folder", "start-open"]) $(id).addEventListener("click"
 loadFiles().then(() => {
   // A folder opens on its first frame: an empty stage only asks for a tap that's always the same.
   if (!current && !opening && frames.length) open(frames[0].name);
-  const left = unfinished.length;
-  offerRest(`Saving stopped with ${plural(left, "frame")} left`, left > 1 ? "Save them" : "Save it");
+  offerRest();
 }).catch((e) => { $("message").textContent = `Could not list files: ${e.message}`; }).finally(() => toShell("ready"));
 // Reloaded while saving: pick the progress back up.
 ask("/api/export/status").then((s) => { if (s.running) { batch = s; updateSaveButton(); followBatch(); } }).catch(() => {});

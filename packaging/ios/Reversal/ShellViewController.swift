@@ -90,7 +90,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         ) { [weak self] _ in
             guard let self, self.busy, ProcessInfo.processInfo.thermalState == .critical else { return }
             self.stopForNow()
-            self.tell("Saving paused", "This \(deviceName) is too hot to go on. Save the rest when it has cooled.")
+            self.tell("Saving paused", "This \(deviceName) is too hot to go on. Resume when it has cooled.")
         }
     }
 
@@ -247,7 +247,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         case "reveal":
             buttonPlace = Self.place(body["from"])
             // A save that ends shares by itself only with the page in view: not over the start
-            // screen or a question. Its message keeps Export… for when they're put away.
+            // screen or a question. The toolbar can share the saved DNGs later.
             let unasked = body["unasked"] as? Bool ?? false
             savedDngs { [weak self] dngs in
                 guard let self, !unasked || self.presentedViewController == nil else { return }

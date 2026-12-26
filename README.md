@@ -66,7 +66,7 @@ It shows the same controls as on the Mac, laid out for the screen: on a phone, t
 - **Choose raw photos** from the photo library. Only raw photos come along, because a JPEG or HEIC of a negative has lost what the conversion measures.
 - **Open raw files** in Reversal from another app.
 
-After a save, the share button hands the DNGs to Photos, Files or another app. From iOS 26, a save can go on while the app is off screen as well. The start screen lists the rolls in the app with their size, to rename, export or delete.
+After a save, the share button hands the DNGs to Photos, Files or another app. From iOS 26, a save can go on while the app is off screen as well. The start screen lists each roll and its size. You can rename a roll, share its DNGs or delete it.
 
 The app is free and listed on the [App Store as Reversal Pro](https://apps.apple.com/app/id6833421903).
 
@@ -86,7 +86,7 @@ Choose a folder of scans. DNGs are saved to a `positives` folder inside it.
 
 ## Working through a roll
 
-The controls work the same on every device. Each frame remembers its settings as you change them. Select several frames to save them together, each with its own settings; frames you haven't touched get the automatic conversion. Copy to selected gives the selected frames the open frame's tone and color, and leaves their crop, straightening and setup alone. If a save is cut short, Reversal offers the frames it didn't reach when the folder is next open.
+The controls work the same on every device. Each frame remembers its settings as you change them. Select several frames to save them together, each with its own settings; frames you haven't touched get the automatic conversion. Copy to selected gives the selected frames the open frame's tone and color, and leaves their crop, straightening and setup alone. If a save is interrupted, choose **Resume** to save the remaining frames or **Cancel** to clear the queue. Dismissing the message keeps the queue for the next time you open the roll, unless you start another save.
 
 Hold the image to see the positive with your Setup and crop, before any Develop adjustments. Release to return to your edits. Hold the **Original negative** button or N to see the scan with the same framing.
 

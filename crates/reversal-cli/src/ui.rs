@@ -34,7 +34,7 @@
 //!                                          its color too if `color`; their crop, straightening
 //!                                          and turns stay, and no scan is decoded
 //! POST /api/export   {files}               save DNGs in the background, each with its own settings
-//! GET  /api/export/status                  progress of that
+//! GET  /api/export/status                  progress, including how many frames are still queued
 //! POST /api/positives {files}              where the DNGs of those frames are, for the ones
 //!                                          that have one
 //! POST /api/export/cancel {later}          frames not started yet don't start; with `later`
@@ -725,12 +725,20 @@ impl State {
                 let job: CancelJob = read_body(req)?;
                 self.batch.cancel();
                 if !job.later {
-                    self.folder.saving_forgotten();
+                    if let Err(error) = self.folder.saving_forgotten() {
+                        self.batch.report_stop_error(error);
+                    }
                 }
                 Ok(json_resp(200, &self.batch.status()))
             }
             (Method::Post, "/api/export/forget") => {
-                self.folder.saving_forgotten();
+                // A late Cancel must never remove a new save's recovery list.
+                if self.batch.is_running() {
+                    return Err((409, "another task is still running".to_string()));
+                }
+                self.folder
+                    .saving_forgotten()
+                    .map_err(|e| (500, e.to_string()))?;
                 Ok(json_resp(200, &json!({})))
             }
             _ => Err((404, format!("not found: {path}"))),
@@ -1392,6 +1400,16 @@ mod tests {
         engine.state.folder.saving_starts(&left);
         assert_eq!(post(&mut engine, "/api/export/forget", "{}"), 200);
         assert_eq!(unfinished(&mut engine), json!([]));
+        // A Stop still stops work when its recovery list can't be cleared.
+        let blocked = dir.join("positives/.reversal-saving.json");
+        std::fs::create_dir(&blocked).unwrap();
+        assert_eq!(post(&mut engine, "/api/export/cancel", "{}"), 200);
+        assert!(engine.state.batch.status()["issues"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Could not clear"));
+        assert_eq!(post(&mut engine, "/api/export/forget", "{}"), 500);
+        std::fs::remove_dir(blocked).unwrap();
         // A save that gets through its frames leaves no list, also when every frame fails:
         // these aren't raw files.
         assert_eq!(post(&mut engine, "/api/export", both), 200);
@@ -1619,6 +1637,9 @@ mod tests {
             scan_recording(&dir.join(file), a_shot());
         }
         let (server, mut state, port) = bind(dir.clone(), 0).unwrap();
+        if script == "interrupted" {
+            state.folder.saving_starts(&["b.dng".to_string()]);
+        }
         let server = Arc::new(server);
         let serving = server.clone();
         let thread = std::thread::spawn(move || state.run(&serving));
@@ -1644,6 +1665,24 @@ mod tests {
     #[test]
     fn drawing_and_adjusting_a_sample_waits_for_confirmation() {
         let dir = run_page_test("areas");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_offers_stop_only_while_frames_are_queued() {
+        let dir = run_page_test("progress");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_interrupted_save_can_be_hidden_resumed_or_canceled() {
+        let dir = run_page_test("interrupted");
+        let folder = Folder::new(dir.clone());
+        assert!(!folder.output_path("a.dng").exists());
+        assert!(folder.output_path("b.dng").exists());
+        assert!(folder.listing().unfinished_save().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
