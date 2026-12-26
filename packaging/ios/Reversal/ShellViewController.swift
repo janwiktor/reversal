@@ -77,10 +77,11 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
 
     /// Stops the engine's work for now. The frames in progress finish, and the page or the
     /// next visit to this folder offers the rest.
-    private func stopForNow(then proceed: @escaping () -> Void = {}) {
+    private func stopForNow(then proceed: @escaping (Engine.Response) -> Void) {
         engine.request(
-            "POST", "/api/export/cancel", headers: Engine.json, body: Data(#"{"later":true}"#.utf8)
-        ) { _ in proceed() }
+            "POST", "/api/export/cancel", headers: Engine.json, body: Data(#"{"later":true}"#.utf8),
+            done: proceed
+        )
     }
 
     /// A device at its hottest slows everything down and may shut the app. A save is the one
@@ -90,8 +91,12 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self, self.busy, ProcessInfo.processInfo.thermalState == .critical else { return }
-            self.stopForNow()
-            self.tell("Saving paused", "This \(deviceName) is too hot to go on. Resume when it has cooled.")
+            self.stopForNow { [weak self] response in
+                // The last frames may already be running, with nothing left to resume.
+                guard let status = response.json, status["task"] as? String == "save",
+                      status["canceled"] as? Bool == true else { return }
+                self?.tell("Saving paused", "This \(deviceName) is too hot to go on. Resume when it has cooled.")
+            }
         }
     }
 
@@ -108,7 +113,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         watchUnlock()
         backgroundWork.onExpired = { [weak self] stopped in
             guard let self else { return stopped() }
-            self.stopForNow(then: stopped)
+            self.stopForNow { _ in stopped() }
         }
         // Scans that another app opened in Reversal come after the usual start.
         let then = { [weak self] in
@@ -246,7 +251,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
         let stopping = UIAlertController(title: "Stopping…", message: "Finishing the frames in progress", preferredStyle: .alert)
         top.present(stopping, animated: true) { [weak self] in
             // For now: the rest is offered when this folder is next open.
-            self?.stopForNow {
+            self?.stopForNow { _ in
                 self?.whenIdle { self?.putAway(stopping, then: proceed) }
             }
         }
