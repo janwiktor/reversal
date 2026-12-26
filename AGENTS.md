@@ -110,8 +110,8 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
   with (`packaging/macos/libraw.sh`).
 - The macOS jobs run on Intel runners, because GitHub is short of Apple Silicon ones. The apps are
   built for arm64 all the same, but nothing in CI runs on Apple Silicon, or starts the Mac app or its
-  engine. Intel runners have no Xcode 27, so go back to `macos-26` or later once the shortage ends,
-  or when CI needs a newer SDK.
+  engine. Intel runners have no Xcode 27, and GitHub is expected to drop them in 2027, so go back to
+  `macos-26` or later once the shortage ends, or when CI needs a newer SDK.
 - `packaging/macos/local-check.sh` is the check on Apple Silicon. It runs the same tests on the
   owner's Mac, builds the iOS app with the Xcode there, pushes the branch's last commit and marks it
   `macOS (local)` on GitHub. On a pull request whose last commit has the owner's mark, CI skips its
