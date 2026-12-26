@@ -1334,13 +1334,9 @@ async function open(name) {
     current.remembered = JSON.stringify(current.settings);
     attachHistory();
     syncControls();
-    // The film base icon remains available when a settings warning takes priority.
     if (data.invalidSettings) status(data.warning, { stay: true, source: open });
-    else if (data.warning && !developNotices.has(name)) {
-      current.developNotice = data.warning;
-      current.pendingBaseWarning = baseIsGuessed();
-      if (!noteProtected) status();
-    } else reportFrameBase();
+    else if (data.warning && !developNotices.has(name)) current.developNotice = data.warning;
+    reportFrameBase();
     await refresh();
     if (request !== openRequest) return;
     // Open, it has a positive to show in the list. Asked for after the image itself, which
@@ -1404,10 +1400,11 @@ baseWarning.addEventListener("click", showBaseWarning);
 function baseIsGuessed({ baseFound, settings } = current) {
   return !baseFound && !settings.hints.base && !settings.hints.base_rgb;
 }
-// Keep an outstanding offer to finish a save. The warning is still available in Setup.
+// Keep the warning with its frame until the message ahead of it clears.
 function reportFrameBase() {
-  if (noteProtected || noteSource === batchSummary) return;
-  if (baseIsGuessed() && tool !== "base" && !offer) showBaseWarning();
+  current.pendingBaseWarning = tool !== "base" && baseIsGuessed();
+  if (noteProtected || noteSource === batchSummary || offer) return;
+  if (current.pendingBaseWarning && !current.developNotice) showBaseWarning();
   else status();
 }
 
@@ -2353,7 +2350,7 @@ async function measureNow(changedHint) {
       Math.fround(adj().straighten) !== Math.fround(previous.adjust.straighten);
     finishSetup(true);
     if (followBase) draft = baseToAdjust();
-    if (warnBase && tool !== "base" && !offer) showBaseWarning();
+    if (warnBase && tool !== "base") reportFrameBase();
     else if (checkBase && !onAreas()) {
       status("Check film base after straightening", {
         action: { label: $("show-areas").textContent, run: showAreas },
