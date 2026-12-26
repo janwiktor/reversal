@@ -54,8 +54,10 @@ dismissNote();
 check(words() === "Film base matched across 3 frames", "Another message lost the match result");
 dismissNote();
 await open("a.dng");
-check(pressed("base-matched") && !shownBase() && !hints().base && settingsKey(hints().base_rgb) === settingsKey(matched),
-  "Custom took precedence over the match");
+check(pressed("base-matched") && !shownBase() && !hints().base, "Custom took precedence over the match");
+// Dividing out the exposure gain and multiplying it back can round a channel by one f32 step.
+check(matched.every((v, i) => Math.abs(hints().base_rgb[i] - v) <= v * 2 ** -23),
+  "Roll did not use the selected reference");
 check(adj().exposure === 15, "Match lost adjustments");
 $("base-draw").click();
 check(sameRect(draft, left), "Custom rectangle lost");
