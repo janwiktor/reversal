@@ -54,8 +54,18 @@ $("note").style.removeProperty("--hit");
 $("messages").style.width = "296px";
 status("Could not save " + "LongName".repeat(12) + ".dng\nFailed");
 endMotion($("note"), "size", true);
-check($("note").scrollWidth <= $("note").clientWidth && box("note-last").bottom === box("note-details").bottom,
-  "A long filename pushed Details out of the message");
+check($("note").scrollWidth <= $("note").clientWidth, "A long filename overflowed the message");
+
+// Give the filename room to finish on the first line, leaving Details on its own.
+$("messages").style.width = "";
+status("Saved Frame-04-positive.dng\nWarning");
+endMotion($("note"), "size", true);
+$("messages").style.width = Math.ceil(box("note-words").width + 30) + "px";
+const link = document.createRange();
+link.selectNodeContents($("note-details"));
+check(box("note-words").bottom <= box("note-details").top &&
+  Math.abs(link.getBoundingClientRect().left - box("note-text").left) < 1,
+  "Details should wrap independently and start flush with the message");
 $("messages").style.width = "";
 dismissNote();
 
@@ -75,8 +85,6 @@ check(getComputedStyle(details).textDecorationLine === "underline" && details.ge
   "Details should start as a collapsed, underlined link");
 for (const width of [320, 390, 440]) {
   $("messages").style.width = `${width - 24}px`;
-  check(Math.abs(box("note-last").bottom - box("note-details").bottom) < 1,
-    "Details wrapped alone at " + width + "px");
   check(box("note-details").right < box("note-cancel").left && box("note-cancel").top === box("note-action").top &&
     $("note").scrollWidth <= $("note").clientWidth, "Details crowded the decision at " + width + "px");
 }

@@ -308,11 +308,7 @@ function status(text = "", options = {}) {
   showNote(() => {
     // A message that stays needs reading, so it interrupts; a confirmation waits its turn.
     $("note").setAttribute("role", stays ? "alert" : "status");
-    // Carry the last word onto the next line with Details.
-    const split = rest.length ? head.lastIndexOf(" ") + 1 : head.length;
-    const last = head.slice(split);
-    $("note-words").textContent = head.slice(0, split);
-    $("note-last").textContent = last && !/[.!?…]$/.test(last) ? last + "." : last;
+    $("note-words").textContent = rest.length && !/[.!?…]$/.test(head) ? head + "." : head;
     $("note-more").textContent = rest.join("\n");
     showDetails(false);
     $("note-details").hidden = !rest.length;
