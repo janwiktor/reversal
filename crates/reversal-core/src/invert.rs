@@ -1446,9 +1446,17 @@ pub fn roll_bases(frames: &[FrameBase], voters: &[bool]) -> Option<Vec<[f32; 3]>
     Some(gains.iter().map(|g| base.map(|v| v * g)).collect())
 }
 
-/// Whether a frame's own base is further from its roll's than one roll's frames should be.
+/// The largest signed channel difference from the exposure-adjusted match, if
+/// outside the tolerance. A positive fraction means the frame reads higher.
+pub fn roll_difference(frame_base: [f32; 3], roll: [f32; 3]) -> Option<(usize, f32)> {
+    (0..3)
+        .map(|c| (c, frame_base[c] / roll[c].max(1e-6) - 1.0))
+        .filter(|(_, delta)| delta.abs() > ROLL_BASE_TOLERANCE)
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+}
+
 pub fn differs_from_roll(frame_base: [f32; 3], roll: [f32; 3]) -> bool {
-    (0..3).any(|c| (frame_base[c] / roll[c].max(1e-6) - 1.0).abs() > ROLL_BASE_TOLERANCE)
+    roll_difference(frame_base, roll).is_some()
 }
 
 /// Scene-linear positive for one pixel of linear camera RGB, before saturation. Black and white
@@ -2897,6 +2905,8 @@ mod tests {
         let roll = [0.3, 0.4, 0.25];
         assert!(!differs_from_roll([0.306, 0.396, 0.252], roll));
         assert!(differs_from_roll([0.3, 0.45, 0.25], roll));
+        assert_eq!(roll_difference([0.3, 0.45, 0.125], roll), Some((2, -0.5)));
+        assert_eq!(roll_difference([0.45, 0.39, 0.25], roll).unwrap().0, 0);
     }
 
     #[test]

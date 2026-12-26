@@ -1950,10 +1950,10 @@ async function cancelRemaining() {
 // ---------- Matching the film base across a roll ----------
 // Three steps, because this reaches past the frame on screen: say what will happen, read every
 // frame without changing anything, then let the user choose which readings count.
-let roll = null;  // { step, files, readings, issues, ticked, voted }
+let roll = null;  // { step, files, readings, ticked, vote }
 const ROLL_TASKS = { reading: "roll-read", applying: "roll" };
 const changingRoll = (job) => job?.task === "roll";
-const SOURCE = { picked: "Custom", detected: "Detected", unsure: "No clear film" };
+const SOURCE = { picked: "Custom", detected: "Detected", unsure: "Estimated" };
 
 function rollFrames() {
   return selected.size ? selectedNames() : frames.map((f) => f.name);
@@ -1991,91 +1991,110 @@ function rollButtons(cancel, go, enabled = true) {
 
 function showRollFlow() {
   const body = $("roll-body");
-  const count = roll.files?.length ?? 0;
   if (roll.step === "intro") {
+    const count = roll.files.length;
+    if (count < 2) {
+      body.innerHTML = frames.length < 2 ? "<p>Open a roll with at least two frames.</p>"
+        : "<p>Select at least two frames. Clear the selection to use the entire roll.</p>";
+      rollButtons("Close", null);
+      return;
+    }
     const frameWord = plural(count, "frame");
-    const scope = count < frames.length ? `the selected ${frameWord}` : `all ${frameWord}`;
-    body.innerHTML = `<p>Give every frame the same film base, taken from several frames. Use it for a consistent roll, or when some scans show no clear film edge.</p>
-      <p>Reversal first measures the film base on <b></b>, without changing them. Then you choose which results to use, and apply.</p>
+    const scope = count < frames.length ? `the ${count} selected frames` : `all ${frameWord}`;
+    body.innerHTML = `<p>Reversal will measure the film base on <b>${scope}</b>. You can choose which readings to use for the match in the following step.</p>
       <p>Measured areas and Develop settings will stay unchanged.</p>`;
-    body.querySelector("b").textContent = scope;
-    if (count < 2) body.insertAdjacentHTML("beforeend", `<p class="warn">Select at least two frames, or none to use the whole folder.</p>`);
-    rollButtons("Cancel", `Measure ${frameWord}`, count >= 2);
-  } else if (roll.step === "reading" || roll.step === "applying") {
+    rollButtons("Cancel", `Measure ${frameWord}`);
+  } else if (roll.step === "review") {
+    showRollReview();
+  } else {
     body.innerHTML = `<p id="roll-progress" role="status"></p><div class="progress"><div></div></div>`;
     showRollProgress();
     rollButtons("Stop", null);
-  } else {
-    showRollReview();
   }
+  // Each step takes away the control that had focus. Keep the keyboard and VoiceOver in the dialog.
+  if ($("roll-flow").open) $("roll-title").focus();
 }
 
 function showRollProgress() {
   const progress = $("roll-progress");
   if (!progress || !batch) return;
-  const verb = roll.step === "reading" ? "Measuring the film base on frame" : "Applying the film base to frame";
-  const words = `${verb} ${frameInWork(batch)} of ${batch.total}…`;
+  const verb = { reading: "Measuring film base", applying: "Applying film base" };
+  const words = `${verb[roll.step]}… ${frameInWork(batch)}/${batch.total}`;
   if (progress.textContent !== words) progress.textContent = words;
   progress.nextElementSibling.firstElementChild.style.width = `${shareDone(batch)}%`;
 }
 
 function showRollReview() {
-  const body = $("roll-body");
-  const scroll = body.querySelector("#roll-table")?.scrollTop ?? 0;
-  const noClear = roll.readings.every((r) => r.source === "unsure");
-  body.innerHTML = `<p>${noClear
-      ? `<span class="warn">No clear film detected on any frame.</span> Selected frames set the film base from their thinnest film. Deselect any from other film, or cancel and set a custom film base on a frame that shows clear film.`
-      : `Selected frames set the film base for all ${plural(roll.readings.length, "frame")}. Deselect any that look wrong.`}</p>
-    <div id="roll-table"></div><div id="roll-result"></div>`;
-  const table = body.querySelector("#roll-table");
-  roll.readings.forEach((r) => {
-    const row = document.createElement("label");
+  $("roll-body").innerHTML = `<p>Select frames to use as references. All ${plural(roll.readings.length, "frame")} will use the matched film base.</p>
+    <p class="warn" id="roll-warning" hidden></p>
+    <div id="roll-table"></div><div id="roll-result" role="status"></div>`;
+  const table = $("roll-table");
+  for (const r of roll.readings) {
+    const row = document.createElement("div");
     row.className = "roll-row";
-    const box = document.createElement("input");
-    box.type = "checkbox";
+    row.innerHTML = `<label><input type="checkbox"><span class="name"></span></label><span class="note"></span>
+      <button type="button" class="note warn" hidden></button><p hidden></p>`;
+    const box = row.querySelector("input");
     box.checked = roll.ticked.has(r.file);
     box.addEventListener("change", () => {
       box.checked ? roll.ticked.add(r.file) : roll.ticked.delete(r.file);
       voteRoll();
     });
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = r.file;
-    const note = document.createElement("span");
-    const differs = roll.voted?.differs[r.file];
-    note.className = `note${r.source === "unsure" || differs ? " warn" : ""}`;
-    note.textContent = differs ? `${SOURCE[r.source]}, differs` : SOURCE[r.source];
-    if (differs) note.title = "This film base differs from the rest of the roll. It may be misdetected, or from different film.";
-    row.append(box, name, note);
+    row.querySelector(".name").textContent = r.file;
+    const source = row.querySelector(".note");
+    source.textContent = SOURCE[r.source];
+    source.classList.toggle("warn", r.source === "unsure");
+    const more = row.querySelector("button"), detail = row.querySelector("p");
+    more.addEventListener("click", () => {
+      detail.hidden = !detail.hidden;
+      expand(more, !detail.hidden);
+    });
     table.append(row);
-  });
-  table.scrollTop = scroll;
-  const result = body.querySelector("#roll-result");
-  const voters = roll.ticked.size;
-  if (roll.voted?.bases && voters) {
-    result.textContent = `Film base from ${plural(voters, "frame")}.`;
-  } else {
-    result.textContent = "Select at least one frame.";
   }
-  rollButtons("Cancel", `Apply to ${plural(roll.readings.length, "frame")}`, voters > 0);
 }
 
-// What the selected frames count for.
+// A channel difference compares readings at the same exposure. Keep the
+// explanation separate from the checkbox so tapping it never changes the vote.
+function showRollDifference(row, difference) {
+  const source = row.querySelector(".note"), more = row.querySelector("button"), detail = row.querySelector("p");
+  source.hidden = !!difference;
+  more.hidden = !difference;
+  detail.hidden = true;
+  expand(more, false);
+  if (!difference) return;
+  const [channel, delta] = difference;
+  const color = ["Red", "Green", "Blue"][channel];
+  const percent = Math.round(Math.abs(delta) * 100);
+  more.textContent = `${source.textContent} · ${color} ${delta > 0 ? "+" : "−"}${percent}%`;
+  detail.textContent = `The ${color.toLowerCase()} reading is ${percent}% ${delta > 0 ? "above" : "below"} the roll film base. Check that this frame belongs to the same roll.`;
+}
+
 const rollVote = (review) => ({ readings: review.readings, voters: review.readings.map((r) => review.ticked.has(r.file)) });
 
-// The roll's base and what strays from it come from the engine, like every other measurement.
 async function voteRoll() {
   const review = roll;
   const vote = rollVote(review);
   review.vote = vote;
-  if (!review.ticked.size) { review.voted = null; showRollReview(); return; }
+  const count = review.ticked.size;
+  const clear = review.readings.filter((r) => r.source !== "unsure");
+  const estimate = count && !clear.some((r) => review.ticked.has(r.file));
+  const warning = $("roll-warning");
+  warning.hidden = !estimate;
+  warning.textContent = clear.length ? "Only estimated readings selected. Include a detected or custom film base for a more reliable match."
+    : "No film base detected on any frame. Reversal will estimate it from the selected frames.";
+  const apply = `${estimate ? "Apply estimate" : "Apply"} to ${plural(review.readings.length, "frame")}`;
   // Applying waits for the answer: a late one must not touch a match under way.
-  $("roll-go").disabled = true;
+  rollButtons("Cancel", apply, false);
+  $("roll-result").textContent = count ? `Based on ${plural(count, "frame")}` : "Select at least one frame.";
+  const rows = [...$("roll-table").children];
+  // With only estimates checked, what strayed from the last match says nothing.
+  if (!count || estimate) rows.forEach((row) => showRollDifference(row, null));
+  if (!count) return;
   try {
-    const { bases, differs } = await ask("/api/roll/vote", vote);
+    const { differences } = await ask("/api/roll/vote", vote);
     if (roll?.vote !== vote) return;
-    review.voted = { bases, differs: Object.fromEntries(review.readings.map((r, i) => [r.file, differs[i]])) };
-    showRollReview();
+    rows.forEach((row, i) => showRollDifference(row, differences[i]));
+    rollButtons("Cancel", apply);
   } catch (e) {
     if (roll?.vote === vote) rollFailed(e);
   }
@@ -2184,7 +2203,7 @@ async function rollReadingsDone(finished) {
   readings.sort((a, b) => order.indexOf(a.file) - order.indexOf(b.file));
   const clear = readings.filter((r) => r.source !== "unsure");
   roll ??= {};
-  Object.assign(roll, { step: "review", readings, ticked: new Set((clear.length ? clear : readings).map((r) => r.file)), voted: null });
+  Object.assign(roll, { step: "review", readings, ticked: new Set((clear.length ? clear : readings).map((r) => r.file)) });
   showRollDialog();
   voteRoll();
 }
