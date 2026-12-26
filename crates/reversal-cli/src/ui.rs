@@ -1150,14 +1150,17 @@ impl State {
                 files,
                 1,
                 move |file| {
-                    let frame = folder.prepare_roll_frame(file, base_of[file])?;
+                    let (frame, warning) = folder.prepare_roll_frame(file, base_of[file])?;
                     lock(&collected).push(frame);
-                    Ok(Done::default())
+                    Ok(Done {
+                        warning: warning.map(|w| w.message().to_string()),
+                        ..Done::default()
+                    })
                 },
                 move || {
                     let frames = std::mem::take(&mut *lock(&prepared));
                     if frames.len() < total {
-                        return Some("Could not read every frame, so nothing changed".to_string());
+                        return None; // The failed frames already carry their reasons.
                     }
                     apply_folder.apply_roll_base(&frames).err()
                 },
@@ -1797,8 +1800,13 @@ mod tests {
         for file in ["a.dng", "b.dng"] {
             scan_recording(&dir.join(file), a_shot());
         }
+        if script.starts_with("roll") {
+            scan_recording(&dir.join("c.dng"), a_shot());
+        }
         let (server, mut state, port) = bind(dir.clone(), 0).unwrap();
-        if script == "copy" {
+        if script == "roll-refused" {
+            std::fs::create_dir_all(state.folder.sidecar("b.dng")).unwrap();
+        } else if script == "copy" {
             scan_recording(&dir.join("c.dng"), a_shot());
         } else if script == "interrupted" {
             state.folder.saving_starts(&["b.dng".to_string()]);
@@ -1915,6 +1923,53 @@ mod tests {
         assert!(!folder.output_path("a.dng").exists());
         assert!(folder.output_path("b.dng").exists());
         assert!(folder.listing().unwrap().unfinished_save().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_match_that_cannot_read_a_frames_settings_changes_no_frame() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+
+        let dir = std::env::temp_dir().join(format!("reversal-roll-skip-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let files = ["a.dng", "b.dng", "c.dng"];
+        for file in files {
+            scan_recording(&dir.join(file), a_shot());
+        }
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        let state = &mut engine.state;
+        let read = |file: &&str| state.folder.read_roll_base(file).unwrap();
+        let readings: Vec<_> = files.iter().map(read).collect();
+        let mut finished = |readings: &[RollReading]| {
+            state
+                .apply_roll(RollVote {
+                    readings: readings.to_vec(),
+                    voters: vec![true; readings.len()],
+                })
+                .unwrap();
+            while state.batch.is_running() {
+                std::thread::yield_now();
+            }
+            state.batch.status()
+        };
+        let folder = Folder::new(dir.clone());
+        let sidecar = folder.sidecar("b.dng");
+        std::fs::create_dir_all(&sidecar).unwrap();
+        let status = finished(&readings);
+        assert_eq!(status["failed"], 1);
+        assert_eq!(status["issues"].as_array().unwrap().len(), 1);
+        assert_eq!(status["issues"][0]["file"], "b.dng");
+        assert!(!folder.sidecar("a.dng").exists() && !folder.sidecar("c.dng").exists());
+        std::fs::remove_dir(&sidecar).unwrap();
+        assert_eq!(finished(&readings)["issues"], json!([]));
+        assert!(files.iter().all(|file| folder.sidecar(file).is_file()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refused_match_leaves_the_settings_on_disk() {
+        let dir = run_page_test("roll-refused");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

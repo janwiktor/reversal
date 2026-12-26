@@ -173,10 +173,13 @@ impl Batch {
         }
     }
 
-    /// Frames being worked on finish; the rest don't start.
+    /// Frames being worked on finish; the rest don't start. A save has written each frame it
+    /// finished, so stopping it on the last one stops nothing. Other tasks only write in their
+    /// last step, which can still be called off while any frame is at work.
     pub fn cancel(&self) {
         let mut progress = lock(&self.0);
-        progress.canceled |= !progress.queue.is_empty();
+        let to_write = progress.task != "save" && !progress.active.is_empty();
+        progress.canceled |= to_write || !progress.queue.is_empty();
         progress.queue.clear();
     }
 
@@ -320,6 +323,32 @@ mod tests {
         let status = wait(&batch);
         assert_eq!(status["done"], 2);
         assert_eq!(status["canceled"], false);
+    }
+
+    #[test]
+    fn cancel_on_the_last_frame_calls_off_the_last_step_but_not_a_save() {
+        for (task, stopped) in [("roll", true), ("save", false)] {
+            let batch = Batch::default();
+            let (release, gate) = mpsc::channel::<()>();
+            let gate = Mutex::new(gate);
+            let (wrote, written) = mpsc::channel();
+            let work = move |_: &str| {
+                gate.lock().unwrap().recv().unwrap();
+                Ok(Done::default())
+            };
+            let last = move || {
+                wrote.send(()).unwrap();
+                None
+            };
+            batch.start_then(task, names(1), 1, work, last).unwrap();
+            while batch.status()["active"].as_array().unwrap().is_empty() {
+                std::thread::yield_now();
+            }
+            batch.cancel();
+            release.send(()).unwrap();
+            assert_eq!(wait(&batch)["canceled"], stopped, "{task}");
+            assert_eq!(written.try_recv().is_err(), stopped, "{task}");
+        }
     }
 
     #[test]
