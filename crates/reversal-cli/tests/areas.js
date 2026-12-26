@@ -97,9 +97,12 @@ check(draft.x0 > moved.x0 && draft.x1 === moved.x1, "Focused edge did not move a
 check(latestMeasure === measurement && settingsKey(current.settings) === initial, "Draft changed the conversion");
 await save([current.file]);
 check(!batch && tool === "area", "Save bypassed confirmation");
+check($("note-words").textContent === "Choose Done or Cancel before saving", "Missing sample decision");
 const accepted = draft;
 key("Enter");
 await lastMeasure;
+endMotion($("note"), "fade", true);
+check($("note").hidden, "Accepting the area left a prompt or confirmation");
 check(!tool && sameRect(accepted, hints().analysis), "Enter lost the adjustment");
 check(sameRect(adj().crop, current.settings.estimate.area), "Measured crop did not follow confirmation");
 await start("area");
@@ -109,6 +112,44 @@ $("tool-cancel").click();
 check(sameRect(hints().analysis, accepted), "Cancel changed the sample");
 undo();
 check(settingsKey(current.settings) === initial, "Adjusting the sample took more than one undo");
+
+// Only a custom film base needs a reminder when the picture turns under it.
+const straighten = async (angle) => {
+  straightenMoved(angle);
+  await measureStraightened();
+  endMotion($("note"), "fade", true);
+};
+for (const customArea of [false, true]) {
+  if (customArea) await setHint("analysis", accepted);
+  dismissNote();
+  await straighten(1);
+  check($("note").hidden, "Straightening without a custom base left a confirmation");
+  undo();
+  if (customArea) undo();
+}
+
+// A slow measurement keeps progress until it ends. Undo cancels it immediately,
+// and even a late reply cannot bring back the message.
+const fetchMeasurement = window.fetch;
+let reply;
+window.fetch = (url, options) => url === "/api/estimate"
+  ? new Promise((resolve) => { reply = () => resolve(Response.json({
+      estimate: current.settings.estimate, baseFound: current.baseFound, filmDetected: current.filmDetected,
+    })); })
+  : fetchMeasurement(url, options);
+for (const cancel of [false, true]) {
+  straightenMoved(2);
+  const pending = measureStraightened();
+  check($("note").hidden, "Progress flashed on a quick measurement");
+  await waitFor(() => !$("note").hidden && $("note-words").textContent === "Measuring…");
+  if (cancel) undo();
+  reply();
+  await pending;
+  endMotion($("note"), "fade", true);
+  check($("note").hidden, "Stale progress after measuring");
+  if (!cancel) undo();
+}
+window.fetch = fetchMeasurement;
 
 // Supply a known patch and a failed detection independently of the tiny test scan.
 const found = current.baseFound, originalBase = current.settings.estimate.base_area;
@@ -149,6 +190,8 @@ check(sameRect(draft, strip), "Orientation changed scan coordinates");
 $("tool-done").click();
 await lastMeasure;
 check(!tool && sameRect(hints().base, strip), "Done lost the film base");
+endMotion($("note"), "fade", true);
+check($("note").hidden, "Custom film base left a confirmation");
 await start("base");
 check(sameRect(draft, strip), "Custom did not reopen the film base");
 key("ArrowUp");
@@ -160,12 +203,43 @@ const stroke = (name) => getComputedStyle($("overlay").querySelector("rect." + n
 for (const name of ["crop", "area", "base"]) check(stroke(name).strokeDasharray !== "none", name + " is solid");
 check(stroke("area").strokeDashoffset !== stroke("crop").strokeDashoffset, "Coincident outlines hide each other");
 
+// An unchanged angle needs no check. A drag gives one reminder on release.
+dismissNote();
+await straighten(adj().straighten);
+check($("note").hidden, "Same angle asked to check the film base");
+await start("crop");
+key("ArrowRight");
+const cropDraft = draft;
+const range = $("straighten");
+pointer("pointerdown", 0.5, 0.5, range);
+straightenMoved(1);
+straightenMoved(2);
+check(!noteAction, "Reminder appeared during a drag");
+pointer("pointerup", 0.5, 0.5, range);
+await lastMeasure;
+check(tool === "crop" && $("note").getAttribute("role") === "status" &&
+  $("note-words").textContent === "Check film base after straightening" &&
+  !$("note-action").hidden && $("note-action").textContent === "Show areas", "Missing film base reminder");
+$("note-action").click();
+check(tool === "show" && sameRect(adj().crop, cropDraft) && !noteAction, "Show areas lost the open crop");
+await straighten(3);
+$("base-draw").click();
+check(!noteAction && tool === "base", "Reminder could replace a new sample draft");
+key("Escape");
+await straighten(4);
+undo();
+check(!noteAction, "Undo left a stale reminder");
+
 // A late Detect result can seed the editor, but must never replace a new drawing.
 const fetchScan = window.fetch;
 window.fetch = (url, options) => url === "/api/estimate"
   ? Promise.resolve(Response.json({ estimate: { ...current.settings.estimate, base_area: patch },
       baseFound: true, filmDetected: current.filmDetected }))
   : fetchScan(url, options);
+await setHint("base", null);
+check($("note-words").textContent === "Film base detected", "Detect did not confirm a usable sample");
+undo();
+check(noteSource !== measure, "Undo left the Detect confirmation over a custom sample");
 for (const editFirst of [false, true]) {
   const detecting = setHint("base", null);
   $("base-draw").click();
@@ -173,10 +247,18 @@ for (const editFirst of [false, true]) {
   if (editFirst) draw(0.1, 0.1, 0.3, 0.8);
   const expected = editFirst ? draft : patch;
   await detecting;
+  check($("base-warning").hidden, "A detected patch showed a warning");
   check(sameRect(draft, expected), "Detect lost the starting patch or replaced a drawing");
   key("Escape");
   undo();
 }
+// An explicit sample drawn at the new angle supersedes the pending check.
+straightenMoved(5);
+const turning = measureStraightened();
+await setHint("base", { x0: 0.1, y0: 0.1, x1: 0.2, y1: 0.3 });
+await turning;
+check(!noteAction, "Asked to check a sample drawn after straightening");
+undo();
 window.fetch = fetchScan;
 
 // Exercise the touch layout in the desktop web view, including real hit testing.
@@ -235,3 +317,58 @@ for (const width of [320, 393, 430]) {
     page.elementFromPoint(angle.left + angle.width / 2, centerY) === page.getElementById("straighten-val"),
     "Straighten should show a standard value field above the track's right end at " + width + "px");
 }
+phone.remove();
+
+// The small test scan has no clear film. The warning must be visible without
+// scrolling a phone-height Setup panel, or opening Setup when it's tucked away.
+key("Escape");
+$("dock").style.maxHeight = "248px";
+const warned = () => !$("base-warning").hidden && box("base-warning").height > 0 &&
+  box("base-warning").top >= box("dock").top && box("base-warning").bottom <= box("dock").bottom;
+const warnedOverImage = () => !$("note").hidden &&
+  $("note-words").textContent === "No film base detected. Using estimated values";
+await open("b.dng");
+check(!current.baseFound && warned() && warnedOverImage(), "No visible warning on opening a scan without clear film");
+const icon = box("base-warning");
+const measuredTop = box("l-area").top;
+check(icon.right <= box("base-auto").left && icon.left >= box("base-label").right &&
+  hit(icon.right - 42, icon.top + 1) === $("base-warning"), "Warning target too small or overlaps Detect");
+$("note-dismiss").click();
+endMotion($("note"), "fade", true);
+check(warned() && !warnedOverImage(), "Dismissing the warning should leave its icon");
+$("base-warning").click();
+check(warnedOverImage() && $("note").getAttribute("role") === "alert", "Icon did not restore the warning");
+hints().base_rgb = [0.2, 0.3, 0.4];
+syncControls();
+endMotion($("note"), "fade", true);
+check($("base-warning").hidden && !warnedOverImage(), "A roll base left a warning about detection");
+check(box("l-area").top === measuredTop, "Warning shifted the controls");
+hints().base_rgb = null;
+syncControls();
+$("base-warning").click();
+await start("base");
+endMotion($("note"), "fade", true);
+check($("base-warning").hidden && !warnedOverImage(), "The warning covered the sample editor");
+key("Escape");
+check(warned(), "Cancel did not restore the warning icon");
+await start("base");
+draw(0.1, 0.1, 0.2, 0.8);
+$("tool-done").click();
+await lastMeasure;
+check(hints().base && $("base-warning").hidden, "Custom left a warning about detection");
+$("base-auto").click();
+await lastMeasure;
+check(!hints().base && warned() && warnedOverImage(), "Detect reported success on a guessed film base");
+undo();
+endMotion($("note"), "fade", true);
+check(hints().base && $("base-warning").hidden && !warnedOverImage(), "Undo left a stale warning");
+$("setup").style.display = "none";
+await open("a.dng");
+await open("b.dng");
+endMotion($("note"), "fade", true);
+check(!warnedOverImage(), "Opening a saved custom base warned about detection");
+$("base-auto").click();
+await lastMeasure;
+await open("a.dng");
+await open("b.dng");
+check(warnedOverImage(), "A hidden Setup panel swallowed the warning");

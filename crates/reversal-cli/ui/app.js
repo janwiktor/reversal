@@ -14,8 +14,8 @@ const FILMS = ["color", "bw"];
 const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 const DRAW_TOOLS = {
   crop: { name: "Crop", start: cropToAdjust, text: "Drag to set crop for DNG export" },
-  area: { name: "Measured area", start: measuredArea, hint: "analysis", text: "Measure the picture only. Avoid film edges and holes" },
-  base: { name: "Film base", start: baseToAdjust, hint: "base", text: "Choose clear, unexposed film away from holes and edge markings" },
+  area: { name: "Measured area", start: measuredArea, hint: "analysis", text: "Select image area only. Avoid film edges and sprocket holes" },
+  base: { name: "Film base", start: baseToAdjust, hint: "base", text: "Select clear, unexposed film away from sprocket holes and edge markings" },
 };
 
 let current = null;   // { file, settings }, and what the scan was read as
@@ -243,19 +243,21 @@ const READ_MS = 3500, READ_MS_PER_CHAR = 40, READ_FREE_CHARS = 40, READ_MAX_MS =
 // A click starts a dismissal that a second click, selecting a word, takes back.
 const DOUBLE_CLICK_MS = 400;
 let noteTimer = 0, dismissTimer = 0;
+let noteSource = null;  // the control or operation the message belongs to
 let noteAction = null;  // what the message's own button does
 // An interrupted save can be resumed or canceled. Dismissing its offer
 // hides it for this visit without changing the list kept in the folder.
 let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // `action` is { label, run }: one thing to do about the message, which closes it.
-function status(text = "", { stay = false, reveal = false, action = null } = {}) {
+function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null } = {}) {
   if (offer && !action?.offer) {
     // A confirmation that would fade isn't worth losing the offer for, and nothing but the
     // user puts the offer away. A message that needs reading takes its place for a while.
     if (!text) { if (!offerShown) showOffer(); return; }
     if (!stay && !text.includes("\n")) return;
   }
+  noteSource = source;
   offerShown = !!action?.offer;
   const [head, ...rest] = text.split("\n");
   clearTimeout(noteTimer);
@@ -280,7 +282,7 @@ function status(text = "", { stay = false, reveal = false, action = null } = {})
     // Without buttons, a message is its words alone.
     $("note").toggleAttribute("data-bare", !rest.length && !reveal && !action);
   });
-  if (!stays) fadeLater(Math.min(READ_MAX_MS, READ_MS + READ_MS_PER_CHAR * Math.max(0, head.length - READ_FREE_CHARS)));
+  if (!stays && !progress) fadeLater(Math.min(READ_MAX_MS, READ_MS + READ_MS_PER_CHAR * Math.max(0, head.length - READ_FREE_CHARS)));
 }
 // What failed needs reading, so it stays.
 const couldNot = (what, e) => status(`Could not ${what}: ${e.message}`, { stay: true });
@@ -1090,6 +1092,7 @@ function undo() {
   const history = pendingSetup ?? current.history;
   if (!history.past.length) { cancelSetup(); return; }
   const { before } = history.past.pop();
+  const wasGuess = baseIsGuessed();
   const live = current.settings;
   Object.assign(current, before);
   // A later adjustment can be undone while a film or angle change is pending.
@@ -1098,6 +1101,9 @@ function undo() {
     adj().straighten = live.adjust.straighten;
   }
   changed();
+  if (wasGuess !== baseIsGuessed()) reportFrameBase();
+  else if (noteSource === measure && !pendingSetup) status();
+  else if (noteAction === showAreas && live.adjust.straighten !== adj().straighten) status();
 }
 $("undo").addEventListener("click", undo);
 
@@ -1186,6 +1192,7 @@ async function open(name) {
   clearTimeout(straightenTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   negativeKept = false;
+  if (noteSource === measure) status();
   opening = name;
   current = null;  // no edits while nothing is open
   markCurrent(name);
@@ -1204,10 +1211,11 @@ async function open(name) {
     attachHistory();
     syncControls();
     await refresh();
+    if (request !== openRequest) return;
     // Open, it has a positive to show in the list. Asked for after the image itself, which
     // the engine then answers first.
     refreshThumb(name);
-    status();
+    reportFrameBase();
   } catch (e) {
     if (request === openRequest) $("message").textContent = `Could not open ${name}: ${e.message}`;
   } finally {
@@ -1249,12 +1257,29 @@ function paintSlider(range) {
   range.style.setProperty("--to", Math.max(at, origin));
 }
 
-// What could spoil this frame's conversion stays in view with the controls that fix it.
+const baseWarning = $("base-warning");
+function showBaseWarning() {
+  status($("base-warning-text").textContent, { stay: true, source: baseWarning });
+}
+baseWarning.addEventListener("click", showBaseWarning);
+
+function baseIsGuessed({ baseFound, settings } = current) {
+  return !baseFound && !settings.hints.base && !settings.hints.base_rgb;
+}
+// Keep an outstanding offer to finish a save. The warning is still available in Setup.
+function reportFrameBase() {
+  if (baseIsGuessed() && tool !== "base" && !offer) showBaseWarning();
+  else status();
+}
+
 function showSetupNote() {
-  const guessing = !current.baseFound && !hints().base && !hints().base_rgb;
-  const note = current.warning ?? (guessing ? "No clear film detected. Draw it with Custom, or take it from other frames with Match film base" : "");
-  $("setup-note").textContent = note;
-  $("setup-note").hidden = !note;
+  baseWarning.hidden = tool === "base" || !baseIsGuessed();
+  if (baseWarning.hidden) {
+    $("base-auto").removeAttribute("aria-describedby");
+    if (noteSource === baseWarning) status();
+  } else $("base-auto").setAttribute("aria-describedby", "base-warning-text");
+  $("setup-note").textContent = current.warning ?? "";
+  $("setup-note").hidden = !current.warning;
 }
 
 let syncedFrame = null;  // the frame the controls last showed
@@ -1396,9 +1421,7 @@ function straightenMoved(angle) {
 }
 async function measureStraightened() {
   if (!straightenUnmeasured || !current) return;
-  // A custom area keeps its place on the scan while the picture turns under it.
-  const custom = hints().base || hints().analysis;
-  return measure(custom ? "Colors measured again. Check custom areas in Show areas" : "Colors measured again for the new angle");
+  return measure();
 }
 // Saved settings must hold what was measured for their angle, so saving and leaving wait for it.
 async function measureSettled() {
@@ -1522,10 +1545,14 @@ for (const name of Object.keys(DRAW_TOOLS)) {
     setTool(name);
   });
 }
-$("show-areas").addEventListener("click", () => {
+function showAreas() {
   if (!current) return;
   applyOpenCrop();
-  setTool(tool === "show" ? null : "show");
+  setTool("show");
+}
+$("show-areas").addEventListener("click", () => {
+  if (tool === "show") setTool(null);
+  else showAreas();
 });
 $("area-auto").addEventListener("click", () => {
   finishDrawing();
@@ -1534,6 +1561,7 @@ $("area-auto").addEventListener("click", () => {
 $("base-auto").addEventListener("click", () => {
   finishDrawing();
   if (current && (hints().base || hints().base_rgb)) setHint("base", null);
+  else if (current && baseIsGuessed()) showBaseWarning();
 });
 $("base-roll").addEventListener("click", openRollFlow);
 for (const film of FILMS) $(`film-${film}`).addEventListener("click", () => setFilm(film));
@@ -1680,7 +1708,7 @@ async function save(files) {
   // A sample changes the conversion. Give the user a chance to confirm it before
   // writing this frame with the previous measurement.
   if (sampleChanged() && files.includes(current.file)) {
-    status("Choose Done or Cancel before saving this frame", { stay: !!offer });
+    status("Choose Done or Cancel before saving", { stay: !!offer, source: sampleChanged });
     return;
   }
   try {
@@ -2019,12 +2047,12 @@ function inFolder(path) {
 // What went wrong, a line for each frame, or for the whole task where no frame is named.
 const issueLines = (issues) => issues.map((i) => (i.file ? `${i.file}: ${i.message}` : i.message));
 
-function batchSummary({ done, total, issues, canceled, last_path }) {
+function batchSummary({ done, total, issues, last_path }) {
   const saved = last_path && inFolder(last_path);
   // Where DNGs leave through the shell, the folder they're kept in is no news: the name will do.
   const name = saved && shellCan.export ? saved.slice(saved.lastIndexOf("/") + 1) : saved;
   const where = saved && !shellCan.export ? ` to ${saved.slice(0, saved.lastIndexOf("/"))}` : "";
-  const head = total === 1 && done === 0 ? "Could not save the DNG" : total === 1 && done === 1 ? `Saved ${name}` : `Saved ${done === total ? done : `${done} of ${total}`} DNGs${where}${canceled ? ", then stopped" : ""}`;
+  const head = total === 1 && done === 0 ? "Could not save the DNG" : total === 1 && done === 1 ? `Saved ${name}` : `Saved ${done === total ? done : `${done} of ${total}`} DNGs${where}`;
   return [head, ...issueLines(issues)].join("\n");
 }
 
@@ -2043,8 +2071,7 @@ async function setHint(key, rect) {
   beginSetup(key === "base" ? "Film base" : "Measured area");
   hints()[key] = rect;
   if (key === "base") hints().base_rgb = null;
-  return measure(key === "base" ? (rect ? "Custom film base set" : "Film base set to Detect")
-                         : (rect ? "Custom measured area set" : "Measured area set to Center"), true);
+  return measure(key);
 }
 
 // The detected type is no choice at all, so choosing it again goes back to detecting.
@@ -2064,13 +2091,14 @@ async function setFilm(film) {
   hints().film = film === current.filmDetected ? null : film;
   current.pendingFilm = film;
   syncControls();
-  return measure(film === "bw" ? "Processing as black and white" : "Processing as color");
+  return measure("film");
 }
 
 // While measuring, the new hints and the old estimate don't belong together. Keep the
 // last good setup for a failed or canceled request, without rolling back other adjustments.
 let pendingSetup = null;
 function beginSetup(name) {
+  if (noteAction === showAreas || noteSource === measure) status();
   finishSlider();
   pendingSetup ??= { name, before: snapshot(), past: [] };
   ++latestMeasure;
@@ -2107,6 +2135,7 @@ function finishSetup(accepted) {
 }
 
 function cancelSetup() {
+  if (noteSource === measure) status();
   ++latestMeasure;
   clearTimeout(areaTimer);
   clearTimeout(straightenTimer);
@@ -2119,20 +2148,25 @@ function cancelSetup() {
 
 // Measures the frame as it's set now. A later call replaces an earlier one still on its way.
 let latestMeasure = 0, lastMeasure = null;
-function measure(done, clearsWarning = false) {
+function measure(changedHint = null) {
   // Every measurement includes the current angle and center size.
   clearTimeout(straightenTimer);
   clearTimeout(areaTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   if (tool === "size") setTool(null);
-  lastMeasure = measureNow(done, clearsWarning);
+  lastMeasure = measureNow(changedHint);
   return lastMeasure;
 }
 // True once the frame holds the result, or a newer call has taken over.
-async function measureNow(done, clearsWarning) {
+async function measureNow(changedHint) {
   const file = current.file, id = ++latestMeasure;
   const areaBefore = current.settings.estimate.area;
-  status("Measuring…");
+  // Most measurements finish too quickly to need progress. A slow one
+  // keeps its message until it settles, unless a warning needs the space.
+  const progress = setTimeout(() => {
+    if (id !== latestMeasure || (!$("note").hidden && $("note").getAttribute("role") === "alert")) return;
+    status("Measuring…", { progress: true, source: measure });
+  }, 200);
   try {
     // Measuring again keeps the film type, so moving an area can't switch the conversion.
     const film = filmNow();
@@ -2144,18 +2178,35 @@ async function measureNow(done, clearsWarning) {
     current.baseFound = baseFound;
     current.filmDetected = filmDetected;
     current.pendingFilm = null;
-    if (clearsWarning) current.warning = null;
+    if (changedHint) current.warning = null;
     // A crop on the measured area follows it, checked now because the crop may have changed meanwhile.
     if (adj().crop && sameRect(adj().crop, areaBefore)) adj().crop = { ...estimate.area };
     if (tool === "crop" && sameRect(draft, areaBefore)) draft = { ...estimate.area };
+    // Warn on an explicit return to Detect or when another edit loses clear film.
+    const warnBase = baseIsGuessed() && (changedHint === "base" || !baseIsGuessed(pendingSetup.before));
+    // Straightening turns the picture under a fixed sample. A thin strip can miss the film.
+    const previous = pendingSetup.before.settings;
+    const checkBase = hints().base && sameRect(hints().base, previous.hints.base) &&
+      Math.fround(adj().straighten) !== Math.fround(previous.adjust.straighten);
     finishSetup(true);
     if (followBase) draft = baseToAdjust();
-    status(done);
+    if (warnBase && tool !== "base" && !offer) showBaseWarning();
+    else if (checkBase && !onAreas()) {
+      status("Check film base after straightening", {
+        action: { label: $("show-areas").textContent, run: showAreas },
+      });
+    } else if (changedHint === "base" && !hints().base && baseFound && tool !== "base") {
+      status("Film base detected", { source: measure });
+    } else if (changedHint === "film") {
+      status(film === "bw" ? "Processed as black and white" : "Processed as color", { source: measure });
+    } else if (noteSource === measure) status();
   } catch (e) {
     if (current?.file !== file || id !== latestMeasure) return true;
     cancelSetup();
     couldNot("measure", e);
     return false;
+  } finally {
+    clearTimeout(progress);
   }
   changed(0);
   return true;
@@ -2251,6 +2302,7 @@ function setTool(t) {
   // stays where it was moved to.
   if (t && (!tool || t === "size")) zoomOut();
   tool = t;
+  if (noteSource === sampleChanged || (noteAction === showAreas && (!current || onAreas()))) status();
   document.body.dataset.tool = t ?? "";
   document.body.toggleAttribute("data-draws", toolDraws());
   draftDrag = null;

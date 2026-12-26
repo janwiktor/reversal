@@ -29,6 +29,7 @@
   <symbol id="i-mirror" viewBox="0 0 16 16"><path d="M8 1.8v12.4M5.8 4.2v7.6L1.8 11.8ZM10.2 4.2v7.6h4Z"/></symbol>
   <!-- An open-end wrench, drawn level and turned to the diagonal. -->
   <symbol id="i-setup" viewBox="0 0 16 16"><path transform="rotate(-45 8 8)" d="M2.5 6.85H8.41A3.3 3.3 0 0 1 14.61 6.9H11.2V9.1H14.61A3.3 3.3 0 0 1 8.41 9.15H2.5A1.15 1.15 0 0 1 2.5 6.85Z"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 16 16"><path d="M7.1 2.2a1 1 0 0 1 1.8 0l5.8 10.4a1 1 0 0 1-.9 1.5H2.2a1 1 0 0 1-.9-1.5ZM8 6v3m0 2.4v.1"/></symbol>
   <!-- Half dark, for contrast, and half lit, with rays, for brightness. -->
   <symbol id="i-tone" viewBox="0 0 16 16"><circle cx="6.8" cy="8" r="3.9"/><path d="M6.8 4.1a3.9 3.9 0 0 0 0 7.8Z" fill="currentColor"/><path d="M6.8 1.7v.9M6.8 13.4v.9M11.25 3.55l-.63.63M11.25 12.45l-.63-.63M13.1 8h-.9"/></symbol>
   <symbol id="i-color" viewBox="0 0 16 16"><path d="M6.4 9.3V3.5a1.6 1.6 0 0 1 3.2 0v5.8a2.9 2.9 0 1 1-3.2 0Z"/><circle cx="8" cy="11.7" r="1" fill="currentColor"/><path d="M8 10.7V6"/></symbol>
@@ -124,7 +125,7 @@
       <button type="button" class="btn sr-only" id="note-dismiss">Dismiss</button>
     </div>
   </div>
-  <p id="message">Choose a frame to convert it</p>
+  <p id="message">Pick a frame to convert it</p>
 </main>
 
 <!-- On a touch screen, the handle of the panel under the image: a drag sets the panel's height
@@ -159,8 +160,12 @@
       </div>
     </div>
     <div class="row">
-      <div class="row-label" id="l-base">Film base</div>
-      <div class="seg" role="group" aria-labelledby="l-base" title="Clear, unexposed film, which sets the color conversion for this frame">
+      <div class="row-label" id="l-base">
+        <span id="base-label">Film base</span>
+        <button type="button" id="base-warning" hidden aria-label="Show film base warning" aria-describedby="base-warning-text" title="Show film base warning"><svg aria-hidden="true"><use href="#i-warning"/></svg></button>
+        <span id="base-warning-text" hidden>No film base detected. Using estimated values</span>
+      </div>
+      <div class="seg" role="group" aria-labelledby="base-label" title="Clear, unexposed film, which sets the color conversion for this frame">
         <button type="button" id="base-auto" aria-pressed="true">Detect</button>
         <button type="button" id="base-draw" aria-pressed="false">Custom</button>
       </div>
