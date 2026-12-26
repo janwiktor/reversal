@@ -120,8 +120,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The runner may have it already. Homebrew would build an upgrade from source on Intel.
       - name: Install pkgconf
         env:
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: brew install pkgconf
