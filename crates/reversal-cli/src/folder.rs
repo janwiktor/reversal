@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use reversal_core::dng::Compression;
 use reversal_core::image::{NRect, Rgb32};
-use reversal_core::invert::{self, Adjust, Film, Hints, Settings, MODEL_VERSION};
+use reversal_core::invert::{self, Adjust, Film, Hints, RollMatch, Settings, MODEL_VERSION};
 use serde::{Deserialize, Serialize};
 
 use crate::batch::lock;
@@ -73,6 +73,26 @@ pub struct RollFrame {
     settings: Settings,
 }
 
+/// The local choice under a match. Detect or Custom chosen since matching
+/// takes precedence. An earlier roll value never votes in a new match.
+fn local_base(settings: &Settings) -> Option<NRect> {
+    settings.hints.base.or_else(|| {
+        settings.hints.base_rgb?;
+        settings.roll?.custom
+    })
+}
+
+/// Switch a frame to its roll's film base, keeping its own sample for Custom.
+fn set_roll_base(settings: &mut Settings, rgb: [f32; 3], small: &Rgb32) {
+    let custom = local_base(settings);
+    settings.roll = Some(RollMatch { rgb, custom });
+    settings.hints.base = None;
+    settings.hints.base_rgb = Some(rgb);
+    let straight = small.straighten(settings.adjust.straighten);
+    let film = Some(settings.estimate.film);
+    settings.estimate = invert::measure_frame(&straight, &settings.hints, film).0;
+}
+
 /// Where a frame's film base came from.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -131,6 +151,8 @@ struct SavedChoices {
     adjust: Adjust,
     #[serde(default)]
     custom_crop: Option<NRect>,
+    #[serde(default)]
+    roll: Option<RollMatch>,
     /// None in a frame that has no sidecar, and so nothing measured yet.
     #[serde(default)]
     estimate: Option<SavedEstimate>,
@@ -223,6 +245,15 @@ impl SettingsWarning {
     }
 }
 
+/// Older sidecars hold a matched film base only as the active choice, sometimes under a
+/// custom sample. Keep both available until the user switches.
+fn earlier_roll(hints: &Hints) -> Option<RollMatch> {
+    hints.base_rgb.map(|rgb| RollMatch {
+        rgb,
+        custom: hints.base,
+    })
+}
+
 /// Settings from a sidecar, for a frame with analysis image `small` and automatic settings
 /// `auto`. Anything the user should know about the result comes back as a warning.
 pub fn saved_settings(
@@ -231,7 +262,10 @@ pub fn saved_settings(
     small: &Rgb32,
 ) -> (Settings, Option<SettingsWarning>) {
     let choices = match decode_settings(sidecar) {
-        Ok(Stored::Measured(saved)) => return (saved, None),
+        Ok(Stored::Measured(saved)) => {
+            let roll = saved.roll.or(earlier_roll(&saved.hints));
+            return (Settings { roll, ..saved }, None);
+        }
         Ok(Stored::Choices(choices)) => choices,
         Err(_) => return (auto.clone(), Some(SettingsWarning::Invalid)),
     };
@@ -250,6 +284,7 @@ pub fn saved_settings(
         invert::estimate_on(&straight, &choices.hints),
         choices.adjust,
     );
+    settings.roll = choices.roll.or(earlier_roll(&choices.hints));
     settings.hints = choices.hints;
     settings.custom_crop = choices.custom_crop;
     (settings, warning)
@@ -337,9 +372,17 @@ impl Listing<'_> {
         let film = |choices: &SavedChoices| choices.estimate.as_ref().map(|e| e.film);
         let another_film = saved
             && matches!((film(&now), film(&before)), (Some(now), Some(before)) if now != before);
+        // An older match left its value under a custom sample, where it isn't used.
+        let used = |choices: &SavedChoices| Hints {
+            base_rgb: choices
+                .hints
+                .base_rgb
+                .filter(|_| choices.hints.base.is_none()),
+            ..choices.hints.clone()
+        };
         FrameState {
             saved,
-            edited: now.hints != before.hints || now.adjust != before.adjust || another_film,
+            edited: used(&now) != used(&before) || now.adjust != before.adjust || another_film,
             manual_setup: now.hints.film.is_some()
                 || now.hints.base.is_some()
                 || now.hints.analysis.is_some()
@@ -629,8 +672,9 @@ impl Folder {
             picture,
             capture,
         };
-        if settings.hints.base.is_some() {
+        if let Some(area) = local_base(&settings) {
             let hints = Hints {
+                base: Some(area),
                 base_rgb: None,
                 ..settings.hints
             };
@@ -649,8 +693,7 @@ impl Folder {
     }
 
     /// The settings a frame gets with its roll's film base, ready before anything is written.
-    /// A base picked by hand on a frame stays. Anything the user should know about the settings
-    /// it starts from comes back as a warning.
+    /// Anything the user should know about the settings it starts from comes back as a warning.
     pub fn prepare_roll_frame(
         &self,
         file: &str,
@@ -661,10 +704,7 @@ impl Folder {
             .map_err(|e| format!("Could not access saved settings: {e}"))?;
         let (small, _) = self.roll_image(file)?;
         let (mut settings, warning) = settings_from(before.as_deref(), &small);
-        settings.hints.base_rgb = Some(base_rgb);
-        let straight = small.straighten(settings.adjust.straighten);
-        let film = Some(settings.estimate.film);
-        settings.estimate = invert::measure_frame(&straight, &settings.hints, film).0;
+        set_roll_base(&mut settings, base_rgb, &small);
         let frame = RollFrame {
             file: file.to_string(),
             before,
@@ -886,6 +926,45 @@ mod tests {
     }
 
     #[test]
+    fn a_match_remembers_the_local_base_and_respects_later_choices() {
+        let small = small_scan();
+        let mut frame = settings();
+        let rgb = [0.7, 0.6, 0.5];
+        frame.hints.base = Some(NRect::FULL);
+        frame.adjust.exposure = 15.0;
+        set_roll_base(&mut frame, rgb, &small);
+        assert_eq!(frame.hints.base, None);
+        assert_eq!(frame.estimate.base_rgb, rgb);
+        assert_eq!(local_base(&frame), Some(NRect::FULL));
+        // An earlier match isn't a local choice, and Detect chosen since then is.
+        set_roll_base(&mut frame, [0.6; 3], &small);
+        assert_eq!(local_base(&frame), Some(NRect::FULL));
+        frame.hints.base_rgb = None;
+        set_roll_base(&mut frame, rgb, &small);
+        assert_eq!(local_base(&frame), None);
+        assert_eq!(frame.adjust.exposure, 15.0);
+    }
+
+    #[test]
+    fn older_matches_remain_available() {
+        let small = small_scan();
+        let mut old = settings();
+        let rgb = [0.7, 0.6, 0.5];
+        old.hints.base_rgb = Some(rgb);
+        for base in [None, Some(NRect::FULL)] {
+            old.hints.base = base;
+            let (loaded, warning) = saved_settings(&settings_json(&old), &settings(), &small);
+            assert_eq!(loaded.hints, old.hints);
+            assert_eq!(loaded.roll, Some(RollMatch { rgb, custom: base }));
+            assert!(warning.is_none());
+        }
+        // A model that measured differently keeps the match among the user's choices.
+        old.model = MODEL_VERSION - 1;
+        let (loaded, _) = saved_settings(&settings_json(&old), &settings(), &small);
+        assert_eq!(loaded.roll.map(|roll| roll.rgb), Some(rgb));
+    }
+
+    #[test]
     fn matching_backs_up_settings_it_cannot_read_and_says_so() {
         use crate::pipeline::tests::{a_shot, scan_recording};
         let temp = TempFolder::new("roll-invalid");
@@ -947,6 +1026,25 @@ mod tests {
         assert!(error.starts_with(&long) && error.ends_with(". No changes made"));
         assert_eq!(std::fs::read(folder.sidecar("a.NEF")).unwrap(), before);
         assert!(!folder.sidecar("b.NEF").exists());
+    }
+
+    #[test]
+    fn dropping_an_unused_older_match_is_no_edit() {
+        let temp = TempFolder::new("roll-unused");
+        let folder = &temp.0;
+        let mut frame = settings();
+        frame.hints.base = Some(NRect::FULL);
+        frame.hints.base_rgb = Some([0.2; 3]);
+        std::fs::write(folder.output_path("a.NEF"), b"dng").unwrap();
+        std::fs::write(folder.in_dng("a.NEF"), settings_json(&frame)).unwrap();
+        // Switching to Roll and back to Custom leaves only the sample.
+        frame.hints.base_rgb = None;
+        folder.save_settings("a.NEF", &frame).unwrap();
+        let state = folder.frame_state("a.NEF");
+        assert!(state.saved && !state.edited);
+        frame.hints.base = None;
+        folder.save_settings("a.NEF", &frame).unwrap();
+        assert!(folder.frame_state("a.NEF").edited);
     }
 
     #[test]

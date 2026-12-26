@@ -76,7 +76,7 @@ $("roll-go").click();
 await waitFor(() => !roll && noteSource === rollSummary, "Applying");
 window.fetch = originalFetch;
 check(lost === 2 && !unlocked, "An unknown outcome unlocked the frame");
-check(words().startsWith("3 frames now share") && matched(), "The open frame kept the settings from before the match");
+check(words() === "Film base matched across 3 frames" && matched(), "The open frame kept the settings from before the match");
 edit("Exposure", () => { adj().exposure = 15; });
 await autosave();
 await open("b.dng");

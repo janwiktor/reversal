@@ -100,6 +100,8 @@ Choose **Custom** to adjust the crop, film base or measured area. Drag inside th
 
 Frames of one roll can share a film base. Choose Match film base… under Setup, review the film base measured on each frame, and select which frames to use; or pass `--roll` on the command line. Each frame gets the film base at its own shutter time, ISO and aperture, so frames shot at different exposures still match. This helps most when some scans don't show the unexposed edge of the film. When none do, as with a holder cut tight to the frame, the base comes from the thinnest film across the selected frames. Each frame keeps its own color analysis and Develop settings.
 
+Matched frames have a third film base option, **Roll**. Switch to **Detect** or **Custom** on a frame and choose **Roll** again to return to the match. Frames with custom samples get the match too, and keep their sample under Custom.
+
 ## Building from source
 
 The command line and the local web UI build from source. On macOS with Homebrew:

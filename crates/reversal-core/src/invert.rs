@@ -362,6 +362,14 @@ impl Adjust {
     }
 }
 
+/// A matched value can be selected again after returning to a local reading.
+/// Only the active choice in Hints participates in the conversion.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RollMatch {
+    pub rgb: [f32; 3],
+    pub custom: Option<NRect>,
+}
+
 /// A frame's measurements and adjustments; serialized into the DNG's XMP. They reproduce
 /// the conversion only under the same `model`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -378,6 +386,9 @@ pub struct Settings {
     /// It never affects the conversion, and it stays out of the DNG.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_crop: Option<NRect>,
+    /// Like the last custom crop, kept in the sidecar only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll: Option<RollMatch>,
 }
 
 impl Settings {
@@ -388,6 +399,7 @@ impl Settings {
             hints: Hints::default(),
             adjust,
             custom_crop: None,
+            roll: None,
         }
     }
 }
