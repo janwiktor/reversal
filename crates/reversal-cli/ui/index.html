@@ -126,8 +126,10 @@
     </div>
   </div>
   <p id="message">Pick a frame to convert it</p>
+  <!-- The retry panel can move into Frames while it is closed. Keep its announcement here. -->
+  <p id="list-problem" class="sr-only" role="alert"></p>
   <div id="list-error" hidden>
-    <p id="list-problem" role="alert"></p>
+    <p id="list-words" aria-hidden="true"></p>
     <button type="button" class="btn" id="list-retry" aria-describedby="list-problem">Retry</button>
   </div>
 </main>

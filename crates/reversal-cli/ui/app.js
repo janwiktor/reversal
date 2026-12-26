@@ -420,7 +420,7 @@ async function loadFiles() {
       $("message").hidden = true;
       $("stage").append(error);
     }
-    $("list-problem").textContent = "Could not list files" + (e.reason === "Permission denied" ? ". Permission denied" : "");
+    $("list-words").textContent = $("list-problem").textContent = "Could not list files" + (e.reason === "Permission denied" ? ". Permission denied" : "");
     error.hidden = false;
     return;
   } finally {
@@ -430,6 +430,7 @@ async function loadFiles() {
   // Recover a newly interrupted save, but keep a dismissed offer dismissed.
   const recovering = !error.hidden && !unfinished.length;
   error.hidden = true;
+  $("list-problem").textContent = "";
   $("frames-toggle").removeAttribute("aria-describedby");
   folderPath = data.folder;
   unfinished = data.unfinished ?? [];
