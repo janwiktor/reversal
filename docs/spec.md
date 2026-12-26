@@ -179,7 +179,7 @@ UI text uses simple, declarative language, explains briefly, and uses establishe
 
 ### Setup
 
-Setup decides how the scan is read. When Detect finds no clear film, a warning icon appears beside Film base. Opening the frame or returning to Detect shows “No film base detected. Using estimated values” over the image. The message has no timer. Dismissing it leaves the icon in place, and tapping the icon shows the message again. The warning steps aside while drawing a custom sample. Cancel restores the icon, and a confirmed sample or a base from the roll clears the warning.
+Setup decides how the scan is read. When Detect finds no clear film, a warning icon appears beside Film base. Opening the frame or returning to Detect shows “No film base detected. Using estimated values” over the image. If the Develop version reminder also applies, the warning follows it when it fades or is dismissed. The warning has no timer. Dismissing it leaves the icon in place, and tapping the icon shows the message again. The warning steps aside while drawing a custom sample. Cancel restores the icon, and a confirmed sample or a base from the roll clears the warning.
 
 Returning to Detect shows “Film base detected” only when a sample was found. Changing the film type confirms the result after processing. Choosing a custom film base or measured area, or returning to Center, needs no confirmation message. If a changed sample is waiting for Done or Cancel, saving that frame prompts for a decision. Closing the editor clears the prompt.
 

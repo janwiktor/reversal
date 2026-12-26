@@ -7,6 +7,9 @@ const waitFor = async (ready) => {
 const reminder = "Develop settings come from an older version of Reversal. Check your adjustments.";
 const showing = () => !$("note").hidden && $("note-words").textContent === reminder &&
   $("note").getAttribute("role") === "status";
+const warning = () => !$("note").hidden && noteSource === baseWarning &&
+  $("note-words").textContent === $("base-warning-text").textContent &&
+  $("note").getAttribute("role") === "alert";
 const saved = (name) => ask("/api/load?file=" + name);
 await waitFor(() => current && !opening);
 check(showing() && adj().exposure === 10 && !$("base-warning").hidden,
@@ -14,11 +17,14 @@ check(showing() && adj().exposure === 10 && !$("base-warning").hidden,
 setTool("crop");
 setTool(null);
 check(showing(), "Just opening a tool cleared the reminder");
-await waitFor(() => $("note").hidden || motionTag($("note"), "fade") === "out");
+await waitFor(() => !showing());
+check(warning(), "The version reminder faded without showing the missing film base warning");
+dismissNote();
 endMotion($("note"), "fade", true); // Offscreen WebKit can suspend animations.
+check($("note").hidden && !baseWarning.hidden, "Dismissal repeated the warning or lost the icon");
 check((await saved("a.dng")).warning === reminder, "Looking at a frame rewrote the settings");
 await open("a.dng");
-check(!showing(), "Revisiting an unedited frame repeated the reminder");
+check(warning(), "Revisiting the frame should repeat only the film base warning");
 
 // Batch export can encounter old adjustments on a frame the user hasn't seen.
 await save(["b.dng"]);
@@ -38,7 +44,7 @@ check(showing(), "Dismissing Resume lost the frame's reminder");
 $("exposure").value = 25;
 $("exposure").dispatchEvent(new Event("input", { bubbles: true }));
 endMotion($("note"), "fade", true);
-check(!showing(), "Editing left the reminder on screen");
+check(warning(), "Editing should clear only the version reminder");
 await autosave();
 check(!(await saved("b.dng")).warning, "A Develop edit kept the older model");
 undo();
@@ -48,12 +54,32 @@ check(adj().exposure === 10 && !showing() && !(await saved("b.dng")).warning,
 
 // A preview arriving after a batch error must not consume the result.
 current.developNotice = reminder;
+current.pendingBaseWarning = true;
 status("Saved 1 of 2 DNGs\nA frame failed");
 await refresh();
 check($("note-words").textContent === "Saved 1 of 2 DNGs", "A reminder hid the save issue");
 dismissNote();
 check(showing(), "Dismissal lost the delayed reminder");
 dismissNote();
+check(warning(), "Dismissing the delayed reminder lost the film base warning");
+dismissNote();
+
+// Recalling the warning early consumes it. It must not repeat after dismissal.
+developNotices.delete("a.dng");
+await open("a.dng");
+check(showing(), "Missing reminder before manual recall");
+baseWarning.click();
+check(warning(), "The warning icon did not interrupt the reminder");
+dismissNote();
+check(!noteSource, "The manually recalled warning appeared twice");
+
+// Opening the sample editor consumes the warning, even if the reminder is still up.
+developNotices.delete("a.dng");
+await open("a.dng");
+setTool("base");
+dismissNote();
+setTool(null);
+check(!noteSource && !baseWarning.hidden, "Cancel should restore just the warning icon");
 
 // A Setup change alone also updates the model.
 await open("a.dng");

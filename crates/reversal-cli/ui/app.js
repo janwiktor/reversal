@@ -284,12 +284,17 @@ function status(text = "", options = {}) {
     if (previous) return status(previous.text, previous.options);
     if (offer) { if (!offerShown) showOffer(); return; }
   }
-  // Wait for the picture and for any interrupted save to give the message room.
-  if (!text && current?.developNotice && !$("view").hidden) {
-    text = current.developNotice;
-    current.developNotice = null;
-    developNotices.add(current.file);
-    source = developNotices;
+  // Give the version reminder its reading time before the persistent warning.
+  // Both belong to this frame, even when a save or Retry interrupts them.
+  if (!text && current && !$("view").hidden) {
+    if (current.developNotice) {
+      text = current.developNotice;
+      current.developNotice = null;
+      developNotices.add(current.file);
+      source = developNotices;
+    } else if (current.pendingBaseWarning && tool !== "base" && baseIsGuessed()) {
+      return showBaseWarning();
+    }
   }
   noteSource = source;
   offerShown = !!action?.offer;
@@ -1335,6 +1340,7 @@ async function open(name) {
     if (data.invalidSettings) status(data.warning, { stay: true, source: open });
     else if (data.warning && !developNotices.has(name)) {
       current.developNotice = data.warning;
+      current.pendingBaseWarning = baseIsGuessed();
       if (!noteProtected) status();
     } else reportFrameBase();
     await refresh();
@@ -1392,6 +1398,7 @@ function paintSlider(range) {
 
 const baseWarning = $("base-warning");
 function showBaseWarning() {
+  current.pendingBaseWarning = false;
   status($("base-warning-text").textContent, { stay: true, source: baseWarning });
 }
 baseWarning.addEventListener("click", showBaseWarning);
@@ -1409,6 +1416,7 @@ function reportFrameBase() {
 function syncBaseWarning() {
   baseWarning.hidden = !current || tool === "base" || !baseIsGuessed();
   if (baseWarning.hidden) {
+    if (current) current.pendingBaseWarning = false;
     $("base-auto").removeAttribute("aria-describedby");
     if (noteSource === baseWarning) status();
   } else $("base-auto").setAttribute("aria-describedby", "base-warning-text");
@@ -2835,7 +2843,7 @@ async function refresh() {
     $("view").hidden = false;
     $("message").hidden = true;
     resolveNote(refresh);
-    if (frame.developNotice && !noteProtected && !noteSource) status();
+    if ((frame.developNotice || frame.pendingBaseWarning) && !noteProtected && !noteSource) status();
     fit();
     if (tool === "show") {
       await loadHolder();
