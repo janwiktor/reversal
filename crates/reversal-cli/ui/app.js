@@ -2550,11 +2550,14 @@ function showLegend() {
   const items = new Map([...(shownBase() ? [["film base", "base"]] : []), ["measured area", "area"]]);
   if (adj().crop) items.set("final crop", "crop");
   if (holder) items.set("detected film holder", "holder");
-  const list = LIST.formatToParts([...items.keys()]).flatMap((p) => {
-    if (p.type !== "element") return [p.value.replace(/,\s*/g, " ")];
+  const list = LIST.formatToParts([...items.keys()]).map((p) => {
+    if (p.type !== "element") return p.value.replace(/,\s*/g, " ");
+    const item = document.createElement("span");
+    item.className = "legend-item";
     const dot = document.createElement("span");
     dot.className = `dot ${items.get(p.value)}`;
-    return [p.value, dot];
+    item.append(p.value, dot);
+    return item;
   });
   $("tool-text").replaceChildren("Showing the ", ...list, holder ? " auto-ignored in measurement" : "");
 }

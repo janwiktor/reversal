@@ -338,6 +338,7 @@ body[data-frames="closed"] { grid-template-columns: 0 minmax(0, 1fr) var(--right
 #l-area, .dot.area { --dot: var(--area); }
 #crop-label, .dot.crop { --dot: var(--crop); }
 .dot.holder { --dot: var(--holder); }
+.legend-item { white-space: nowrap; }
 .float .dot { margin-left: 4px; box-shadow: 0 0 0 1px rgb(0 0 0 / .45); }
 
 /* Image: JS sizes #view to fit, so rotation always stays centered. */

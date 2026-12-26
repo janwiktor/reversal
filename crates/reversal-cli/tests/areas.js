@@ -204,6 +204,20 @@ const stroke = (name) => getComputedStyle($("overlay").querySelector("rect." + n
 for (const name of ["crop", "area", "base"]) check(stroke(name).strokeDasharray !== "none", name + " is solid");
 check(stroke("area").strokeDashoffset !== stroke("crop").strokeDashoffset, "Coincident outlines hide each other");
 
+// Leave space for the last word but not the dot, as on a narrow phone.
+const legend = $("tool-text");
+const cropDot = legend.querySelector(".dot.crop");
+legend.style.width = "max-content";
+const firstLine = cropDot.getBoundingClientRect();
+legend.style.width = `${firstLine.left - box("tool-text").left}px`;
+const labelRange = document.createRange();
+labelRange.selectNodeContents(cropDot.previousSibling);
+const lastLine = Array.from(labelRange.getClientRects()).at(-1);
+const wrappedDot = cropDot.getBoundingClientRect();
+check(wrappedDot.top > firstLine.top && wrappedDot.top >= lastLine.top && wrappedDot.bottom <= lastLine.bottom,
+  "The crop dot wrapped without its label");
+legend.style.width = "";
+
 // An unchanged angle needs no check. A drag gives one reminder on release.
 dismissNote();
 await straighten(adj().straighten);
