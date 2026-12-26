@@ -314,7 +314,8 @@ function status(text = "", options = {}) {
     $("note-details").hidden = !rest.length;
     $("reveal").hidden = !reveal;
     noteAction = action?.run ?? null;
-    $("note").toggleAttribute("data-wrap", !!action?.cancel || (!!action && rest.length > 0));
+    // Two buttons fit beside the text. Only an extra action needs another row.
+    $("note").toggleAttribute("data-wrap", !!action?.cancel && (reveal || rest.length > 0));
     $("note-cancel").hidden = !action?.cancel;
     $("note-cancel").title = action?.cancelTitle ?? "";
     $("note-cancel").onclick = action?.cancel ?? null;

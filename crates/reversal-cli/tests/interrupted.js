@@ -9,6 +9,11 @@ const left = () => $("note-words").textContent;
 await waitFor(() => current && !opening);
 check(offerShown && left() === "1 frame left to save", "Missing interrupted save on reopening");
 check(!$("note-cancel").hidden && $("note-action").textContent === "Resume", "Missing choices");
+$("messages").style.width = "296px";
+const box = (id) => $(id).getBoundingClientRect();
+check(box("note-text").right < box("note-cancel").left && box("note-cancel").top === box("note-action").top,
+  "Resume and Cancel should sit beside the text on phones");
+$("messages").style.width = "";
 
 // An alert can interrupt the offer. Dismissing the alert brings the choices back.
 status("Other problem", { stay: true });
@@ -44,6 +49,11 @@ selected.add("a.dng");
 unfinished = ["b.dng"];
 offerRest([{ file: "a.dng", message: "Failed" }], true);
 check(left() === "1 frame left to save" && !$("reveal").hidden, "Immediate offer differs from reopening");
+endMotion($("note"), "size", true);
+$("messages").style.width = "296px";
+check(box("note-cancel").top === box("note-action").top && $("note").scrollWidth <= $("note").clientWidth,
+  "Extra actions split the decision or overflowed the phone");
+$("messages").style.width = "";
 $("note-details").click();
 check($("note-more").textContent.includes("a.dng") && offerShown, "Lost failure details");
 $("note-action").click();

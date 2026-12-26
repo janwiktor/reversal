@@ -20,6 +20,17 @@ copy.click();
 check(words() === "Replace profile, tone and color on 2 selected frames? This can't be undone" &&
   !cancel.hidden && cancel.title === "Cancel copy" && confirm.textContent === "Copy",
   "Copy didn't explain which settings and how many recipients");
+// Keep the question beside the buttons even when it needs several lines.
+endMotion($("note"), "size", true);
+for (const width of [320, 390, 440]) {
+  $("messages").style.width = `${width - 24}px`;
+  const text = $("note-words").getBoundingClientRect();
+  const left = cancel.getBoundingClientRect(), right = confirm.getBoundingClientRect();
+  check(text.right < left.left && text.top < left.bottom && text.bottom > left.top &&
+    left.top === right.top && right.right <= $("note").getBoundingClientRect().right,
+    "Copy question wrapped above its buttons at " + width + "px");
+}
+$("messages").style.width = "";
 select("a.dng", "b.dng");
 confirm.click();
 check(!noteAction && (await saved()).exposure === 0, "A stale question copied to a changed selection");
