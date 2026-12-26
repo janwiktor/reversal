@@ -320,6 +320,10 @@ impl Listing<'_> {
     }
 }
 
+pub(crate) fn listing_error(error: io::Error) -> (u16, String) {
+    (500, format!("Could not list files: {error}"))
+}
+
 impl Folder {
     pub fn new(dir: PathBuf) -> Self {
         Folder {
@@ -372,39 +376,46 @@ impl Folder {
         self.write_saving(&[])
     }
 
-    /// The folder's scans, sorted by name.
-    fn raw_files(&self) -> Vec<String> {
-        let mut files: Vec<String> = std::fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_file())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| is_scan_name(n))
-            .collect();
-        files.sort();
-        files
-    }
-
-    /// The folder's scans, read once. Everything about which frames there are and where their
-    /// DNGs go is answered from it, so a request about many frames reads the folder once and
-    /// not once or twice for each of them.
-    pub fn listing(&self) -> Listing<'_> {
-        let files = self.raw_files();
+    /// Read the whole folder or fail. A partial list could miss a scan that
+    /// shares an output name and make a save replace the wrong DNG.
+    pub fn listing(&self) -> io::Result<Listing<'_>> {
+        let mut files = Vec::new();
         let mut sharing_stem = HashMap::new();
-        for file in &files {
-            *sharing_stem.entry(lowercase_stem(file)).or_insert(0) += 1;
+        let mut inaccessible = None;
+        for entry in std::fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !is_scan_name(&name) {
+                continue;
+            }
+            // Reserve every scan name, even if a link is temporarily inaccessible.
+            // A good scan with that stem still needs its own distinct output.
+            *sharing_stem.entry(lowercase_stem(&name)).or_insert(0) += 1;
+            match entry.path().metadata() {
+                Ok(info) if info.is_file() => files.push(name),
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => inaccessible = Some(e),
+            }
         }
-        Listing {
+        if files.is_empty() {
+            if let Some(error) = inaccessible {
+                return Err(error);
+            }
+        }
+        files.sort();
+        Ok(Listing {
             folder: self,
             files,
             sharing_stem,
-        }
+        })
     }
 
     /// Only names listed in the folder are accepted (no path traversal).
     pub fn resolve(&self, file: &str) -> Result<PathBuf, (u16, String)> {
-        self.listing().resolve(file)
+        self.listing().map_err(listing_error)?.resolve(file)
     }
 
     /// Keyed on the full file name: `a.NEF` and `a.DNG` are different frames.
@@ -417,9 +428,9 @@ impl Folder {
         self.out_dir.join(format!("{name}.reversal.json"))
     }
 
-    /// The usual `<stem>-positive.dng`, or the full file name if another scan shares the stem.
+    #[cfg(test)]
     pub fn output_path(&self, file: &str) -> PathBuf {
-        self.listing().output_path(file)
+        self.listing().unwrap().output_path(file)
     }
 
     /// The settings a frame's DNG was written with.
@@ -427,8 +438,9 @@ impl Folder {
         self.sidecar(file).with_extension("in-dng.json")
     }
 
-    pub fn frame_state(&self, file: &str) -> FrameState {
-        self.listing().frame_state(file)
+    #[cfg(test)]
+    fn frame_state(&self, file: &str) -> FrameState {
+        self.listing().unwrap().frame_state(file)
     }
 
     /// Only absence means a new frame. Never fall back to defaults for an access error.
@@ -627,7 +639,7 @@ impl Folder {
     /// Write a frame's DNG with its remembered settings, or the automatic ones if it has none.
     /// Returns the path, the size in bytes, and anything the user should know.
     pub fn export_frame(&self, file: &str) -> Result<(PathBuf, u64, Option<String>), String> {
-        let listing = self.listing();
+        let listing = self.listing().map_err(|e| listing_error(e).1)?;
         let input = listing.resolve(file).map_err(|(_, message)| message)?;
         let out = listing.output_path(file);
         pipeline::replaceable(&out)?;
@@ -678,7 +690,7 @@ mod tests {
         let temp = TempFolder::new("saving");
         let folder = &temp.0;
         std::fs::write(folder.dir.join("b.NEF"), b"raw").unwrap();
-        assert!(folder.listing().unfinished_save().is_empty());
+        assert!(folder.listing().unwrap().unfinished_save().is_empty());
         let files = [
             "a.NEF".to_string(),
             "b.NEF".to_string(),
@@ -686,12 +698,18 @@ mod tests {
         ];
         folder.saving_starts(&files);
         // A frame that left the folder since isn't offered.
-        assert_eq!(folder.listing().unfinished_save(), ["a.NEF", "b.NEF"]);
+        assert_eq!(
+            folder.listing().unwrap().unfinished_save(),
+            ["a.NEF", "b.NEF"]
+        );
         folder.saving_reached("a.NEF");
-        assert_eq!(folder.listing().unfinished_save(), ["b.NEF"]);
+        assert_eq!(folder.listing().unwrap().unfinished_save(), ["b.NEF"]);
         // A new folder object reads what the last one left, as after the app was closed.
         assert_eq!(
-            Folder::new(folder.dir.clone()).listing().unfinished_save(),
+            Folder::new(folder.dir.clone())
+                .listing()
+                .unwrap()
+                .unfinished_save(),
             ["b.NEF"]
         );
         folder.saving_reached("b.NEF");
@@ -699,7 +717,7 @@ mod tests {
         assert!(!folder.out_dir.join(SAVING_LIST).exists());
         folder.saving_starts(&files);
         folder.saving_forgotten().unwrap();
-        assert!(folder.listing().unfinished_save().is_empty());
+        assert!(folder.listing().unwrap().unfinished_save().is_empty());
         folder.saving_forgotten().unwrap(); // Already gone.
         std::fs::create_dir(folder.out_dir.join(SAVING_LIST)).unwrap();
         assert!(folder.saving_forgotten().is_err());
@@ -798,6 +816,24 @@ mod tests {
         assert!(!reading(BaseSource::Unsure).frame_base().found);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_listing_does_not_guess_output_names_from_a_partial_read() {
+        use std::os::unix::fs::symlink;
+        let temp = TempFolder::new("partial-list");
+        let folder = &temp.0;
+        symlink("gone.NEF", folder.dir.join("gone.dng")).unwrap();
+        assert_eq!(folder.listing().unwrap().files(), ["a.NEF"]);
+        // A loop makes metadata fail even when the tests run as root.
+        symlink("a.dng", folder.dir.join("a.dng")).unwrap();
+        let listing = folder.listing().unwrap();
+        assert_eq!(listing.files(), ["a.NEF"]);
+        assert!(listing.output_path("a.NEF").ends_with("a.NEF-positive.dng"));
+        assert!(listing.resolve("a.dng").is_err());
+        std::fs::remove_file(folder.dir.join("a.NEF")).unwrap();
+        assert!(folder.listing().is_err());
+    }
+
     #[test]
     fn a_listing_answers_for_every_frame_from_one_reading_of_the_folder() {
         let temp = TempFolder::new("listing");
@@ -805,7 +841,7 @@ mod tests {
         for name in ["b.NEF", "B.dng", "c.RAF", "notes.txt", "c-positive.dng"] {
             std::fs::write(folder.dir.join(name), b"raw").unwrap();
         }
-        let listing = folder.listing();
+        let listing = folder.listing().unwrap();
         // Scans only, sorted, without the positive that sits among them.
         assert_eq!(listing.files(), ["B.dng", "a.NEF", "b.NEF", "c.RAF"]);
         for file in listing.files() {
@@ -836,7 +872,7 @@ mod tests {
         edited.adjust.exposure = 10.0;
         folder.save_settings("b.NEF", &edited).unwrap();
         std::fs::write(folder.output_path("a.NEF"), b"dng").unwrap();
-        let listing = folder.listing();
+        let listing = folder.listing().unwrap();
         let state = |file: &str| {
             let s = listing.frame_state(file);
             (s.saved, s.edited, s.manual_setup)

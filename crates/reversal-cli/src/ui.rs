@@ -65,7 +65,7 @@ use serde_json::json;
 use tiny_http::{Header, Server};
 
 use crate::batch::{lock, Batch, Done};
-use crate::folder::{saved_settings, Folder, SettingsWarning};
+use crate::folder::{listing_error, saved_settings, Folder, SettingsWarning};
 use crate::folder::{BaseSource, RollReading};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
@@ -360,7 +360,7 @@ impl Engine {
     /// `notices` is a folder of license and copyright notices for what the app has built in.
     pub fn open(dir: PathBuf, notices: Option<PathBuf>) -> std::io::Result<Self> {
         let dir = dir.canonicalize()?;
-        // A file has no frames to list, and would open as an empty folder.
+        // Reject a file before opening the page so the picker can ask again.
         if !dir.is_dir() {
             return Err(std::io::Error::other("not a folder"));
         }
@@ -467,7 +467,7 @@ fn json_resp(code: u16, v: &serde_json::Value) -> Response {
 
 // Give the page a short reason only when the OS identifies it. Keep the
 // original diagnostic for Details, including the platform-specific error code.
-fn settings_write_error(error: std::io::Error) -> Response {
+fn file_error(error: std::io::Error) -> Response {
     use std::io::ErrorKind;
     let reason = match error.kind() {
         ErrorKind::StorageFull => Some("Storage full"),
@@ -725,7 +725,7 @@ impl State {
             (Method::Post, "/api/positives") => {
                 let job: ExportJob = read_body(req)?;
                 let mut paths = Vec::new();
-                let listing = self.folder.listing();
+                let listing = self.folder.listing().map_err(listing_error)?;
                 for file in &job.files {
                     // A frame that left the folder since the page listed it has no DNG to
                     // offer, and mustn't keep the others from being found.
@@ -783,7 +783,10 @@ impl State {
 
     fn files(&self) -> Handled {
         // The folder is read once for the whole list, however many frames it has.
-        let listing = self.folder.listing();
+        let listing = match self.folder.listing() {
+            Ok(listing) => listing,
+            Err(error) => return Ok(file_error(error)),
+        };
         let files: Vec<_> = listing
             .files()
             .iter()
@@ -814,7 +817,7 @@ impl State {
     /// a list asks for every frame at once. A frame that was never opened or saved has no
     /// positive to show, so it shows the preview its camera embedded: the negative.
     fn thumb(&mut self, file: &str) -> Handled {
-        let listing = self.folder.listing();
+        let listing = self.folder.listing().map_err(listing_error)?;
         let scan = listing.resolve(file)?;
         let jpeg = |bytes: Vec<u8>| {
             Ok(Response::new("image/jpeg", bytes).with_header("Cache-Control", "no-store"))
@@ -959,11 +962,18 @@ impl State {
             return Err((409, "busy saving".to_string()));
         }
         self.ensure_loaded(&job.file)?;
-        let resting = self.trimmed.is_some_and(|at| at.elapsed() < DETAIL_REST);
-        if self.detail.is_none() && resting {
-            return Err((503, "short of memory".to_string()));
-        }
         if self.detail.is_none() {
+            if let Some(wait) = self
+                .trimmed
+                .and_then(|at| DETAIL_REST.checked_sub(at.elapsed()))
+            {
+                let seconds = wait.as_secs_f64().ceil().to_string();
+                return Ok(json_resp(
+                    503,
+                    &json!({"error": "Full-resolution detail temporarily unavailable"}),
+                )
+                .with_header("Retry-After", &seconds));
+            }
             let path = self.folder.resolve(&job.file)?;
             let scan = reversal_core::decode::decode(&path).map_err(|e| (500, e.to_string()))?;
             self.detail = Some((job.file.clone(), Scan16::new(&scan)));
@@ -986,7 +996,7 @@ impl State {
     /// Every one of `files` is a frame of the folder, and no save or roll is at work, so a
     /// task about them can start.
     fn free_for(&self, files: &[String]) -> Result<(), (u16, String)> {
-        let listing = self.folder.listing();
+        let listing = self.folder.listing().map_err(listing_error)?;
         for file in files {
             listing.resolve(file)?;
         }
@@ -998,7 +1008,10 @@ impl State {
 
     fn save_settings(&mut self, mut job: SaveSettings) -> Handled {
         let folder = Arc::clone(&self.folder);
-        let listing = folder.listing();
+        let listing = match folder.listing() {
+            Ok(listing) => listing,
+            Err(error) => return Ok(file_error(error)),
+        };
         listing.resolve(&job.file)?;
         // A page leaving with an autosave in flight sends its last edit immediately.
         // The two requests may reach the engine in either order.
@@ -1027,7 +1040,7 @@ impl State {
             self.folder.save_settings(&job.file, &job.settings)
         };
         if let Err(error) = saved {
-            return Ok(settings_write_error(error));
+            return Ok(file_error(error));
         }
         if let Some(writer) = job.writer {
             self.writes.retain(|&(id, _)| id != writer);
@@ -1108,7 +1121,7 @@ impl State {
         self.detail = None;
         let bases = vote.bases()?;
         let files: Vec<String> = vote.readings.into_iter().map(|r| r.file).collect();
-        let listing = self.folder.listing();
+        let listing = self.folder.listing().map_err(listing_error)?;
         for file in &files {
             listing.resolve(file)?;
         }
@@ -1164,14 +1177,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_errors_keep_the_diagnostic_and_only_label_known_causes() {
+    fn file_errors_keep_the_diagnostic_and_only_label_known_causes() {
         use std::io::ErrorKind;
         for (kind, reason) in [
             (ErrorKind::StorageFull, Some("Storage full")),
             (ErrorKind::PermissionDenied, Some("Permission denied")),
             (ErrorKind::Other, None),
         ] {
-            let response = settings_write_error(std::io::Error::new(kind, "system detail"));
+            let response = file_error(std::io::Error::new(kind, "system detail"));
             assert_eq!(response.status, 500);
             let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
             assert_eq!(body["error"], "system detail");
@@ -1685,11 +1698,75 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn listing_distinguishes_an_unavailable_folder_from_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("reversal-list-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        let files = request(Method::Get, "/api/files", &[], "");
+        std::fs::remove_dir(&dir).unwrap();
+        let failed = engine.respond(&files);
+        assert_eq!(failed.status, 500);
+        let body: serde_json::Value = serde_json::from_slice(&failed.body).unwrap();
+        assert!(body.get("files").is_none());
+        assert_ne!(body["reason"], "Permission denied");
+
+        std::fs::create_dir(&dir).unwrap();
+        let empty = engine.respond(&files);
+        assert_eq!(empty.status, 200);
+        let body: serde_json::Value = serde_json::from_slice(&empty.body).unwrap();
+        assert_eq!(body["files"], json!([]));
+        std::fs::write(dir.join("a.NEF"), b"raw").unwrap();
+        let listed = engine.respond(&files);
+        let body: serde_json::Value = serde_json::from_slice(&listed.body).unwrap();
+        assert_eq!(body["files"][0]["name"], "a.NEF");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preview_stays_available_while_detail_waits_after_a_memory_warning() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+
+        let dir = std::env::temp_dir().join(format!("reversal-trim-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        scan_recording(&dir.join("a.dng"), a_shot());
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        let settings = engine.state.ensure_loaded("a.dng").unwrap().auto.clone();
+        let job = DetailJob {
+            file: "a.dng".into(),
+            settings,
+            full: false,
+            negative: false,
+            part: NRect::FULL,
+            pixels: 64,
+        };
+        engine.trim();
+        let state = &mut engine.state;
+        let paused = state.detail(&job).unwrap();
+        assert_eq!(paused.status, 503);
+        let seconds: u64 = header_of(&paused, "Retry-After").unwrap().parse().unwrap();
+        assert!((1..=DETAIL_REST.as_secs()).contains(&seconds));
+        let preview = state
+            .preview(&Job {
+                file: job.file.clone(),
+                settings: job.settings.clone(),
+                full: false,
+                negative: false,
+            })
+            .unwrap();
+        assert_eq!(preview.status, 200);
+        assert!(state.detail.is_none());
+        state.trimmed = Some(Instant::now() - DETAIL_REST);
+        assert_eq!(state.detail(&job).unwrap().status, 200);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     fn run_page_test(script: &str) -> PathBuf {
         use crate::pipeline::tests::{a_shot, scan_recording};
 
-        let dir = std::env::temp_dir().join(format!("reversal-{script}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("reversal-page-{script}-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         for file in ["a.dng", "b.dng"] {
             scan_recording(&dir.join(file), a_shot());
@@ -1713,6 +1790,20 @@ mod tests {
         thread.join().unwrap();
         assert!(result.unwrap().success());
         dir
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn listing_retries_in_place_and_preserves_the_open_frame_on_refresh() {
+        let dir = run_page_test("listing");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn preview_failures_retry_with_the_current_edits_and_detail_recovers_silently() {
+        let dir = run_page_test("preview");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(target_os = "macos")]
@@ -1766,7 +1857,7 @@ mod tests {
         let folder = Folder::new(dir.clone());
         assert!(!folder.output_path("a.dng").exists());
         assert!(folder.output_path("b.dng").exists());
-        assert!(folder.listing().unfinished_save().is_empty());
+        assert!(folder.listing().unwrap().unfinished_save().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

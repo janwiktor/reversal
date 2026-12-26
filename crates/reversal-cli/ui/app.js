@@ -89,6 +89,7 @@ async function api(path, body, keepalive = false) {
     const error = new Error(problem?.error || `HTTP ${res.status}`);
     error.reason = problem?.reason;
     error.status = res.status;
+    error.retryAfter = Number(res.headers.get("Retry-After"));
     throw error;
   }
   return res;
@@ -254,9 +255,9 @@ let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // `action` is { label, run }: one thing to do about the message, which closes it.
 function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null } = {}) {
-  // A routine confirmation mustn't take away a settings warning or an interrupted save.
+  // A routine confirmation mustn't take away a warning, Retry or an interrupted save.
   // An alert can interrupt the offer until the alert is dismissed.
-  if ((noteSource?.saving || noteSource === open || offer) && text && !stay && !text.includes("\n")) return;
+  if ((noteSource?.saving || noteSource === open || noteSource === refresh || offer) && text && !stay && !text.includes("\n")) return;
   if (offer && !text) { if (!offerShown) showOffer(); return; }
   noteSource = source;
   offerShown = !!action?.offer;
@@ -287,6 +288,11 @@ function status(text = "", { stay = false, progress = false, reveal = false, act
 }
 // What failed needs reading, so it stays.
 const couldNot = (what, e) => status(`Could not ${what}: ${e.message}`, { stay: true });
+function retryNotice(head, details, source, run) {
+  status(details ? `${head}\n${details}` : head, {
+    stay: true, source, action: { label: "Retry", run },
+  });
+}
 // A message fades in, and one that follows it while it shows keeps the box: the words change at
 // once and the box takes their height, then eases to their width. Growing, it uncovers the words
 // in their final layout through a soft edge, which clears as it arrives.
@@ -356,8 +362,38 @@ $("note-action").addEventListener("click", () => {
 
 
 // ---------- Files ----------
+let listRequest = 0;
+$("list-retry").addEventListener("click", loadFiles);
 async function loadFiles() {
-  const data = await ask("/api/files");
+  const request = ++listRequest;
+  const error = $("list-error"), retry = $("list-retry");
+  retry.disabled = true;
+  let data;
+  try {
+    data = await ask("/api/files");
+    if (request !== listRequest) return;
+  } catch (e) {
+    if (request !== listRequest) return;
+    // On a refresh keep the last list and the open image. The result of a
+    // save or copy still has its own message, and Retry only reads the list.
+    if (frames.length || current || opening) {
+      $("roll-head").after(error);
+      $("frames-toggle").setAttribute("aria-describedby", "list-problem");
+    } else {
+      $("message").hidden = true;
+      $("stage").append(error);
+    }
+    $("list-problem").textContent = "Could not list files" + (e.reason === "Permission denied" ? ". Permission denied" : "");
+    error.hidden = false;
+    return;
+  } finally {
+    if (request === listRequest) retry.disabled = false;
+  }
+  const first = !folderPath;
+  // Recover a newly interrupted save, but keep a dismissed offer dismissed.
+  const recovering = !error.hidden && !unfinished.length;
+  error.hidden = true;
+  $("frames-toggle").removeAttribute("aria-describedby");
   folderPath = data.folder;
   unfinished = data.unfinished ?? [];
   // An offer has nothing left to save once the folder lists no such frames.
@@ -373,9 +409,15 @@ async function loadFiles() {
   list.replaceChildren(...frames.map(frameRow));
   list.scrollTop = scroll;
   watchThumbs();
-  if (!frames.length) $("message").textContent = "No raw files in this folder. Open a folder with NEF, CR2, CR3, ARW, RAF or DNG scans";
+  if (!frames.length && !current && !opening) {
+    $("message").textContent = "No raw files in this folder. Open a folder with NEF, CR2, CR3, ARW, RAF or DNG scans";
+    $("message").hidden = false;
+  }
   markCurrent(frameNow());
   updateSaveButton();
+  // A folder opens on its first frame, including after a failed first read.
+  if (first && !current && !opening && frames.length) open(frames[0].name);
+  if (first || recovering) offerRest();
 }
 
 function frameRow(f) {
@@ -1176,14 +1218,10 @@ function settingsFailed(error, next = null) {
   if (!next && noteSource?.saving === frame) next = noteSource.next;
   const reason = error.reason || (error.status === 404 ? "Frame unavailable" : "");
   const head = "Could not save settings" + (reason ? `. ${reason}` : "");
-  const details = error.message && error.message !== reason ? `\n${error.message}` : "";
-  const run = () => {
+  retryNotice(head, error.message !== reason && error.message, { saving: frame, next }, () => {
     if (frame !== current || request !== openRequest) return;
     if (next) open(next);
     else autosave();
-  };
-  status(head + details, {
-    stay: true, source: { saving: frame, next }, action: { label: "Retry", run },
   });
 }
 
@@ -1236,7 +1274,7 @@ async function open(name) {
   clearTimeout(straightenTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   negativeKept = false;
-  if (noteSource === open || noteSource === measure) status();
+  if (noteSource === open || noteSource === refresh || noteSource === measure) status();
   opening = name;
   current = null;  // no edits while nothing is open
   markCurrent(name);
@@ -1265,12 +1303,11 @@ async function open(name) {
     refreshThumb(name);
   } catch (e) {
     if (request !== openRequest) return;
-    if (e.reason) {
-      // No editable defaults when the file may hold settings we couldn't access.
-      $("message").textContent = `Could not open ${name}`;
-      status(`${e.reason}\n${e.message}`, {
-        stay: true, source: open,
-        action: { label: "Retry", run: () => { if (request === openRequest) open(name); } },
+    if (e.reason || e.status >= 500) {
+      // The folder can disappear between listing and opening an uncached frame.
+      $("message").textContent = e.reason ? `Could not open ${name}` : name;
+      retryNotice(e.reason || "Could not open frame", e.message, open, () => {
+        if (request === openRequest) open(name);
       });
     } else $("message").textContent = `Could not open ${name}: ${e.message}`;
   } finally {
@@ -1733,7 +1770,7 @@ async function copyAdjustments(adjust, color, files) {
     await ask("/api/adjust/copy", { adjust, color, files });
   } finally {
     // Also when it failed: the frames before the one it failed at have changed.
-    await loadFiles().catch(() => {});
+    await loadFiles();
     for (const name of files) refreshThumb(name);
   }
   status(`${color ? "Tone and color" : "Tone"} copied to ${plural(files.length, "frame")}`);
@@ -2673,13 +2710,36 @@ function previewSettings(kind) {
   return { ...(kind === "negative" ? current.auto : current.settings), adjust };
 }
 
+// A bad image mustn't replace the last usable one or end up in either cache.
+// img.decode() can stay pending for as long as the page is hidden.
+function loadImage(img, url) {
+  return new Promise((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error("Could not read the preview image"));
+    img.src = url;
+  });
+}
+
+async function previewURL(res) {
+  const url = URL.createObjectURL(await res.blob());
+  try {
+    await loadImage(new Image(), url);
+    return url;
+  } catch (e) {
+    URL.revokeObjectURL(url);
+    throw e;
+  }
+}
+
 async function refresh() {
   if (!current) return;
   if (rendering) { renderAgain = true; return; }
   rendering = true;
-  const file = current.file;
+  const frame = current, file = frame.file, full = !!tool, kind = previewKind();
+  const wanted = () => frame === current && kind === previewKind() && full === !!tool;
+  let pending;
   try {
-    const full = !!tool, kind = previewKind(), settings = previewSettings(kind);
+    const settings = previewSettings(kind);
     const key = JSON.stringify([file, full, settings]);
     const last = shots[kind];
     let shot = last;
@@ -2687,18 +2747,18 @@ async function refresh() {
       const job = { file, settings: structuredClone(settings), full, negative: kind === "negative" };
       const res = await api("/api/preview", job);
       const clipped = Number(res.headers.get("X-Clipped") || 0);
-      scanScale = Number(res.headers.get("X-Scale")) || scanScale;
-      shot = { key, kind, url: URL.createObjectURL(await res.blob()), clipped, job };
-      if (file !== current?.file) { URL.revokeObjectURL(shot.url); return; }
+      pending = await previewURL(res);
       // Releasing a hold before its first render finishes mustn't flash that view.
-      if (kind !== previewKind()) { URL.revokeObjectURL(shot.url); return; }
-      shots[kind] = shot;
+      if (!wanted()) return;
+      shot = { key, kind, url: pending, clipped, job };
+      scanScale = Number(res.headers.get("X-Scale")) || scanScale;
     }
     const img = $("photo");
-    // Not img.decode(): it can stay pending for as long as the page is hidden.
-    if (img.src !== shot.url) await new Promise((done) => { img.onload = img.onerror = done; img.src = shot.url; });
+    if (img.src !== shot.url) await loadImage(img, shot.url);
+    if (!wanted()) return;
+    shots[kind] = shot;
+    pending = null;
     if (last && last !== shot) URL.revokeObjectURL(last.url);
-    if (file !== current?.file) return;
     fullShown = full;
     shownShot = shot;
     // Areas drawn on the entire scan don't fit a picture that isn't it.
@@ -2710,18 +2770,25 @@ async function refresh() {
     showDetail();
     $("view").hidden = false;
     $("message").hidden = true;
+    if (noteSource === refresh) status();
     fit();
     if (tool === "show") {
       await loadHolder();
-      if (file !== current?.file) return;
+      if (!wanted()) return;
     }
     // A preview requested before a tool opened isn't the entire scan. Another follows it.
     if (full) drawOverlay();
     // Both comparisons leave the edited picture's histogram in place.
     if (kind === "positive") histogram(img, shot.clipped);
   } catch (e) {
-    if (file === current?.file) couldNot("update the preview", e);
+    if (!wanted() || renderAgain) return;
+    if ($("view").hidden) $("message").textContent = file;
+    const head = "Could not update preview" + (e.reason === "Out of memory" ? ". Out of memory" : "");
+    retryNotice(head, e.message, refresh, () => {
+      if (frame === current) refresh();
+    });
   } finally {
+    if (pending) URL.revokeObjectURL(pending);
     rendering = false;
     if (renderAgain) { renderAgain = false; refresh(); }
   }
@@ -2971,6 +3038,7 @@ const DETAIL_MAX_SIDE = 3200;
 // the part it covers and the gain it's sharp to. Each comparison keeps its own.
 const details = { positive: null, negative: null, before: null };
 let detailTimer = 0, detailLoading = false, detailAgain = false;
+let detailResumeAt = 0;
 // The sharper part made for the preview on screen, if there is one.
 const detailNow = () => {
   const has = shownShot && !$("view").hidden && details[shownShot.kind];
@@ -2978,7 +3046,7 @@ const detailNow = () => {
 };
 function wantDetail() {
   clearTimeout(detailTimer);
-  detailTimer = setTimeout(loadDetail, DETAIL_PAUSE_MS);
+  detailTimer = setTimeout(loadDetail, Math.max(DETAIL_PAUSE_MS, detailResumeAt - performance.now()));
 }
 // Lays the sharper part made for the preview on screen over it, or hides the one that isn't.
 function showDetail() {
@@ -2988,7 +3056,7 @@ function showDetail() {
   for (const [side, v] of [["left", has.part.x0], ["top", has.part.y0], ["width", has.part.x1 - has.part.x0], ["height", has.part.y1 - has.part.y0]]) detail.style[side] = `${v * 100}%`;
   if (detail.src !== has.url) detail.src = has.url;
 }
-async function loadDetail() {
+async function loadDetail(retrying = false) {
   if (detailLoading) { detailAgain = true; return; }
   const shot = shownShot, view = $("view").getBoundingClientRect(), stage = $("stage").getBoundingClientRect();
   const gain = view.width * devicePixelRatio / $("photo").naturalWidth;
@@ -3011,20 +3079,25 @@ async function loadDetail() {
   detailLoading = true;
   try {
     const res = await api("/api/detail", { ...shot.job, part, pixels });
-    const url = URL.createObjectURL(await res.blob());
-    // Loaded apart from the page, so it shows whole, and a picture that changes meanwhile can't
-    // leave this waiting.
-    const loaded = new Image();
-    await new Promise((done) => { loaded.onload = loaded.onerror = done; loaded.src = url; });
+    const url = await previewURL(res);
+    if (shot !== shownShot || $("view").hidden) { URL.revokeObjectURL(url); return; }
     const kind = shot.kind, last = details[kind];
     details[kind] = { key: shot.key, part, gain: gain * pixels / side, url };
     showDetail();
     if (last) URL.revokeObjectURL(last.url);
-  } catch {
-    // The preview stays, as sharp as it is.
+  } catch (e) {
+    // Leave the preview in place. Respect the engine's pause after a memory
+    // warning, or try a transient failure once more while the view is still.
+    if (e.retryAfter > 0) {
+      detailResumeAt = performance.now() + e.retryAfter * 1000;
+      wantDetail();
+    } else if (!retrying && shot === shownShot && (!e.status || e.status >= 500)) {
+      clearTimeout(detailTimer);
+      detailTimer = setTimeout(() => loadDetail(true), 1000);
+    }
   } finally {
     detailLoading = false;
-    if (detailAgain) { detailAgain = false; loadDetail(); }
+    if (detailAgain) { detailAgain = false; wantDetail(); }
   }
 }
 
@@ -3069,11 +3142,9 @@ function histogram(img, storedClipped) {
   const lowOver = low / n > CLIP_SHOWN, highOver = high / n > CLIP_SHOWN, storedOver = storedClipped >= CLIP_STORED;
   $("clip-low").classList.toggle("over", lowOver);
   $("clip-high").classList.toggle("over", highOver);
-  $("clip-high").title = highOver && !storedOver ? "The DNG keeps these. Lower Whites or use Flat to see them." : "";
-  // "Clipped" above is only the preview's and the DNG keeps it; these pixels are gone for good.
-  // The words go in first, so the box grows to their height.
-  $("stored").textContent = `${(storedClipped * 100).toFixed(2)}% of highlights beyond DNG range`;
-  $("stored").title = "Brighter than the DNG can store. Lower Exposure to keep them.";
+  // The preview covers the view. DNG clipping is measured inside the crop
+  // or measured area, so zero there says nothing about the rest of the view.
+  $("stored").textContent = `${(storedClipped * 100).toFixed(2)}% of measured pixels beyond DNG range`;
   showHistRows(lowOver || highOver, storedOver);
 }
 
@@ -3117,11 +3188,7 @@ setBusy(false);
 showHistRows(false, false, { now: true });
 for (const id of ["choose-folder", "start-open"]) $(id).addEventListener("click", () => toShell("chooseFolder"));
 
-loadFiles().then(() => {
-  // A folder opens on its first frame: an empty stage only asks for a tap that's always the same.
-  if (!current && !opening && frames.length) open(frames[0].name);
-  offerRest();
-}).catch((e) => { $("message").textContent = `Could not list files: ${e.message}`; }).finally(() => toShell("ready"));
+loadFiles().finally(() => toShell("ready"));
 // Reloaded while saving: pick the progress back up.
 ask("/api/export/status").then((s) => { if (s.running) { batch = s; updateSaveButton(); followBatch(); } }).catch(() => {});
 addEventListener("pagehide", saveOnExit);
