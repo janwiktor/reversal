@@ -64,18 +64,24 @@ dismissNote();
 check(warning(), "Dismissing the delayed reminder lost the film base warning");
 dismissNote();
 
+// If the last edit is still rendering, open queues this frame's preview.
+// The reminder appears when that preview arrives.
+const revisit = async () => {
+  developNotices.delete("a.dng");
+  await open("a.dng");
+  await waitFor(() => !rendering);
+  check(showing(), "Missing reminder on a new visit");
+};
+
 // Recalling the warning early consumes it. It must not repeat after dismissal.
-developNotices.delete("a.dng");
-await open("a.dng");
-check(showing(), "Missing reminder before manual recall");
+await revisit();
 baseWarning.click();
 check(warning(), "The warning icon did not interrupt the reminder");
 dismissNote();
 check(!noteSource, "The manually recalled warning appeared twice");
 
 // Opening the sample editor consumes the warning, even if the reminder is still up.
-developNotices.delete("a.dng");
-await open("a.dng");
+await revisit();
 setTool("base");
 dismissNote();
 setTool(null);
