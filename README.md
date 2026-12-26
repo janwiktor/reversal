@@ -98,9 +98,11 @@ Choose **Custom** to adjust the crop, film base or measured area. Drag inside th
 
 ### Matching a roll
 
-Frames of one roll can share a film base. Choose Match film base… under Setup, review the film base measured on each frame, and select which frames to use; or pass `--roll` on the command line. Each frame gets the film base at its own shutter time, ISO and aperture, so frames shot at different exposures still match. This helps most when some scans don't show the unexposed edge of the film. When none do, as with a holder cut tight to the frame, the base comes from the thinnest film across the selected frames. Each frame keeps its own color analysis and Develop settings.
+Select the frames to match in **Frames**, or clear the selection to match the entire roll. Choose **Match film base…** in Setup. Review the readings and check the ones to use as references. One is enough. Every frame in the original selection gets the match, including frames with custom samples.
 
-Matched frames have a third film base option, **Roll**. Switch to **Detect** or **Custom** on a frame and choose **Roll** again to return to the match. Frames with custom samples get the match too, and keep their sample under Custom.
+Matched frames have a third film base option, **Roll**. Switch to **Detect** or **Custom** on a frame and choose **Roll** again to return to the match.
+
+Each frame gets the shared base at its own shutter time, ISO and aperture. When no reference shows clear film, Reversal estimates the base from the thinnest film across the references. Each frame keeps its own measured area and Develop settings. On the command line, use `--roll` to match the inputs.
 
 ## Building from source
 

@@ -525,15 +525,20 @@ dialog[open], dialog[open]::backdrop { transition: opacity var(--fade) var(--eas
   dialog[open]::backdrop { opacity: 0; }
 }
 #roll-flow h2, #about h2 { font-size: 13px; margin: 0 0 8px; }
+#roll-title:focus-visible { outline: none; }  /* focused as each step starts, not a control */
 #roll-flow p, #about p { line-height: 17px; margin: 0 0 8px; color: var(--ink-quiet); }
 #roll-flow .warn { color: var(--warn); }
 .progress { height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; margin-bottom: 8px; }
 .progress div { height: 100%; width: 0; background: var(--fill); }
 #roll-table { max-height: 42vh; overflow-y: auto; margin-bottom: 10px; background: var(--field); border-radius: 4px; }
-.roll-row { display: grid; grid-template-columns: var(--check) minmax(0, 1fr) auto; align-items: center; gap: 8px; height: max(26px, var(--hit)); padding: 0 10px; }
+.roll-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-height: max(26px, var(--hit)); padding: 0 10px; }
+.roll-row label { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; }
+.roll-row button { background: none; border: 0; padding: 0; min-height: var(--hit); text-decoration: underline dotted; text-underline-offset: 3px; }
+.roll-row p { grid-column: 1 / -1; }
 .roll-row + .roll-row { border-top: 1px solid #2a2a2a; }
 .roll-row .note { color: var(--ink-quiet); font-size: var(--text-small); white-space: nowrap; }
 #roll-result { margin-bottom: 12px; color: var(--ink-quiet); }
+#roll-flow .dialog-actions { flex-wrap: wrap; row-gap: max(8px, calc(var(--hit) - var(--control-h))); }
 #about { -webkit-user-select: text; user-select: text; }
 /* Addresses are long words: on a phone they break where they must. */
 #about p { overflow-wrap: anywhere; }
