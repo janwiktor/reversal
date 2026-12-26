@@ -114,8 +114,8 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
   `macos-26` or later once the shortage ends, or when CI needs a newer SDK.
 - `packaging/macos/local-check.sh` is the check on Apple Silicon. It runs the same tests on the
   owner's Mac, builds the iOS app with the Xcode there, pushes the branch's last commit and marks it
-  `macOS (local)` on GitHub. On a pull request whose last commit has the owner's mark, CI skips its
-  macOS tests, which counts as passing. Run it before merging, on Dependabot's pull requests too, and
+  `macOS (local)` on GitHub. On a pull request whose last commit has the owner's mark, and that isn't
+  behind its base branch, CI skips its macOS tests, which counts as passing. Run it before merging, on Dependabot's pull requests too, and
   never set the mark by hand. Don't connect a Mac to this public repo as a self-hosted runner: a
   pull request from a fork could run its code there.
 - `.github/workflows/retry.yml` starts jobs that never got a runner again, up to 5 attempts in all.

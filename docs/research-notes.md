@@ -229,7 +229,7 @@ We also decided against our own raw-to-DNG step, since it adds nothing to the in
 
 Building LibRaw without OpenMP, lcms and libjpeg kept DNGs byte-identical on three test files. The cost is that DNGs with lossy JPEG compression can't be read.
 
-An engine for Apple Silicon can be built on an Intel Mac. Built that way under emulation, it wrote DNGs byte-identical to those of one built on Apple Silicon, on four scans, and so did one built with the macOS 26.5 SDK in place of 27.2. An engine for Intel doesn't match them: 0.1 to 2.9% of the values differ, by at most 0.03 of 65,535 on average over a frame, but by up to 3,269 in single pixels. So CI builds the apps on Intel runners, and the tests also run on an Apple Silicon Mac before a merge.
+An engine for Apple Silicon can be built on an Intel Mac. Built that way under emulation, it wrote DNGs byte-identical to those of one built on Apple Silicon, on four scans, and so did one built with the macOS 26.5 SDK in place of 27.2. An engine for Intel doesn't match them: 0.1 to 2.9% of the values differ, by at most 0.03 of 65,535 on average over a frame, but by up to 3,269 in single pixels. So CI builds the apps on Intel runners, and `packaging/macos/local-check.sh` is there to run the tests on an Apple Silicon Mac.
 
 ### Output encoding
 

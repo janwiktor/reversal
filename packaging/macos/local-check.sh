@@ -9,11 +9,24 @@
 #
 # It checks the commit in a clone of its own, in dist/local-check, so uncommitted changes neither
 # count nor get in the way. CI takes the mark only from the repo's owner, so gh has to be signed in
-# as them. Needs an Apple Silicon Mac, what the Mac and iOS apps need to build, and gh.
+# as them, and only while the branch has everything in the one it merges into. Needs an Apple Silicon
+# Mac, what the Mac and iOS apps need to build, and gh.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 cd "$root"
+
+# One at a time: a second one would change the clone while the first tests it. The system lets go of
+# the lock when this ends, however it ends.
+if [ "${LOCAL_CHECK_LOCKED:-}" != "$root" ]; then
+  mkdir -p dist
+  status=0
+  LOCAL_CHECK_LOCKED="$root" lockf -s -k -t 0 dist/local-check.lock "$root/packaging/macos/local-check.sh" "$@" || status=$?
+  if [ "$status" = 75 ]; then
+    echo "A local check is already running in this folder." >&2
+  fi
+  exit "$status"
+fi
 
 if [ "$(uname -m)" != arm64 ]; then
   echo "This stands in for tests on Apple Silicon, so it needs an Apple Silicon Mac." >&2
@@ -28,6 +41,12 @@ commit="$(git rev-parse HEAD)"
 repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 if [ "$(gh api user --jq .login)" != "${repo%%/*}" ]; then
   echo "CI only takes the mark from ${repo%%/*}: sign in to gh as them." >&2
+  exit 1
+fi
+base="$(gh pr view "$branch" --json baseRefName --jq .baseRefName 2>/dev/null || echo main)"
+git fetch --quiet origin "$base"
+if ! git merge-base --is-ancestor FETCH_HEAD "$commit"; then
+  echo "The branch is behind $base, so CI wouldn't take the mark: bring it up to date first." >&2
   exit 1
 fi
 
@@ -45,12 +64,17 @@ xcodebuild -project "$clone/packaging/ios/Reversal.xcodeproj" -scheme Reversal -
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath "$clone/dist/build/ios/DerivedData" CODE_SIGNING_ALLOWED=NO build >"$ios_log" 2>&1 &
 ios_build=$!
-trap 'kill "$ios_build" 2>/dev/null || true' EXIT
+trap 'kill "$ios_build" 2>/dev/null || true; wait "$ios_build" 2>/dev/null || true' EXIT
 "$clone/packaging/macos/test.sh"
 echo "== The iOS app builds"
 if ! wait "$ios_build"; then
   tail -40 "$ios_log" >&2
   echo "The iOS app didn't build. The whole log is $ios_log" >&2
+  exit 1
+fi
+
+if [ "$(git -C "$clone" rev-parse HEAD)" != "$commit" ] || ! git -C "$clone" diff --quiet HEAD; then
+  echo "$clone changed during the check, so it doesn't count." >&2
   exit 1
 fi
 

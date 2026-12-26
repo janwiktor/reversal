@@ -30,6 +30,7 @@ jobs:
           WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
           EVENT: ${{ github.event.workflow_run.event }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
           jobs="$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --jq '.jobs[]
             | if .conclusion == "cancelled" and (.steps | length) == 0 then "no runner: " + .name
@@ -40,9 +41,10 @@ jobs:
             echo "Nothing to retry."
             exit 0
           fi
-          # An older run would take the place of a newer one on the same branch.
+          # No Mac for a run that a newer push has made out of date. Forks can share branch names.
           newest="$(gh api --method GET "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs" \
-            -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 --jq '.workflow_runs[0].id')"
+            -f branch="$BRANCH" -f event="$EVENT" -F per_page=100 \
+            --jq '[.workflow_runs[] | select(.head_repository.full_name == env.HEAD_REPO)][0].id')"
           if [ "$newest" != "$RUN" ]; then
             echo "Run $newest is newer."
             exit 0
