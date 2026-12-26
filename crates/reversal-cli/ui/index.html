@@ -155,7 +155,10 @@
   <!-- How the scan is read. These can break the conversion, so they come first. -->
   <div class="panel-head" id="setup-head">
     <span id="h-setup">Setup</span>
-    <button type="button" class="head-btn" id="show-areas" aria-pressed="false" title="Show the film base, measured area, final crop and detected film holder on the entire scan">Show areas</button>
+    <span class="head-btns">
+      <button type="button" class="head-btn" id="show-areas" aria-pressed="false" title="Show the film base, measured area, final crop and detected film holder on the entire scan">Show areas</button>
+      <button type="button" class="head-btn" id="reset-roll" hidden aria-label="Reset film base matching" title="Reset film base matching for the entire roll">Reset</button>
+    </span>
   </div>
   <section id="setup" aria-labelledby="h-setup">
     <div class="row first">

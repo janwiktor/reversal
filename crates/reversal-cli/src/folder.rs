@@ -64,9 +64,8 @@ impl CopyError {
 /// behind, and the page offers to finish.
 const SAVING_LIST: &str = ".reversal-saving.json";
 
-/// A frame's settings with its roll's film base, and the ones they replace. Only settings are
-/// kept until the entire roll is ready, so a long roll doesn't hold every scan's analysis image
-/// in memory at once.
+/// Keep only settings until the entire roll is ready, so a long roll doesn't
+/// hold every scan's analysis image in memory at once.
 pub struct RollFrame {
     file: String,
     before: Option<Vec<u8>>,
@@ -82,12 +81,11 @@ fn local_base(settings: &Settings) -> Option<NRect> {
     })
 }
 
-/// Switch a frame to its roll's film base, keeping its own sample for Custom.
-fn set_roll_base(settings: &mut Settings, rgb: [f32; 3], small: &Rgb32) {
+fn set_roll_base(settings: &mut Settings, rgb: Option<[f32; 3]>, small: &Rgb32) {
     let custom = local_base(settings);
-    settings.roll = Some(RollMatch { rgb, custom });
-    settings.hints.base = None;
-    settings.hints.base_rgb = Some(rgb);
+    settings.roll = rgb.map(|rgb| RollMatch { rgb, custom });
+    settings.hints.base = if rgb.is_none() { custom } else { None };
+    settings.hints.base_rgb = rgb;
     let straight = small.straighten(settings.adjust.straighten);
     let film = Some(settings.estimate.film);
     settings.estimate = invert::measure_frame(&straight, &settings.hints, film).0;
@@ -135,6 +133,8 @@ pub struct FrameState {
     pub edited: bool,
     /// The film type, film base or measured area were set by hand.
     pub manual_setup: bool,
+    /// The roll is available even when a local source is active.
+    pub matched: bool,
 }
 
 /// The parts of a sidecar that are the user's, readable from any model version.
@@ -383,6 +383,7 @@ impl Listing<'_> {
         FrameState {
             saved,
             edited: used(&now) != used(&before) || now.adjust != before.adjust || another_film,
+            matched: now.roll.is_some() || now.hints.base_rgb.is_some(),
             manual_setup: now.hints.film.is_some()
                 || now.hints.base.is_some()
                 || now.hints.analysis.is_some()
@@ -692,19 +693,20 @@ impl Folder {
         Ok(reading(detected.rgb, source, detected.picture))
     }
 
-    /// The settings a frame gets with its roll's film base, ready before anything is written.
-    /// Anything the user should know about the settings it starts from comes back as a warning.
+    /// None restores the frame's own reading, both for Reset and when a
+    /// replacement match covers fewer frames than the last one. Anything the user should
+    /// know about the settings it starts from comes back as a warning.
     pub fn prepare_roll_frame(
         &self,
         file: &str,
-        base_rgb: [f32; 3],
+        rgb: Option<[f32; 3]>,
     ) -> Result<(RollFrame, Option<SettingsWarning>), String> {
         let before = self
             .read_sidecar(file)
             .map_err(|e| format!("Could not access saved settings: {e}"))?;
         let (small, _) = self.roll_image(file)?;
         let (mut settings, warning) = settings_from(before.as_deref(), &small);
-        set_roll_base(&mut settings, base_rgb, &small);
+        set_roll_base(&mut settings, rgb, &small);
         let frame = RollFrame {
             file: file.to_string(),
             before,
@@ -932,17 +934,21 @@ mod tests {
         let rgb = [0.7, 0.6, 0.5];
         frame.hints.base = Some(NRect::FULL);
         frame.adjust.exposure = 15.0;
-        set_roll_base(&mut frame, rgb, &small);
+        set_roll_base(&mut frame, Some(rgb), &small);
         assert_eq!(frame.hints.base, None);
         assert_eq!(frame.estimate.base_rgb, rgb);
         assert_eq!(local_base(&frame), Some(NRect::FULL));
-        // An earlier match isn't a local choice, and Detect chosen since then is.
-        set_roll_base(&mut frame, [0.6; 3], &small);
-        assert_eq!(local_base(&frame), Some(NRect::FULL));
-        frame.hints.base_rgb = None;
-        set_roll_base(&mut frame, rgb, &small);
-        assert_eq!(local_base(&frame), None);
+        set_roll_base(&mut frame, Some([0.6; 3]), &small);
+        let mut detect = frame.clone();
+        detect.hints.base_rgb = None;
+        set_roll_base(&mut detect, None, &small);
+        assert_eq!(detect.hints, Hints::default());
+        assert_eq!(detect.roll, None);
+        set_roll_base(&mut frame, None, &small);
+        assert_eq!(frame.hints.base, Some(NRect::FULL));
+        assert_eq!(frame.hints.base_rgb, None);
         assert_eq!(frame.adjust.exposure, 15.0);
+        assert_eq!(frame.roll, None);
     }
 
     #[test]
@@ -973,14 +979,18 @@ mod tests {
         scan_recording(&folder.dir.join(file), a_shot());
         let path = folder.sidecar(file);
         std::fs::write(&path, b"broken").unwrap();
-        let (frame, warning) = folder.prepare_roll_frame(file, [0.2; 3]).unwrap();
+        let (frame, warning) = folder.prepare_roll_frame(file, Some([0.2; 3])).unwrap();
         assert_eq!(warning, Some(SettingsWarning::Invalid));
         assert_eq!(std::fs::read(&path).unwrap(), b"broken");
         folder.apply_roll_base(&[frame]).unwrap();
         let backup = path.with_extension("json.bak");
         assert_eq!(std::fs::read(backup).unwrap(), b"broken");
-        let (_, warning) = folder.prepare_roll_frame(file, [0.2; 3]).unwrap();
+        assert!(folder.frame_state(file).matched);
+        let (frame, warning) = folder.prepare_roll_frame(file, None).unwrap();
         assert_eq!(warning, None);
+        folder.apply_roll_base(&[frame]).unwrap();
+        assert!(!folder.frame_state(file).matched);
+        assert!(!folder.frame_state(file).edited);
     }
 
     #[test]
@@ -1037,11 +1047,11 @@ mod tests {
         frame.hints.base_rgb = Some([0.2; 3]);
         std::fs::write(folder.output_path("a.NEF"), b"dng").unwrap();
         std::fs::write(folder.in_dng("a.NEF"), settings_json(&frame)).unwrap();
-        // Switching to Roll and back to Custom leaves only the sample.
-        frame.hints.base_rgb = None;
+        // Reset leaves only the sample, as switching to Roll and back to Custom does.
+        set_roll_base(&mut frame, None, &small_scan());
         folder.save_settings("a.NEF", &frame).unwrap();
         let state = folder.frame_state("a.NEF");
-        assert!(state.saved && !state.edited);
+        assert!(state.saved && !state.edited && !state.matched);
         frame.hints.base = None;
         folder.save_settings("a.NEF", &frame).unwrap();
         assert!(folder.frame_state("a.NEF").edited);
@@ -1457,7 +1467,7 @@ mod tests {
         assert!(folder.save_settings(file, &settings()).is_err());
         assert!(folder.save_adjustments(file, &settings()).is_err());
         assert!(folder.read_roll_base(file).is_err());
-        assert!(folder.prepare_roll_frame(file, [0.2; 3]).is_err());
+        assert!(folder.prepare_roll_frame(file, Some([0.2; 3])).is_err());
         let frame = RollFrame {
             file: file.to_string(),
             before: None,
