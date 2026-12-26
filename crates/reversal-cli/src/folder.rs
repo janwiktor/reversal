@@ -40,6 +40,25 @@ pub struct Folder {
     saving: Mutex<()>,
 }
 
+/// Copy checks all settings before writing. A write failure can leave earlier
+/// frames updated, so report how far it got along with the original error.
+#[derive(Debug, PartialEq)]
+pub struct CopyError {
+    pub file: Option<String>,
+    pub copied: usize,
+    pub message: String,
+}
+
+impl CopyError {
+    fn new(file: Option<&str>, copied: usize, error: impl ToString) -> Self {
+        Self {
+            file: file.map(str::to_owned),
+            copied,
+            message: error.to_string(),
+        }
+    }
+}
+
 /// The frames of a save that are still to be written, kept next to the DNGs while it runs. A
 /// save that was cut short, by the app being closed or the device needing a rest, leaves it
 /// behind, and the page offers to finish.
@@ -102,6 +121,9 @@ pub struct FrameState {
 struct SavedChoices {
     #[serde(default)]
     model: u32,
+    /// Copy can update Develop without decoding the scan or replacing its measurements.
+    #[serde(default)]
+    develop_model: Option<u32>,
     #[serde(default)]
     hints: Hints,
     #[serde(default)]
@@ -133,6 +155,11 @@ fn develop_copied(
         .unwrap_or_default();
     let before = serde_json::to_value(&own)?;
     let after = serde_json::to_value(own.with_develop_of(from, color))?;
+    // Keep the old estimate and its model together. The next open or export
+    // must still measure again, but the copied adjustments are already current.
+    if before != after && !saved["estimate"].is_null() && saved["model"] != MODEL_VERSION {
+        saved["develop_model"] = serde_json::json!(MODEL_VERSION);
+    }
     match saved.get_mut("adjust").and_then(Value::as_object_mut) {
         Some(adjust) => {
             for (name, value) in after.as_object().into_iter().flatten() {
@@ -177,16 +204,19 @@ fn decode_settings(bytes: &[u8]) -> serde_json::Result<Stored> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SettingsWarning {
     Invalid,
-    Remeasured,
+    Older,
+    Newer,
 }
 
 impl SettingsWarning {
     pub fn message(self) -> &'static str {
         match self {
             Self::Invalid => "Could not read saved settings on this frame. Using defaults",
-            Self::Remeasured => {
-                "These settings are from an older version, so colors were measured again. \
-                 Check your adjustments"
+            Self::Older => {
+                "Develop settings come from an older version of Reversal. Check your adjustments."
+            }
+            Self::Newer => {
+                "Develop settings come from a newer version of Reversal. Check your adjustments."
             }
         }
     }
@@ -204,7 +234,13 @@ pub fn saved_settings(
         Ok(Stored::Choices(choices)) => choices,
         Err(_) => return (auto.clone(), Some(SettingsWarning::Invalid)),
     };
-    let measured = choices.estimate.is_some();
+    let develop_model = choices.develop_model.unwrap_or(choices.model);
+    let warning = match develop_model.cmp(&MODEL_VERSION) {
+        _ if choices.estimate.is_none() => None,
+        std::cmp::Ordering::Less => Some(SettingsWarning::Older),
+        std::cmp::Ordering::Greater => Some(SettingsWarning::Newer),
+        std::cmp::Ordering::Equal => None,
+    };
     // An older model's measurements mean nothing now, and a sidecar that holds only choices,
     // as [`Folder::copy_develop`] writes for a frame that was never opened, has none: measure,
     // and keep the user's choices.
@@ -215,8 +251,7 @@ pub fn saved_settings(
     );
     settings.hints = choices.hints;
     settings.custom_crop = choices.custom_crop;
-    // Only measurements that were there and are now replaced are worth a word.
-    (settings, measured.then_some(SettingsWarning::Remeasured))
+    (settings, warning)
 }
 
 /// A frame's settings: from its sidecar, or the automatic ones if it has none.
@@ -510,9 +545,12 @@ impl Folder {
     /// may be older, when a roll is rewriting them.
     pub fn save_adjustments(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
         let _changing = lock(&self.sidecars);
+        // A roll writes current measurements. For an older file, keep the
+        // fresh measurements the page received when the frame opened.
         let on_disk = self
             .settings_for_update(file)?
-            .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok());
+            .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
+            .filter(|saved| saved.model == MODEL_VERSION);
         match on_disk {
             Some(mut saved) => {
                 saved.adjust = settings.adjust.clone();
@@ -536,7 +574,7 @@ impl Folder {
         from: &Adjust,
         color: bool,
         files: &[String],
-    ) -> Result<usize, String> {
+    ) -> Result<usize, CopyError> {
         let mut files: Vec<&String> = files.iter().collect();
         files.sort();
         files.dedup();
@@ -549,14 +587,15 @@ impl Folder {
             let path = self.sidecar(file);
             let stored = self
                 .settings_for_update(file)
-                .map_err(|e| format!("{file}: {e}"))?;
+                .map_err(|e| CopyError::new(Some(file), 0, e))?;
             let copied = develop_copied(stored.as_deref(), from, color)
-                .map_err(|e| format!("{file}: {e}"))?;
+                .map_err(|e| CopyError::new(Some(file), 0, e))?;
             sidecars.push((file, path, copied));
         }
-        std::fs::create_dir_all(&self.out_dir).map_err(|e| e.to_string())?;
-        for (file, path, bytes) in sidecars {
-            reversal_core::write_atomic(&path, &bytes).map_err(|e| format!("{file}: {e}"))?;
+        std::fs::create_dir_all(&self.out_dir).map_err(|e| CopyError::new(None, 0, e))?;
+        for (copied, (file, path, bytes)) in sidecars.into_iter().enumerate() {
+            reversal_core::write_atomic(&path, &bytes)
+                .map_err(|e| CopyError::new(Some(file), copied, e))?;
         }
         Ok(files.len())
     }
@@ -882,6 +921,21 @@ mod tests {
     }
 
     #[test]
+    fn saving_adjustments_replaces_an_old_models_measurements() {
+        let temp = TempFolder::new("old-adjustments");
+        let folder = &temp.0;
+        let mut old = settings();
+        old.model = MODEL_VERSION - 1;
+        old.estimate.base_rgb = [0.2; 3];
+        folder.save_settings("a.NEF", &old).unwrap();
+        let mut edited = settings();
+        edited.adjust.exposure = 15.0;
+        folder.save_adjustments("a.NEF", &edited).unwrap();
+        let bytes = folder.read_sidecar("a.NEF").unwrap().unwrap();
+        assert_eq!(serde_json::from_slice::<Settings>(&bytes).unwrap(), edited);
+    }
+
+    #[test]
     fn saving_adjustments_keeps_what_a_roll_measured() {
         let temp = TempFolder::new("adjustments");
         let folder = &temp.0;
@@ -1008,17 +1062,34 @@ mod tests {
         let (now, _) = saved_settings(&sidecar, &auto, &small);
         assert_eq!((now.adjust.exposure, now.adjust.temperature), (-5.0, 12.0));
 
-        // An older model's sidecar keeps what it holds, and still says it was measured again.
+        // Copy leaves the old measurements for opening to replace. Only a
+        // change to Develop clears the reminder, and only for this model.
         let old =
             json!({ "model": 1, "estimate": { "log_range": 3 }, "adjust": { "whites": 9.0 } });
+        let same = Adjust {
+            whites: 9.0,
+            ..Adjust::default()
+        };
+        let unchanged = develop_copied(Some(old.to_string().as_bytes()), &same, true).unwrap();
+        assert_eq!(
+            saved_settings(&unchanged, &auto, &small).1,
+            Some(SettingsWarning::Older)
+        );
         std::fs::write(folder.sidecar("b.NEF"), old.to_string()).unwrap();
         folder.copy_develop(&from, true, &files[1..]).unwrap();
         let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
-        let kept: serde_json::Value = serde_json::from_slice(&sidecar).unwrap();
+        let mut kept: serde_json::Value = serde_json::from_slice(&sidecar).unwrap();
         assert_eq!(kept["estimate"], old["estimate"]);
+        assert_eq!(kept["model"], old["model"]);
         let (now, warning) = saved_settings(&sidecar, &auto, &small);
         assert_eq!(now.adjust.exposure, -5.0);
-        assert!(warning.is_some());
+        assert_eq!(now.model, MODEL_VERSION);
+        assert_eq!(warning, None);
+        kept["develop_model"] = json!(MODEL_VERSION - 1);
+        assert_eq!(
+            saved_settings(kept.to_string().as_bytes(), &auto, &small).1,
+            Some(SettingsWarning::Older)
+        );
 
         // Replacing invalid settings preserves the original, including non-JSON data.
         std::fs::write(folder.sidecar("b.NEF"), b"not json").unwrap();
@@ -1093,7 +1164,9 @@ mod tests {
         std::fs::create_dir_all(folder.sidecar("b.NEF")).unwrap();
         let files = ["a.NEF", "b.NEF", "c.NEF"].map(String::from);
         let failed = folder.copy_develop(&from, true, &files).unwrap_err();
-        assert!(failed.starts_with("b.NEF: "), "{failed}");
+        assert_eq!(failed.file.as_deref(), Some("b.NEF"));
+        assert_eq!(failed.copied, 0);
+        assert!(!failed.message.is_empty());
         assert!(!folder.sidecar("a.NEF").exists() && !folder.sidecar("c.NEF").exists());
     }
 
@@ -1202,7 +1275,7 @@ mod tests {
     #[test]
     fn older_settings_keep_the_users_choices_and_are_measured_again() {
         let (auto, small) = (settings(), small_scan());
-        let old_sidecar = json!({
+        let mut old_sidecar = json!({
             "model": 1,
             "estimate": { "d_lo": [0, 0, 0], "log_range": 3 },
             "hints": { "analysis": { "x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 0.5 } },
@@ -1213,6 +1286,11 @@ mod tests {
         assert_eq!(s.model, MODEL_VERSION);
         assert_eq!(s.adjust.exposure, 20.0);
         assert_eq!(s.hints.analysis, Some(s.estimate.area));
-        assert!(warning.is_some());
+        assert_eq!(warning, Some(SettingsWarning::Older));
+        old_sidecar["model"] = json!(MODEL_VERSION + 1);
+        assert_eq!(
+            saved_settings(old_sidecar.to_string().as_bytes(), &auto, &small).1,
+            Some(SettingsWarning::Newer)
+        );
     }
 }

@@ -88,6 +88,8 @@ async function api(path, body, keepalive = false) {
     try { problem = await res.json(); } catch {}
     const error = new Error(problem?.error || `HTTP ${res.status}`);
     error.reason = problem?.reason;
+    error.file = problem?.file;
+    error.copied = problem?.copied;
     error.status = res.status;
     error.retryAfter = Number(res.headers.get("Retry-After"));
     throw error;
@@ -248,49 +250,85 @@ const READ_MS = 3500, READ_MS_PER_CHAR = 40, READ_FREE_CHARS = 40, READ_MAX_MS =
 const DOUBLE_CLICK_MS = 400;
 let noteTimer = 0, dismissTimer = 0;
 let noteSource = null;  // the control or operation the message belongs to
+let noteProtected = false;  // a routine confirmation must not displace this message
+// Retain at most one result or Retry per operation. If another message takes
+// its place, bring it back on dismissal unless the operation already recovered.
+const pendingNotes = new Map();
+const noteKey = (source) => source?.saving ? settingsFailed : source;
+function resolveNote(key) {
+  pendingNotes.delete(key);
+  if (noteKey(noteSource) === key) status();
+}
 let noteAction = null;  // what the message's own button does
+// One reminder per frame while this roll is open, independent of Undo history.
+const developNotices = new Set();
 // An interrupted save can be resumed or canceled. Dismissing its offer
 // hides it for this visit without changing the list kept in the folder.
 let offer = null;
 let offerShown = false;  // the message on screen is the offer
-// `action` is { label, run }: one thing to do about the message, which closes it.
-function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null } = {}) {
-  // A routine confirmation mustn't take away a warning, Retry or an interrupted save.
-  // An alert can interrupt the offer until the alert is dismissed.
-  if ((noteSource?.saving || noteSource === open || noteSource === refresh || offer) && text && !stay && !text.includes("\n")) return;
-  if (offer && !text) { if (!offerShown) showOffer(); return; }
+// An action has a label and a run function. Decisions add a separate Cancel button.
+function status(text = "", options = {}) {
+  const { stay = false, progress = false, reveal = false, action = null, retain = false } = options;
+  let { source = null } = options;
+  const stays = !!text && (stay || text.includes("\n"));
+  if (text) {
+    if (offer && !stays && !retain) return;
+    if (noteProtected && !stays && !retain && !(action && noteSource === open)) return;
+    if (retain) {
+      pendingNotes.delete(noteKey(source));
+      pendingNotes.set(noteKey(source), { text, options });
+    }
+  } else {
+    pendingNotes.delete(noteKey(noteSource));
+    const previous = Array.from(pendingNotes.values()).at(-1);
+    if (previous) return status(previous.text, previous.options);
+    if (offer) { if (!offerShown) showOffer(); return; }
+  }
+  // Give the version reminder its reading time before the persistent warning.
+  // Both belong to this frame, even when a save or Retry interrupts them.
+  if (!text && current && !$("view").hidden) {
+    if (current.developNotice) {
+      text = current.developNotice;
+      current.developNotice = null;
+      developNotices.add(current.file);
+      source = developNotices;
+    } else if (current.pendingBaseWarning && tool !== "base" && baseIsGuessed()) {
+      return showBaseWarning();
+    }
+  }
   noteSource = source;
   offerShown = !!action?.offer;
   const [head, ...rest] = text.split("\n");
   clearTimeout(noteTimer);
   clearTimeout(dismissTimer);
-  const stays = !!text && (stay || rest.length > 0);
+  // A film warning can always be recalled from its icon.
+  noteProtected = stays && source !== baseWarning;
   // No message hides the last one, which keeps its words while it fades.
   if (!text) { noteAction = null; hideNote(); return; }
   showNote(() => {
     // A message that stays needs reading, so it interrupts; a confirmation waits its turn.
     $("note").setAttribute("role", stays ? "alert" : "status");
-    $("note-words").textContent = head;
+    $("note-words").textContent = rest.length && !/[.!?…]$/.test(head) ? head + "." : head;
     $("note-more").textContent = rest.join("\n");
     showDetails(false);
     $("note-details").hidden = !rest.length;
     $("reveal").hidden = !reveal;
     noteAction = action?.run ?? null;
-    $("note").toggleAttribute("data-wrap", offerShown || (!!action && rest.length > 0));
-    $("note-cancel").hidden = !offerShown;
-    $("note-action").classList.toggle("strong", offerShown);
+    $("note-cancel").hidden = !action?.cancel;
+    $("note-cancel").title = action?.cancelTitle ?? "";
+    $("note-cancel").onclick = action?.cancel ?? null;
+    $("note-action").classList.toggle("strong", !!action?.cancel);
     $("note-action").hidden = !action;
     $("note-action").textContent = action?.label ?? "";
-    // Without buttons, a message is its words alone.
-    $("note").toggleAttribute("data-bare", !rest.length && !reveal && !action);
+    $("note").toggleAttribute("data-bare", !reveal && !action);
   });
   if (!stays && !progress) fadeLater(Math.min(READ_MAX_MS, READ_MS + READ_MS_PER_CHAR * Math.max(0, head.length - READ_FREE_CHARS)));
 }
 // What failed needs reading, so it stays.
-const couldNot = (what, e) => status(`Could not ${what}: ${e.message}`, { stay: true });
+const couldNot = (what, e, source = null) => status(`Could not ${what}: ${e.message}`, { stay: true, source });
 function retryNotice(head, details, source, run) {
   status(details ? `${head}\n${details}` : head, {
-    stay: true, source, action: { label: "Retry", run },
+    stay: true, source, retain: true, action: { label: "Retry", run },
   });
 }
 // A message fades in, and one that follows it while it shows keeps the box: the words change at
@@ -309,16 +347,16 @@ function showNote(write) {
   write();
   const to = note.getBoundingClientRect().width;
   if (Math.abs(from - to) < 1) return;
-  const text = $("note-text"), words = $("note-words");
+  const text = $("note-text"), line = $("note-line");
   if (to > from) {
-    words.style.width = `${text.getBoundingClientRect().width}px`;
+    line.style.width = `${text.getBoundingClientRect().width}px`;
     const edge = token("--soft-edge");
     // The edge stays soft while the box grows, and sharpens as it settles.
     move(text, "edge", { "--edge": [edge, edge, "0px"], offset: [0, 0.7, 1] }, { ...motion("--slide"), easing: "linear" });
   }
   move(note, "size", { width: [`${from}px`, `${to}px`] }, motion("--slide"), {
     flags: ["moving"],
-    after: () => { words.style.width = ""; endMotion(text, "edge"); },
+    after: () => { line.style.width = ""; endMotion(text, "edge"); },
   });
 }
 function hideNote() {
@@ -351,7 +389,6 @@ function dismissNote() {
 }
 // For the keyboard and screen readers, which can't click the box.
 $("note-dismiss").addEventListener("click", dismissNote);
-$("note-cancel").addEventListener("click", () => answerOffer(cancelRemaining));
 $("note-action").addEventListener("click", () => {
   const run = noteAction;
   if (!run) return;
@@ -383,7 +420,7 @@ async function loadFiles() {
       $("message").hidden = true;
       $("stage").append(error);
     }
-    $("list-problem").textContent = "Could not list files" + (e.reason === "Permission denied" ? ". Permission denied" : "");
+    $("list-words").textContent = $("list-problem").textContent = "Could not list files" + (e.reason === "Permission denied" ? ". Permission denied" : "");
     error.hidden = false;
     return;
   } finally {
@@ -393,6 +430,7 @@ async function loadFiles() {
   // Recover a newly interrupted save, but keep a dismissed offer dismissed.
   const recovering = !error.hidden && !unfinished.length;
   error.hidden = true;
+  $("list-problem").textContent = "";
   $("frames-toggle").removeAttribute("aria-describedby");
   folderPath = data.folder;
   unfinished = data.unfinished ?? [];
@@ -672,7 +710,7 @@ function updateSaveButton() {
   toShell("busy", { busy: !!batch });
   showCount();
   const saving = batch?.task === "save";
-  $("copy-adjust").disabled = !!batch || !current || !copyTargets().length;
+  $("copy-adjust").disabled = copying || !!batch || !current || !copyTargets().length;
   withdrawStaleCopy();
   button.classList.toggle("saving", saving);
   if (saving) {
@@ -1060,8 +1098,8 @@ let sliderEdit = null, sliderEnd = null;
 let savingFiles = null;
 
 function snapshot() {
-  const { settings, baseFound, filmDetected, warning } = current;
-  return structuredClone({ settings, baseFound, filmDetected, warning });
+  const { settings, baseFound, filmDetected } = current;
+  return structuredClone({ settings, baseFound, filmDetected });
 }
 
 // The engine reads coordinates and angles as f32 and may return object fields in a
@@ -1196,7 +1234,7 @@ async function rememberSettings(leaving = false) {
       const state = await frame.writing;
       if (sent !== writeNumber) return;
       frame.remembered = json;
-      if (noteSource?.saving === frame && json === JSON.stringify(frame.settings)) status();
+      if (json === JSON.stringify(frame.settings)) resolveNote(settingsFailed);
       const f = frames.find((x) => x.name === frame.file);
       if (f) { Object.assign(f, state); showFrameStates(); }
       refreshThumb(frame.file);
@@ -1215,7 +1253,8 @@ async function rememberSettings(leaving = false) {
 // switch keeps that destination until the user dismisses it or chooses another.
 function settingsFailed(error, next = null) {
   const frame = current, request = openRequest;
-  if (!next && noteSource?.saving === frame) next = noteSource.next;
+  const previous = pendingNotes.get(settingsFailed)?.options.source;
+  if (!next && previous?.saving === frame) next = previous.next;
   const reason = error.reason || (error.status === 404 ? "Frame unavailable" : "");
   const head = "Could not save settings" + (reason ? `. ${reason}` : "");
   retryNotice(head, error.message !== reason && error.message, { saving: frame, next }, () => {
@@ -1241,24 +1280,21 @@ function rememberSoon() {
 
 // Shared by the native shells, frame switches and jobs. Measurement failure
 // already rolled the edit back and explained why. Only a write can be retried.
-async function flushSettings() {
+async function flushSettings(next = null) {
+  const request = openRequest;
   try {
     await rememberSettings(true);
     return true;
   } catch (e) {
     if (e === measurementFailed) return false;
+    // Keep Retry in the editor even if a native prompt is canceled.
+    if (request === openRequest) settingsFailed(e, next);
     throw e;
   }
 }
-async function settingsReady(next = null) {
-  const request = openRequest;
-  try {
-    return await flushSettings() && request === openRequest;
-  } catch (e) {
-    if (request === openRequest) settingsFailed(e, next);
-    return false;
-  }
-}
+// Native callers need the rejection to distinguish a failed write from a
+// canceled measurement. Page actions stop on either, with the cause visible.
+const settingsReady = (next) => flushSettings(next).catch(() => false);
 
 let openRequest = 0;
 async function open(name) {
@@ -1274,9 +1310,14 @@ async function open(name) {
   clearTimeout(straightenTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   negativeKept = false;
-  if (noteSource === open || noteSource === refresh || noteSource === measure) status();
   opening = name;
   current = null;  // no edits while nothing is open
+  // Retire the previous frame's messages even if the next scan can't open.
+  resolveNote(open);
+  resolveNote(refresh);
+  resolveNote(settingsFailed);
+  syncBaseWarning();
+  if ([developNotices, measure].includes(noteSource)) status();
   markCurrent(name);
   setTool(null);
   $("message").textContent = "Opening the raw file…";
@@ -1287,15 +1328,14 @@ async function open(name) {
   try {
     const data = await ask(`/api/load?file=${encodeURIComponent(name)}`);
     if (request !== openRequest) return;  // another frame was chosen meanwhile
-    current = { file: name, settings: data.settings, auto: data.auto, defaultAreaPercent: data.defaultAreaPercent, warning: data.invalidSettings ? null : data.warning, baseFound: data.baseFound, filmDetected: data.filmDetected };
+    current = { file: name, settings: data.settings, auto: data.auto, defaultAreaPercent: data.defaultAreaPercent, baseFound: data.baseFound, filmDetected: data.filmDetected };
     current.settings.hints ??= {};
     current.remembered = JSON.stringify(current.settings);
     attachHistory();
     syncControls();
-    // The film base icon remains available when the settings warning takes priority.
-    // Report both before rendering so a preview error can still be read.
-    if (data.invalidSettings) status(data.warning, { stay: true, source: open });
-    else reportFrameBase();
+    if (data.invalidSettings) status(data.warning, { stay: true, source: open, retain: true });
+    else if (data.warning && !developNotices.has(name)) current.developNotice = data.warning;
+    reportFrameBase();
     await refresh();
     if (request !== openRequest) return;
     // Open, it has a positive to show in the list. Asked for after the image itself, which
@@ -1351,6 +1391,7 @@ function paintSlider(range) {
 
 const baseWarning = $("base-warning");
 function showBaseWarning() {
+  current.pendingBaseWarning = false;
   status($("base-warning-text").textContent, { stay: true, source: baseWarning });
 }
 baseWarning.addEventListener("click", showBaseWarning);
@@ -1358,24 +1399,34 @@ baseWarning.addEventListener("click", showBaseWarning);
 function baseIsGuessed({ baseFound, settings } = current) {
   return !baseFound && !settings.hints.base && !settings.hints.base_rgb;
 }
-// Keep an outstanding offer to finish a save. The warning is still available in Setup.
+// Keep the warning with its frame until the message ahead of it clears.
 function reportFrameBase() {
-  if (baseIsGuessed() && tool !== "base" && !offer) showBaseWarning();
+  current.pendingBaseWarning = tool !== "base" && baseIsGuessed();
+  if (noteProtected || noteSource === batchSummary || offer) return;
+  if (current.pendingBaseWarning && !current.developNotice) showBaseWarning();
   else status();
 }
 
-function showSetupNote() {
-  baseWarning.hidden = tool === "base" || !baseIsGuessed();
+function syncBaseWarning() {
+  baseWarning.hidden = !current || tool === "base" || !baseIsGuessed();
   if (baseWarning.hidden) {
+    if (current) current.pendingBaseWarning = false;
     $("base-auto").removeAttribute("aria-describedby");
     if (noteSource === baseWarning) status();
   } else $("base-auto").setAttribute("aria-describedby", "base-warning-text");
-  $("setup-note").textContent = current.warning ?? "";
-  $("setup-note").hidden = !current.warning;
+}
+
+// Opening a tool or comparing previews isn't an edit.
+function clearDevelopNoticeOnEdit() {
+  if (!current.developNotice && noteSource !== developNotices) return;
+  if (!current.pendingFilm && JSON.stringify(current.settings) === current.remembered) return;
+  current.developNotice = null;
+  if (noteSource === developNotices) status();
 }
 
 let syncedFrame = null;  // the frame the controls last showed
 function syncControls() {
+  clearDevelopNoticeOnEdit();
   const film = filmNow();
   // The panel under the image is as tall as what it shows, so its edge slides when the film type
   // changes that, to where everything else that changes with it leaves the panel.
@@ -1384,6 +1435,10 @@ function syncControls() {
 }
 function showControls(film) {
   const a = adj();
+  withdrawStaleCopy();
+  const what = developScope(film);
+  $("copy-adjust").title = `Copy ${what} to the selected frames. Setup, crop and orientation stay unchanged.`;
+  $("reset").title = `Reset ${what}`;
   // Black and white has only Tone to develop. On a phone, its Color panel gives way to Tone.
   document.body.dataset.film = film;
   if (film === "bw" && document.body.dataset.mode === "color") {
@@ -1418,7 +1473,7 @@ function showControls(film) {
   const customBase = tool === "base" || !!hints().base;
   press($("base-auto"), !customBase && !hints().base_rgb);
   $("roll-state").hidden = !!hints().base || !hints().base_rgb;
-  showSetupNote();
+  syncBaseWarning();
   press($("base-draw"), customBase);
   press($("show-areas"), tool === "show");
   press($("negative"), negativeNow());
@@ -1720,7 +1775,7 @@ $("reset").addEventListener("click", () => {
     for (const id of SLIDERS) if (!(bw && COLOR_SLIDERS.includes(id))) adj()[id] = 0;
     adj().look = "neutral";
   });
-  status(bw ? "Tone reset" : "Tone and color reset");
+  status("Develop settings reset");
 });
 
 // ---------- Copying adjustments ----------
@@ -1728,6 +1783,8 @@ $("reset").addEventListener("click", () => {
 // profile and balance. What belongs to each frame stays with it: its crop, straightening and
 // turns, and its setup, for which Match film base is the tool. It replaces what those frames had
 // and can't be taken back, so it asks first.
+let copying = false;
+const developScope = (film) => film === "bw" ? "profile and tone" : "profile, tone and color";
 function copyTargets() {
   return selectedNames().filter((name) => name !== current?.file);
 }
@@ -1735,45 +1792,50 @@ function copyTargets() {
 // the frames it would go to. Once any of them changes, the question is no longer the one that
 // Copy would answer, so it's put away: it replaces what frames had, with no way back.
 const copyAbout = () => JSON.stringify([current?.file, current && filmNow() !== "bw", copyTargets()]);
-let copyAsked = null;  // { about, run } while the question is up
 function withdrawCopy() {
-  if (copyAsked && noteAction === copyAsked.run) status();
-  copyAsked = null;
+  if (noteSource?.copy) status();
 }
 function withdrawStaleCopy() {
-  if (copyAsked && (batch || copyAsked.about !== copyAbout())) withdrawCopy();
+  if (noteSource?.copy && (batch || noteSource.copy !== copyAbout())) withdrawCopy();
 }
 $("copy-adjust").addEventListener("click", () => {
   const files = copyTargets();
-  if (!current || batch || opening || !files.length) return;
-  // Black and white film has no color to give: its color sliders are hidden.
-  const color = filmNow() !== "bw";
-  const what = color ? "tone and color" : "tone";
+  if (!current || batch || opening || copying || !files.length) return;
+  const film = filmNow();
   const about = copyAbout();
   const run = () => {
-    const asked = copyAsked;
-    copyAsked = null;
     // Answered after the frame, its film or the selection changed, it does nothing.
-    if (asked?.run !== run || batch || opening || about !== copyAbout()) return;
+    if (copying || batch || opening || about !== copyAbout()) return;
     // The adjustments as they are now: a slider moved since the question counts.
-    copyAdjustments(structuredClone(adj()), color, files).catch((e) => couldNot("copy adjustments", e));
+    copyAdjustments(structuredClone(adj()), film !== "bw", files);
   };
-  copyAsked = { about, run };
-  status(`Copy current ${what} to ${plural(files.length, "selected frame")}? It replaces previous settings`, {
-    stay: true,
-    action: { label: "Copy", run },
+  status(`Replace ${developScope(film)} on ${plural(files.length, "selected frame")}? This can't be undone`, {
+    stay: true, source: { copy: about },
+    action: { label: "Copy", run, cancel: withdrawCopy, cancelTitle: "Cancel copy" },
   });
 });
 
 async function copyAdjustments(adjust, color, files) {
+  copying = true;
+  resolveNote(copyAdjustments);
+  updateSaveButton();
   try {
-    await ask("/api/adjust/copy", { adjust, color, files });
+    const { copied } = await ask("/api/adjust/copy", { adjust, color, files });
+    status(`Develop settings copied to ${plural(copied, "frame")}`);
+  } catch (e) {
+    const target = e.file ? ` to ${e.file.replace(/[\r\n]/g, " ")}` : "";
+    const head = `Could not copy Develop settings${target}`;
+    const result = e.copied === 0 ? "No frames changed" : e.copied ? `Develop settings copied to ${plural(e.copied, "frame")}` : "";
+    status([head, result, e.message].filter(Boolean).join("\n"), {
+      stay: true, source: copyAdjustments, retain: true,
+    });
   } finally {
     // Also when it failed: the frames before the one it failed at have changed.
     await loadFiles();
     for (const name of files) refreshThumb(name);
+    copying = false;
+    updateSaveButton();
   }
-  status(`${color ? "Tone and color" : "Tone"} copied to ${plural(files.length, "frame")}`);
 }
 
 $("export").addEventListener("click", async () => {
@@ -1805,9 +1867,11 @@ async function save(files) {
     status("Choose Done or Cancel before saving", { stay: true, source: sampleChanged });
     return;
   }
-  if (!await settingsReady()) return;
+  // A frame switch can share this write. Save the original selection either way.
+  if (!await settingsReady() || batch) return;
   try {
     batch = await ask("/api/export", { files });
+    resolveNote(batchSummary);
     savingFiles = new Set(files);
     // A save lists its own frames, in place of what an earlier one left.
     unfinished = [];
@@ -1820,18 +1884,21 @@ async function save(files) {
 }
 
 // Use the same remaining list immediately after an interruption and on reopening.
-// The original result can also provide issues and access to the DNGs already saved.
-function offerRest(issues = [], reveal = false) {
+function offerRest(issues = []) {
   if (!unfinished.length) return false;
-  offer = { issues, reveal };
+  pendingNotes.delete(batchSummary);  // the offer carries this save’s result
+  offer = { issues };
   showOffer();
   return true;
 }
 function showOffer() {
   const left = `${plural(unfinished.length, "frame")} left to save`;
   status([left, ...issueLines(offer.issues)].join("\n"), {
-    stay: true, reveal: offer.reveal,
-    action: { label: "Resume", offer: true, run: () => save(unfinished) },
+    stay: true,
+    action: {
+      label: "Resume", offer: true, run: () => save(unfinished),
+      cancel: () => answerOffer(cancelRemaining), cancelTitle: "Cancel the remaining saves and keep saved DNGs",
+    },
   });
 }
 function withdrawOffer() {
@@ -2103,11 +2170,11 @@ async function followBatch() {
   if (finished.done === finished.total && !shellCan.export) selected.clear();
   showSelection();
   lastPath = finished.last_path;
+  // Keep the offer focused on what to do with the remaining frames.
+  if (finished.canceled && offerRest(finished.issues)) return;
   const reveal = !!(shell && lastPath);
-  // Stopped for now, not by the user: the rest is still wanted.
-  if (finished.canceled && offerRest(finished.issues, reveal)) return;
   // Confirmations fade on every device. Issues stay visible with their details.
-  status(batchSummary(finished), { reveal });
+  status(batchSummary(finished), { reveal, source: batchSummary, retain: true });
   if (reveal && shellCan.sharesSaves && !finished.canceled && !finished.issues.length) toShell("reveal", { path: lastPath, from: placeOf($("export")), unasked: true });
 }
 
@@ -2221,7 +2288,6 @@ function finishSetup(accepted) {
     a.straighten = adj().straighten;
     state.settings.hints = structuredClone(settings.hints);
     state.settings.estimate = settings.estimate;
-    state.warning = current.warning;
     state.baseFound = current.baseFound;
     state.filmDetected = current.filmDetected;
   }
@@ -2243,6 +2309,7 @@ function cancelSetup() {
 // Measures the frame as it's set now. A later call replaces an earlier one still on its way.
 let latestMeasure = 0, lastMeasure = null;
 function measure(changedHint = null) {
+  clearDevelopNoticeOnEdit();
   // Every measurement includes the current angle and center size.
   clearTimeout(straightenTimer);
   clearTimeout(areaTimer);
@@ -2272,7 +2339,6 @@ async function measureNow(changedHint) {
     current.baseFound = baseFound;
     current.filmDetected = filmDetected;
     current.pendingFilm = null;
-    if (changedHint) current.warning = null;
     // A crop on the measured area follows it, checked now because the crop may have changed meanwhile.
     if (adj().crop && sameRect(adj().crop, areaBefore)) adj().crop = { ...estimate.area };
     if (tool === "crop" && sameRect(draft, areaBefore)) draft = { ...estimate.area };
@@ -2284,7 +2350,7 @@ async function measureNow(changedHint) {
       Math.fround(adj().straighten) !== Math.fround(previous.adjust.straighten);
     finishSetup(true);
     if (followBase) draft = baseToAdjust();
-    if (warnBase && tool !== "base" && !offer) showBaseWarning();
+    if (warnBase && tool !== "base") reportFrameBase();
     else if (checkBase && !onAreas()) {
       status("Check film base after straightening", {
         action: { label: $("show-areas").textContent, run: showAreas },
@@ -2297,7 +2363,7 @@ async function measureNow(changedHint) {
   } catch (e) {
     if (current?.file !== file || id !== latestMeasure) return true;
     cancelSetup();
-    couldNot("measure", e);
+    couldNot("measure", e, measure);
     return false;
   } finally {
     clearTimeout(progress);
@@ -2478,11 +2544,14 @@ function showLegend() {
   const items = new Map([...(shownBase() ? [["film base", "base"]] : []), ["measured area", "area"]]);
   if (adj().crop) items.set("final crop", "crop");
   if (holder) items.set("detected film holder", "holder");
-  const list = LIST.formatToParts([...items.keys()]).flatMap((p) => {
-    if (p.type !== "element") return [p.value.replace(/,\s*/g, " ")];
+  const list = LIST.formatToParts([...items.keys()]).map((p) => {
+    if (p.type !== "element") return p.value.replace(/,\s*/g, " ");
+    const item = document.createElement("span");
+    item.className = "legend-item";
     const dot = document.createElement("span");
     dot.className = `dot ${items.get(p.value)}`;
-    return [p.value, dot];
+    item.append(p.value, dot);
+    return item;
   });
   $("tool-text").replaceChildren("Showing the ", ...list, holder ? " auto-ignored in measurement" : "");
 }
@@ -2770,7 +2839,8 @@ async function refresh() {
     showDetail();
     $("view").hidden = false;
     $("message").hidden = true;
-    if (noteSource === refresh) status();
+    resolveNote(refresh);
+    if ((frame.developNotice || frame.pendingBaseWarning) && !noteProtected && !noteSource) status();
     fit();
     if (tool === "show") {
       await loadHolder();

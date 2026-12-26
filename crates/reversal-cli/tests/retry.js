@@ -25,7 +25,7 @@ window.fetch = (url, options) => {
 // A normal autosave failure keeps the diagnostic out of the headline.
 editExposure(10);
 await waitFor(() => retry.textContent === "Retry");
-check(words() === "Could not save settings" && $("note").getAttribute("role") === "alert",
+check($("note-line").textContent === "Could not save settings. Details" && $("note").getAttribute("role") === "alert",
   "Unknown failure supplied a reason or faded");
 $("note-details").click();
 check(!$("note-more").hidden && $("note-more").textContent === failure.error, "Lost diagnostic");
@@ -44,11 +44,11 @@ check(attempts === 2 && await exposureOnDisk() === 15 && current.file === "a.dng
 failure = { reason: "Storage full", error: "No space left on device (os error 28)" };
 editExposure(20);
 await open("b.dng");
-check(current.file === "a.dng" && words() === "Could not save settings. Storage full",
+check(current.file === "a.dng" && $("note-line").textContent === "Could not save settings. Storage full. Details",
   "Failed write didn't block the switch or explain why");
 check($("note-more").textContent === failure.error, "Known error lost technical details");
 await save(["a.dng"]);
-check(!batch && words() === "Could not save settings. Storage full" && retry.textContent === "Retry",
+check(!batch && $("note-line").textContent === "Could not save settings. Storage full. Details" && retry.textContent === "Retry",
   "Save replaced the settings Retry with an export error");
 editExposure(25);
 await autosave();
@@ -94,3 +94,40 @@ await open("b.dng");
 check(current.file === "a.dng" && !noteAction && adj().straighten === 0 && words().includes("Measurement failed"),
   "A measurement error offered to save the previous setup");
 window.fetch = originalFetch;
+
+// Save captures its frames on click. Navigation can share the same write
+// without withdrawing the export once the edits have reached disk.
+let releaseWrite, exported;
+window.fetch = (url, options) => {
+  if (url === "/api/settings") return new Promise((resolve) => {
+    releaseWrite = () => resolve(originalFetch(url, options));
+  });
+  if (url === "/api/export") exported = JSON.parse(options.body).files;
+  return originalFetch(url, options);
+};
+editExposure(50);
+const saving = save(["a.dng"]);
+await waitFor(() => releaseWrite);
+const switching = open("b.dng");
+releaseWrite();
+await Promise.all([saving, switching]);
+window.fetch = originalFetch;
+check(exported?.join() === "a.dng", "Switching frames dropped the export or changed its target");
+await waitFor(() => !batch && lastPath);
+check(current.file === "b.dng" && lastPath?.endsWith("a-positive.dng") && await exposureOnDisk() === 50,
+  "Switching frames dropped the save or changed its target");
+
+// A native prompt can be canceled, or the app can be in the background.
+// A failed write must still leave a usable Retry on the page.
+window.fetch = (url, options) => url === "/api/settings"
+  ? Promise.resolve(Response.json({ error: "Offline" }, { status: 500 }))
+  : originalFetch(url, options);
+editExposure(55);
+const rejected = await flushSettings().then(() => false, () => true);
+window.fetch = originalFetch;
+check(rejected && retry.textContent === "Retry" && noteSource?.saving === current,
+  "A failed native write left no Retry in the editor");
+retry.click();
+await waitFor(() => !current.writing);
+check((await ask("/api/load?file=b.dng")).settings.adjust.exposure === 55 && !pendingNotes.has(settingsFailed),
+  "Retry after a native write failure did not save the edit");

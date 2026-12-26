@@ -204,6 +204,20 @@ const stroke = (name) => getComputedStyle($("overlay").querySelector("rect." + n
 for (const name of ["crop", "area", "base"]) check(stroke(name).strokeDasharray !== "none", name + " is solid");
 check(stroke("area").strokeDashoffset !== stroke("crop").strokeDashoffset, "Coincident outlines hide each other");
 
+// Leave space for the last word but not the dot, as on a narrow phone.
+const legend = $("tool-text");
+const cropDot = legend.querySelector(".dot.crop");
+legend.style.width = "max-content";
+const firstLine = cropDot.getBoundingClientRect();
+legend.style.width = `${firstLine.left - box("tool-text").left}px`;
+const labelRange = document.createRange();
+labelRange.selectNodeContents(cropDot.previousSibling);
+const lastLine = Array.from(labelRange.getClientRects()).at(-1);
+const wrappedDot = cropDot.getBoundingClientRect();
+check(wrappedDot.top > firstLine.top && wrappedDot.top >= lastLine.top && wrappedDot.bottom <= lastLine.bottom,
+  "The crop dot wrapped without its label");
+legend.style.width = "";
+
 // An unchanged angle needs no check. A drag gives one reminder on release.
 dismissNote();
 await straighten(adj().straighten);
@@ -373,3 +387,51 @@ await lastMeasure;
 await open("a.dng");
 await open("b.dng");
 check(warnedOverImage(), "A hidden Setup panel swallowed the warning");
+
+// A save result or an interrupted save can outlast the frame it started on.
+for (const message of ["Saved a-positive.dng", "Saved 1 of 2 DNGs\nb.dng: Storage full"]) {
+  await open("a.dng");
+  status(message, { source: batchSummary, retain: true });
+  await open("b.dng");
+  await waitFor(() => !rendering);
+  check(noteSource === batchSummary, "The film base warning displaced a save result");
+  dismissNote();
+  check(warnedOverImage(), "A save result swallowed the next frame's warning");
+  dismissNote();
+}
+unfinished = ["a.dng"];
+offerRest();
+await open("b.dng");
+await waitFor(() => !rendering);
+check(offerShown, "Opening a frame displaced Resume");
+dismissNote();
+check(warnedOverImage(), "Resume swallowed the frame's warning");
+dismissNote();
+await setHint("base", patch);
+offerRest();
+await setHint("base", null);
+check(offerShown, "Detect displaced Resume");
+dismissNote();
+check(warnedOverImage(), "Resume swallowed the warning after Detect");
+offerRest();
+await setHint("base", patch);
+undo();
+check(offerShown && current.pendingBaseWarning, "Undo lost the deferred warning");
+await setHint("base", patch);
+dismissNote();
+check(!current.pendingBaseWarning && !warnedOverImage(), "A custom sample left a deferred warning");
+
+// Only the latest frame can still have a warning when the save clears.
+offerRest();
+await open("a.dng");
+await setHint("base", null);
+await open("b.dng");
+dismissNote();
+check(!warnedOverImage(), "A queued warning followed us to a frame with a custom base");
+
+await setHint("base", null);
+check(warnedOverImage(), "Missing warning before switching frames");
+await open("missing.dng");
+endMotion($("note"), "fade", true);
+check(!current && $("base-warning").hidden && !warnedOverImage(),
+  "A failed open left the previous frame's film base warning");

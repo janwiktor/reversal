@@ -338,6 +338,7 @@ body[data-frames="closed"] { grid-template-columns: 0 minmax(0, 1fr) var(--right
 #l-area, .dot.area { --dot: var(--area); }
 #crop-label, .dot.crop { --dot: var(--crop); }
 .dot.holder { --dot: var(--holder); }
+.legend-item { white-space: nowrap; }
 .float .dot { margin-left: 4px; box-shadow: 0 0 0 1px rgb(0 0 0 / .45); }
 
 /* Image: JS sizes #view to fit, so rotation always stays centered. */
@@ -451,16 +452,9 @@ body[data-tool="base"] { --draft: var(--base); }
 .float-text { grid-area: text; margin: 0; overflow-wrap: anywhere; }
 .float-actions { grid-area: actions; display: flex; gap: 6px; }
 #note { -webkit-user-select: text; user-select: text; }
-.note-choice { display: flex; gap: 6px; }
-.note-choice:has(#note-action[hidden]) { display: none; }
-/* On a narrow stage, wrap multiple actions below the message. Keep Cancel
-   and Resume together and leave room for touch targets between rows. */
-#note[data-wrap], #note[data-wrap] .float-actions {
-  display: flex; flex-wrap: wrap; justify-content: flex-end; row-gap: max(6px, calc(var(--hit) - var(--control-h)));
-}
-#note[data-wrap] #note-text { margin-right: auto; }
-#note[data-wrap] #note-more { flex-basis: 100%; margin-top: 0; }
-/* A message with no buttons is its words alone, with even margins. */
+/* The space before Details drops at a line break. Keep the extra tap area outside the text. */
+#note-details { height: var(--leading); padding: 0; text-shadow: inherit; }
+#note-details::after { left: -2px; right: -2px; }
 #note[data-bare] { padding-right: 12px; column-gap: 0; }
 #note[data-bare] .float-actions { display: none; }
 /* Read aloud and reached with the keyboard, out of the grid; it shows over the box's right end
@@ -470,7 +464,7 @@ body[data-tool="base"] { --draft: var(--base); }
 /* Growing to longer words, the box uncovers them in their final layout through a soft edge, which
    the script narrows to nothing as the box arrives. */
 @property --edge { syntax: "<length>"; inherits: false; initial-value: 0px; }
-#note-words { display: block; }
+#note-line { display: block; }
 #note[data-moving] #note-text { overflow: hidden; mask-image: linear-gradient(to right, #000 calc(100% - var(--edge)), transparent); -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--edge)), transparent); }
 #note-more { grid-area: more; max-height: 40vh; overflow-y: auto; margin-top: 6px; padding-right: 6px; white-space: pre-line; overflow-wrap: anywhere; }
 .btn.strong { background: var(--control-on); box-shadow: inset 0 0 0 1px #7a7a7a; color: var(--ink-on); }
@@ -518,7 +512,6 @@ section h2 { font-size: var(--text); font-weight: 600; margin-bottom: 2px; line-
 /* Extend the icon's touch target over the label, clear of Detect. */
 #base-warning { display: grid; place-items: center; padding: 0; border: 0; background: none; height: var(--hit); color: var(--warn); }
 #base-warning::after { left: auto; width: var(--hit); }
-#setup-note { color: var(--warn); margin-top: 6px; }
 /* Black and white has no color to develop. */
 body[data-film="bw"] :is(#color, #modes [data-mode="color"]) { display: none; }
 

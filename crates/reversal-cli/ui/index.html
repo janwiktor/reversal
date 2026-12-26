@@ -112,22 +112,24 @@
   <!-- Messages, at the foot of the image and over it. A click or tap dismisses one. -->
   <div class="floats" id="messages">
     <div class="float" id="note" role="status" hidden>
-      <p class="float-text" id="note-text"><span id="note-words"></span></p>
+      <p class="float-text" id="note-text">
+        <span id="note-line"><span id="note-words"></span> <button type="button" class="link" id="note-details"
+          aria-expanded="false" aria-controls="note-more" hidden>Details</button></span>
+      </p>
       <span class="float-actions">
-        <button type="button" class="btn" id="note-details" aria-expanded="false" aria-controls="note-more" hidden>Details</button>
         <button type="button" class="btn" id="reveal" hidden>Show in Finder</button>
-        <span class="note-choice">
-          <button type="button" class="btn" id="note-cancel" title="Cancel the remaining saves and keep saved DNGs" hidden>Cancel</button>
-          <button type="button" class="btn" id="note-action" hidden></button>
-        </span>
+        <button type="button" class="btn" id="note-cancel" hidden>Cancel</button>
+        <button type="button" class="btn" id="note-action" hidden></button>
       </span>
       <div id="note-more" hidden></div>
       <button type="button" class="btn sr-only" id="note-dismiss">Dismiss</button>
     </div>
   </div>
   <p id="message">Pick a frame to convert it</p>
+  <!-- The retry panel can move into Frames while it is closed. Keep its announcement here. -->
+  <p id="list-problem" class="sr-only" role="alert"></p>
   <div id="list-error" hidden>
-    <p id="list-problem" role="alert"></p>
+    <p id="list-words" aria-hidden="true"></p>
     <button type="button" class="btn" id="list-retry" aria-describedby="list-problem">Retry</button>
   </div>
 </main>
@@ -187,14 +189,13 @@
       <button type="button" class="btn" id="base-roll">Match film base…</button>
     </div>
     <p id="roll-state" hidden>This frame uses the roll's film base</p>
-    <p id="setup-note" hidden></p>
   </section>
 
   <div class="panel-head" id="develop-head">
     <span>Develop</span>
     <span class="head-btns">
-      <button type="button" class="head-btn" id="copy-adjust" title="Give the selected frames this frame's tone and color. Their crop, straightening and setup stay." disabled>Copy to selected</button>
-      <button type="button" class="head-btn" id="reset" title="Reset tone and color" disabled>Reset</button>
+      <button type="button" class="head-btn" id="copy-adjust" disabled>Copy to selected</button>
+      <button type="button" class="head-btn" id="reset" disabled>Reset</button>
     </span>
   </div>
   <div id="develop">
