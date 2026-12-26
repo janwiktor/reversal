@@ -10,6 +10,7 @@ const waitFor = async (ready, message) => {
 };
 const review = async () => {
   $("base-roll").click();
+  $("roll-go").focus();
   $("roll-go").click();
   await waitFor(() => roll?.step === "review" && !$("roll-go").disabled, "Review missing");
 };
@@ -33,9 +34,19 @@ await setHint("base", left);
 await review();
 
 // Frames with custom samples get the match too, and one of them can be the only reference.
-roll.ticked = new Set(["b.dng"]);
-await voteRoll();
-check($("roll-go").textContent === "Apply to 3 frames", "Custom samples were left out");
+check(document.activeElement === $("roll-title"), "The review lost focus");
+const boxes = [...$("roll-table").querySelectorAll("input")];
+check(boxes.length === 3 && boxes.every((box) => box.checked), "Custom samples missing");
+for (const box of boxes) box.click();
+check($("roll-go").disabled, "Applied without a reference");
+boxes[1].click();
+await waitFor(() => !$("roll-go").disabled, "One reference should suffice");
+check($("roll-result").textContent === "Based on 1 frame" && $("roll-go").textContent === "Apply to 3 frames",
+  "References changed the recipients");
+const more = $("roll-table").querySelector("button");
+check(!more.hidden && more.textContent.includes("+"), "Missing signed channel difference");
+more.click();
+check(!more.nextElementSibling.hidden && !boxes[0].checked, "Explanation changed the vote");
 const matched = roll.readings[1].base_rgb;
 await apply(3);
 status("Could not save settings", { stay: true });
@@ -104,3 +115,26 @@ window.fetch = (url, options) => url === "/api/estimate"
 await setHint("base", right);
 window.fetch = originalFetch;
 check(pressed("base-matched") && sameRect(current.settings.roll.custom, left), "A failed measurement replaced the sample");
+
+// Even if no frame has clear film, the review allows an explicit estimate.
+const estimated = frames.map((f) => ({
+  file: f.name, source: "unsure", base_rgb: [0.2, 0.3, 0.4],
+  picture: [0.3, 0.3, 0.4], capture: { shutter_s: 0.25, iso: 100, f_number: 8 },
+}));
+roll = { step: "review", readings: estimated, ticked: new Set(estimated.map((r) => r.file)) };
+showRollDialog();
+await voteRoll();
+check(!$("roll-go").disabled && $("roll-go").textContent === "Apply estimate to 3 frames" &&
+  !$("roll-warning").hidden, "The estimate was unavailable or unexplained");
+
+// Differences go as soon as only estimates are checked, before the engine answers.
+estimated[0] = { ...estimated[0], source: "detected", base_rgb: [0.4, 0.3, 0.4] };
+await voteRoll();
+const flagged = () => $("roll-table").querySelectorAll("button:not([hidden])").length;
+check(flagged(), "Missing differences");
+window.fetch = () => new Promise(() => {});
+roll.ticked.delete(estimated[0].file);
+voteRoll();
+check(!flagged() && $("roll-go").textContent === "Apply estimate to 3 frames", "Differences outlived their match");
+window.fetch = originalFetch;
+$("roll-cancel").click();
