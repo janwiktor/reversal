@@ -507,9 +507,8 @@ section h2 { font-size: var(--text); font-weight: 600; margin-bottom: 2px; line-
 .row-label { display: flex; align-items: center; gap: 6px; color: var(--ink-quiet); white-space: nowrap; }
 #setup .slider { margin-top: var(--row-gap); }
 #setup .row .btn { width: 100%; padding: 0 6px; }
-/* Equal halves, so the choices of every Setup row line up whatever their words. */
-#setup .seg button { flex: 1 1 0; }
-#roll-state { color: var(--ink-quiet); margin-top: 6px; }
+/* Equal segments, with room for a third choice on matched frames. */
+#setup .seg button { flex: 1 1 0; padding: 0 2px; }
 /* Extend the icon's touch target over the label, clear of Detect. */
 #base-warning { display: grid; place-items: center; padding: 0; border: 0; background: none; height: var(--hit); color: var(--warn); }
 #base-warning::after { left: auto; width: var(--hit); }

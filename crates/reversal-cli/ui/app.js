@@ -1190,6 +1190,7 @@ function undo() {
   // A later adjustment can be undone while a film or angle change is pending.
   if (pendingSetup) {
     current.settings.hints = live.hints;
+    current.settings.roll = live.roll;
     adj().straighten = live.adjust.straighten;
   }
   changed();
@@ -1482,10 +1483,9 @@ function showControls(film) {
   syncedFrame = current.file;
   showLegend();
   const customBase = tool === "base" || !!hints().base;
-  press($("base-auto"), !customBase && !hints().base_rgb);
-  $("roll-state").hidden = !!hints().base || !hints().base_rgb;
+  $("base-matched").hidden = !current.settings.roll;
+  pressOne("base", ["auto", "draw", "matched"], customBase ? "draw" : hints().base_rgb ? "matched" : "auto");
   syncBaseWarning();
-  press($("base-draw"), customBase);
   press($("show-areas"), tool === "show");
   press($("negative"), negativeNow());
 }
@@ -1724,6 +1724,10 @@ $("base-auto").addEventListener("click", () => {
   finishDrawing();
   if (current && (hints().base || hints().base_rgb)) setHint("base", null);
   else if (current && baseIsGuessed()) showBaseWarning();
+});
+$("base-matched").addEventListener("click", () => {
+  finishDrawing();
+  if (current?.settings.roll && (hints().base || !hints().base_rgb)) setHint("base", null, current.settings.roll.rgb);
 });
 $("base-roll").addEventListener("click", openRollFlow);
 for (const film of FILMS) $(`film-${film}`).addEventListener("click", () => setFilm(film));
@@ -1993,7 +1997,7 @@ function showRollFlow() {
     const scope = count < frames.length ? `the selected ${frameWord}` : `all ${frameWord}`;
     body.innerHTML = `<p>Give every frame the same film base, taken from several frames. Use it for a consistent roll, or when some scans show no clear film edge.</p>
       <p>Reversal first measures the film base on <b></b>, without changing them. Then you choose which results to use, and apply.</p>
-      <p>It does not change custom film base settings, color measurement, and Develop settings of each frame.</p>`;
+      <p>Measured areas and Develop settings will stay unchanged.</p>`;
     body.querySelector("b").textContent = scope;
     if (count < 2) body.insertAdjacentHTML("beforeend", `<p class="warn">Select at least two frames, or none to use the whole folder.</p>`);
     rollButtons("Cancel", `Measure ${frameWord}`, count >= 2);
@@ -2018,11 +2022,10 @@ function showRollProgress() {
 function showRollReview() {
   const body = $("roll-body");
   const scroll = body.querySelector("#roll-table")?.scrollTop ?? 0;
-  const applied = roll.readings.filter((r) => r.source !== "picked");
   const noClear = roll.readings.every((r) => r.source === "unsure");
   body.innerHTML = `<p>${noClear
       ? `<span class="warn">No clear film detected on any frame.</span> Selected frames set the film base from their thinnest film. Deselect any from other film, or cancel and set a custom film base on a frame that shows clear film.`
-      : "Selected frames set the film base for the roll. Deselect any that look wrong."}</p>
+      : `Selected frames set the film base for all ${plural(roll.readings.length, "frame")}. Deselect any that look wrong.`}</p>
     <div id="roll-table"></div><div id="roll-result"></div>`;
   const table = body.querySelector("#roll-table");
   roll.readings.forEach((r) => {
@@ -2050,12 +2053,11 @@ function showRollReview() {
   const result = body.querySelector("#roll-result");
   const voters = roll.ticked.size;
   if (roll.voted?.bases && voters) {
-    const keeps = roll.readings.length - applied.length;
-    result.textContent = `Film base from ${plural(voters, "frame")}.${keeps ? ` ${keeps} with a custom film base keep${keeps > 1 ? "" : "s"} it.` : ""}`;
+    result.textContent = `Film base from ${plural(voters, "frame")}.`;
   } else {
     result.textContent = "Select at least one frame.";
   }
-  rollButtons("Cancel", `Apply to ${plural(applied.length, "frame")}`, voters > 0 && applied.length > 0);
+  rollButtons("Cancel", `Apply to ${plural(roll.readings.length, "frame")}`, voters > 0);
 }
 
 // What the selected frames count for.
@@ -2270,7 +2272,7 @@ function rollSummary({ total, failed, issues, canceled }) {
   const stuck = issues.some((i) => !i.file);
   const head = failed ? "Could not read all frames. No changes made"
     : stuck ? "Could not finish applying the film base"
-    : `${total} frames now share one film base. Choose Detect on a frame to measure its own`;
+    : `Film base matched across ${plural(total, "frame")}`;
   return [head, ...issueLines(issues)].join("\n");
 }
 
@@ -2301,12 +2303,15 @@ function rollBusy() {
   return true;
 }
 
-async function setHint(key, rect) {
+async function setHint(key, rect, rgb = null) {
   if (!current) return;
   if (rollBusy()) return;
   beginSetup(key === "base" ? "Film base" : "Measured area");
   hints()[key] = rect;
-  if (key === "base") hints().base_rgb = null;
+  if (key === "base") {
+    hints().base_rgb = rgb;
+    if (rect && current.settings.roll) current.settings.roll.custom = rect;
+  }
   return measure(key);
 }
 
@@ -2349,6 +2354,7 @@ function finishSetup(accepted) {
   const settings = current.settings;
   if (!accepted) {
     settings.hints = old.hints;
+    settings.roll = old.roll;
     adj().straighten = old.adjust.straighten;
   } else if (settingsKey(old.hints) !== settingsKey(settings.hints) || old.adjust.straighten !== adj().straighten) {
     pushEdit(history, name, before);
@@ -2362,6 +2368,7 @@ function finishSetup(accepted) {
     if (a.crop && sameRect(a.crop, old.estimate.area)) a.crop = { ...settings.estimate.area };
     a.straighten = adj().straighten;
     state.settings.hints = structuredClone(settings.hints);
+    state.settings.roll = structuredClone(settings.roll);
     state.settings.estimate = settings.estimate;
     state.baseFound = current.baseFound;
     state.filmDetected = current.filmDetected;
@@ -2430,7 +2437,7 @@ async function measureNow(changedHint) {
       status("Check film base after straightening", {
         action: { label: $("show-areas").textContent, run: showAreas },
       });
-    } else if (changedHint === "base" && !hints().base && baseFound && tool !== "base") {
+    } else if (changedHint === "base" && !hints().base && !hints().base_rgb && baseFound && tool !== "base") {
       status("Film base detected", { source: measure });
     } else if (changedHint === "film") {
       status(film === "bw" ? "Processed as black and white" : "Processed as color", { source: measure });
@@ -2599,14 +2606,17 @@ const holderKnown = () => current.holder?.key === holderKey();
 function measuredArea() {
   return hints().analysis ?? centerArea();
 }
-function baseToAdjust() {
+function localBaseArea() {
   if (hints().base) return hints().base;
   // Until Detect replaces a manual sample, the estimate still holds the old rectangle.
   if (!current.baseFound || pendingSetup?.before.settings.hints.base) return null;
   return current.settings.estimate.base_area;
 }
 // A roll value has no local outline. Custom can still start from this frame's own detection.
-const shownBase = () => hints().base_rgb && !hints().base ? null : baseToAdjust();
+const shownBase = () => hints().base_rgb && !hints().base ? null : localBaseArea();
+function baseToAdjust() {
+  return hints().base ?? current.settings.roll?.custom ?? localBaseArea();
+}
 function holderAreas() {
   return tool === "show" && !hints().analysis && holderKnown() ? current.holder.areas : [];
 }

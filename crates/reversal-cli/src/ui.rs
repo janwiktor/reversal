@@ -2088,6 +2088,13 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn a_matched_frame_can_switch_between_its_own_film_base_and_the_rolls() {
+        let dir = run_page_test("roll");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn matching_a_roll_recovers_from_lost_requests() {
         let dir = run_page_test("roll-recovery");
         std::fs::remove_dir_all(dir).unwrap();
