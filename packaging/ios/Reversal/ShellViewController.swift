@@ -186,7 +186,7 @@ final class ShellViewController: UIViewController, WKScriptMessageHandlerWithRep
     func rememberEdits() {
         guard folder != nil, leaving == nil else { return }
         web.callAsyncJavaScript(
-            "await rememberSettings(true)", arguments: [:], in: nil, in: .page,
+            "await flushSettings()", arguments: [:], in: nil, in: .page,
             completionHandler: nil)
     }
 

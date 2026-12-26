@@ -328,7 +328,7 @@ function status(text = "", options = {}) {
 const couldNot = (what, e, source = null) => status(`Could not ${what}: ${e.message}`, { stay: true, source });
 function retryNotice(head, details, source, run) {
   status(details ? `${head}\n${details}` : head, {
-    stay: true, source, retain: source !== open, action: { label: "Retry", run },
+    stay: true, source, retain: true, action: { label: "Retry", run },
   });
 }
 // A message fades in, and one that follows it while it shows keeps the box: the words change at
@@ -1279,24 +1279,21 @@ function rememberSoon() {
 
 // Shared by the native shells, frame switches and jobs. Measurement failure
 // already rolled the edit back and explained why. Only a write can be retried.
-async function flushSettings() {
+async function flushSettings(next = null) {
+  const request = openRequest;
   try {
     await rememberSettings(true);
     return true;
   } catch (e) {
     if (e === measurementFailed) return false;
+    // Keep Retry in the editor even if a native prompt is canceled.
+    if (request === openRequest) settingsFailed(e, next);
     throw e;
   }
 }
-async function settingsReady(next = null) {
-  const request = openRequest;
-  try {
-    return await flushSettings() && request === openRequest;
-  } catch (e) {
-    if (request === openRequest) settingsFailed(e, next);
-    return false;
-  }
-}
+// Native callers need the rejection to distinguish a failed write from a
+// canceled measurement. Page actions stop on either, with the cause visible.
+const settingsReady = (next) => flushSettings(next).catch(() => false);
 
 let openRequest = 0;
 async function open(name) {
@@ -1315,10 +1312,11 @@ async function open(name) {
   opening = name;
   current = null;  // no edits while nothing is open
   // Retire the previous frame's messages even if the next scan can't open.
+  resolveNote(open);
   resolveNote(refresh);
   resolveNote(settingsFailed);
   syncBaseWarning();
-  if ([open, developNotices, measure].includes(noteSource)) status();
+  if ([developNotices, measure].includes(noteSource)) status();
   markCurrent(name);
   setTool(null);
   $("message").textContent = "Opening the raw file…";
@@ -1334,7 +1332,7 @@ async function open(name) {
     current.remembered = JSON.stringify(current.settings);
     attachHistory();
     syncControls();
-    if (data.invalidSettings) status(data.warning, { stay: true, source: open });
+    if (data.invalidSettings) status(data.warning, { stay: true, source: open, retain: true });
     else if (data.warning && !developNotices.has(name)) current.developNotice = data.warning;
     reportFrameBase();
     await refresh();
@@ -1868,7 +1866,8 @@ async function save(files) {
     status("Choose Done or Cancel before saving", { stay: true, source: sampleChanged });
     return;
   }
-  if (!await settingsReady()) return;
+  // A frame switch can share this write. Save the original selection either way.
+  if (!await settingsReady() || batch) return;
   try {
     batch = await ask("/api/export", { files });
     resolveNote(batchSummary);
