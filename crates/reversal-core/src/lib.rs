@@ -27,10 +27,15 @@ use invert::Settings;
 
 /// XMP packet stored in every positive: conversion settings and model version, plus `crs:WhiteBalance="As Shot"` so raw editors start from our neutral.
 pub fn xmp_packet(source_name: &str, settings: &Settings) -> String {
-    let conversion = Settings {
+    let mut conversion = Settings {
         custom_crop: None,
+        roll: None,
         ..settings.clone()
     };
+    // Older settings can hold a matched film base under a custom sample, which wins over it.
+    if conversion.hints.base.is_some() {
+        conversion.hints.base_rgb = None;
+    }
     let json = serde_json::to_string(&conversion).expect("settings serialize");
     let esc = |s: &str| {
         s.replace('&', "&amp;")
@@ -110,7 +115,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_kept_custom_crop_stays_out_of_the_dng() {
+    fn inactive_crop_and_roll_choices_stay_out_of_the_dng() {
         let estimate = invert::estimate_on(
             &Rgb32 {
                 width: 1,
@@ -121,6 +126,10 @@ mod tests {
         );
         let plain = Settings::new(estimate, invert::Adjust::default());
         let kept = Settings {
+            roll: Some(invert::RollMatch {
+                rgb: [0.2, 0.3, 0.4],
+                custom: Some(image::NRect::FULL),
+            }),
             custom_crop: Some(image::NRect {
                 x0: 0.1,
                 y0: 0.2,
@@ -130,6 +139,15 @@ mod tests {
             ..plain.clone()
         };
         assert_eq!(xmp_packet("a.NEF", &kept), xmp_packet("a.NEF", &plain));
+
+        let mut custom = plain.clone();
+        custom.hints.base = Some(image::NRect::FULL);
+        let mut earlier = custom.clone();
+        earlier.hints.base_rgb = Some([0.2, 0.3, 0.4]);
+        assert_eq!(xmp_packet("a.NEF", &earlier), xmp_packet("a.NEF", &custom));
+        let mut matched = plain.clone();
+        matched.hints.base_rgb = Some([0.2, 0.3, 0.4]);
+        assert_ne!(xmp_packet("a.NEF", &matched), xmp_packet("a.NEF", &plain));
     }
 
     fn settings_for(film: invert::Film, look: render::Look) -> Settings {
