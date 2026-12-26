@@ -971,14 +971,18 @@ panelUnderImage.addEventListener("change", () => {
 $("crop-open").addEventListener("click", () => slidePanels(() => {
   expand($("crop-open"), $("crop-open").getAttribute("aria-expanded") !== "true");
 }, $("bar")));
-for (const button of document.querySelectorAll("#modes button")) {
-  button.addEventListener("click", () => slidePanels(() => {
-    document.body.dataset.mode = button.dataset.mode;
+// Brings one group of tools into a phone's panel, whatever the panel showed.
+function showMode(mode) {
+  slidePanels(() => {
+    document.body.dataset.mode = mode;
     showFrames(false);
     showPanel(true);
     // Each panel from its top: scrolled as the last one was, its heading would be out of view.
     activePanel().scrollTop = 0;
-  }));
+  });
+}
+for (const button of document.querySelectorAll("#modes button")) {
+  button.addEventListener("click", () => showMode(button.dataset.mode));
 }
 
 // In portrait the histogram floats over the image, and tapping it folds it to an icon. In
@@ -1697,6 +1701,9 @@ function showAreas() {
   if (!current) return;
   applyOpenCrop();
   setTool("show");
+  // A message can ask for this from any panel. On a phone, go on to Setup, where the areas are
+  // adjusted, unless this came from its own button there.
+  if (phoneLayout.matches && !$("show-areas").offsetWidth) showMode("setup");
 }
 $("show-areas").addEventListener("click", () => {
   if (tool === "show") setTool(null);

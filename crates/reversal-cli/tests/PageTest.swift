@@ -21,7 +21,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 let config = WKWebViewConfiguration()
 config.websiteDataStore = .nonPersistent()
-let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
+let view = WKWebView(frame: CGRect(x: 0, y: 0, width: Double(CommandLine.arguments[3])!, height: 800), configuration: config)
 let test = PageTest()
 view.navigationDelegate = test
 view.load(URLRequest(url: URL(string: CommandLine.arguments[2])!))

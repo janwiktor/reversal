@@ -1820,6 +1820,7 @@ mod tests {
             .arg("tests/PageTest.swift")
             .arg(format!("tests/{script}.js"))
             .arg(format!("http://127.0.0.1:{port}/"))
+            .arg(if script == "phone" { "393" } else { "1280" }) // the page's width
             .status();
         server.unblock();
         thread.join().unwrap();
@@ -1859,6 +1860,13 @@ mod tests {
     #[test]
     fn drawing_and_adjusting_a_sample_waits_for_confirmation() {
         let dir = run_page_test("areas");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn show_areas_from_a_message_goes_on_to_setup_on_a_phone() {
+        let dir = run_page_test("phone");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
