@@ -2,7 +2,7 @@
 
 const check = (ok, message) => { if (!ok) throw new Error(message); };
 const waitFor = async (ready, message) => {
-  for (let i = 0; i < 500; i++) {
+  for (const start = Date.now(); Date.now() - start < 8000;) {
     if (ready()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -34,7 +34,7 @@ window.fetch = async (url, options) => {
       settings.adjust.exposure = 31;
       await originalFetch("/api/settings", { ...options, body: JSON.stringify({ file, settings }) });
     }
-    return Response.json({ task: "roll", total: 2, done: 2, failed: 0, active: [], canceled: false, running: false,
+    return Response.json({ task: "roll", id: roll.id, total: 2, done: 2, failed: 0, active: [], canceled: false, running: false,
       issues: [{ file: "", message: "a.dng: settings changed during matching. No changes made" }] });
   }
   return originalFetch(url, options);

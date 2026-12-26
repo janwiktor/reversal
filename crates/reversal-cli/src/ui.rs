@@ -37,18 +37,21 @@
 //! GET  /api/export/status                  progress, including how many frames are still queued
 //! POST /api/positives {files}              where the DNGs of those frames are, for the ones
 //!                                          that have one
-//! POST /api/export/cancel {later}          frames not started yet don't start; with `later`
-//!                                          they stay listed, to be offered again
+//! POST /api/export/cancel {later, id}      frames not started yet don't start; with `later`
+//!                                          they stay listed, to be offered again. With an
+//!                                          `id`, only if that's the work underway. If it never
+//!                                          started, it won't
 //! POST /api/export/forget                  stop offering the frames a save was cut short before
-//! POST /api/roll     {files}               read each frame's film base, changing nothing; runs
-//!                                          like an export, with the same progress
-//! GET  /api/roll/readings                  what that read
+//! POST /api/roll     {files, id}           read each frame's film base, changing nothing; runs
+//!                                          like an export, with the same progress. An `id`
+//!                                          starts at most once, here and below
+//! GET  /api/roll/readings?id=              what that read
 //! POST /api/roll/vote {readings, voters}   each frame's share of the roll's base, from the
 //!                                          readings that vote, and which readings stray from it
-//! POST /api/roll/apply {readings, voters}  give each reading's frame its share; nothing is
+//! POST /api/roll/apply {readings, voters, id}  give each reading's frame its share; nothing is
 //!                                          written unless all of them can be read
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -191,6 +194,8 @@ struct State {
     embedded: HashMap<String, (Stamp, Vec<u8>)>,
     batch: Batch,
     roll_readings: Arc<Mutex<Vec<RollReading>>>,
+    /// Work on a roll that has started, or that the page has given up on: see [`State::once`].
+    spent_ids: HashSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -284,6 +289,14 @@ struct CancelJob {
     /// The device needs a rest, or the app is leaving: keep the frames to offer them again.
     #[serde(default)]
     later: bool,
+    id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RollJob {
+    files: Vec<String>,
+    #[serde(default)]
+    id: String,
 }
 
 /// A roll's readings, and which of them count.
@@ -291,6 +304,8 @@ struct CancelJob {
 struct RollVote {
     readings: Vec<RollReading>,
     voters: Vec<bool>,
+    #[serde(default)]
+    id: String,
 }
 
 impl RollVote {
@@ -581,6 +596,7 @@ impl State {
             trimmed: None,
             batch: Batch::default(),
             roll_readings: Arc::default(),
+            spent_ids: HashSet::new(),
         }
     }
 
@@ -690,10 +706,14 @@ impl State {
                 self.export(job.files)
             }
             (Method::Post, "/api/roll") => {
-                let job: ExportJob = read_body(req)?;
-                self.read_roll(job.files)
+                let job: RollJob = read_body(req)?;
+                self.once(job.id, |state| state.read_roll(job.files))
             }
             (Method::Get, "/api/roll/readings") => {
+                // Another page can have measured other frames since.
+                if self.outdated(query_param(url, "id").as_deref()) {
+                    return Err((409, "another task has started since".to_string()));
+                }
                 let readings = lock(&self.roll_readings);
                 Ok(json_resp(200, &json!(*readings)))
             }
@@ -719,7 +739,7 @@ impl State {
             }
             (Method::Post, "/api/roll/apply") => {
                 let vote: RollVote = read_body(req)?;
-                self.apply_roll(vote)
+                self.once(vote.id.clone(), |state| state.apply_roll(vote))
             }
             (Method::Get, "/api/export/status") => Ok(json_resp(200, &self.batch.status())),
             (Method::Post, "/api/positives") => {
@@ -741,6 +761,10 @@ impl State {
             }
             (Method::Post, "/api/export/cancel") => {
                 let job: CancelJob = read_body(req)?;
+                if self.outdated(job.id.as_deref()) {
+                    self.spent_ids.extend(job.id);
+                    return Ok(json_resp(200, &self.batch.status()));
+                }
                 self.batch.cancel();
                 if !job.later {
                     if let Err(error) = self.folder.saving_forgotten() {
@@ -1105,6 +1129,30 @@ impl State {
 }
 
 impl State {
+    /// Start a roll's work, unless it has started before or the page has given up on it: a
+    /// request can arrive late, and mustn't undo what the user did since. No id always starts.
+    fn once(&mut self, id: String, start: impl FnOnce(&mut Self) -> Handled) -> Handled {
+        if !self.batch.is(&id) {
+            if self.spent_ids.contains(&id) {
+                return Err((409, "this request arrived too late".to_string()));
+            }
+            let started = start(self)?;
+            if started.status != 200 {
+                return Ok(started);
+            }
+            if !id.is_empty() {
+                self.spent_ids.insert(id.clone());
+            }
+            self.batch.set_id(id);
+        }
+        Ok(json_resp(200, &self.batch.status()))
+    }
+
+    /// Whether a request is about a roll's work other than the latest.
+    fn outdated(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|id| !id.is_empty() && !self.batch.is(id))
+    }
+
     fn read_roll(&mut self, files: Vec<String>) -> Handled {
         // Like a save, a roll decodes its own scans.
         self.detail = None;
@@ -1927,6 +1975,70 @@ mod tests {
     }
 
     #[test]
+    fn a_roll_request_starts_work_once_and_a_late_stop_leaves_other_work_alone() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+
+        let dir = std::env::temp_dir().join(format!("reversal-roll-id-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for file in ["a.dng", "b.dng"] {
+            scan_recording(&dir.join(file), a_shot());
+        }
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        let own = [("Content-Type", "application/json")];
+        let mut ask = |method, url, body: &str| {
+            let response = engine.respond(&request(method, url, &own, body));
+            let status = serde_json::from_slice::<serde_json::Value>(&response.body).unwrap();
+            (response.status, status, engine.state.batch.clone())
+        };
+        let read = r#"{"files":["a.dng","b.dng"],"id":"first"}"#;
+        let (_, started, batch) = ask(Method::Post, "/api/roll", read);
+        assert_eq!(started["id"], "first");
+        while batch.is_running() {
+            std::thread::yield_now();
+        }
+        let (_, again, _) = ask(Method::Post, "/api/roll", read);
+        assert!(again["done"] == 2 && again["running"] == false);
+        assert_eq!(ask(Method::Get, "/api/roll/readings?id=first", "").0, 200);
+
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let work = move |_: &str| {
+            let _ = lock(&gate).recv();
+            Ok(Done::default())
+        };
+        let files = vec!["a.dng".to_string(), "b.dng".to_string()];
+        batch.start_then("roll", files, 1, work, || None).unwrap();
+        batch.set_id("second".to_string());
+        let stop = |id| format!(r#"{{"later":true,"id":"{id}"}}"#);
+        let (_, late, _) = ask(Method::Post, "/api/export/cancel", &stop("first"));
+        assert_eq!(late["canceled"], false);
+        assert_eq!(ask(Method::Get, "/api/roll/readings?id=first", "").0, 409);
+        let (_, stopped, _) = ask(Method::Post, "/api/export/cancel", &stop("second"));
+        assert_eq!(stopped["canceled"], true);
+        drop(release);
+        while batch.is_running() {
+            std::thread::yield_now();
+        }
+
+        // Neither work given up on nor work that ended before the latest starts any more.
+        ask(Method::Post, "/api/export/cancel", &stop("third"));
+        for (id, answer) in [
+            ("third", 409),
+            ("fourth", 200),
+            ("fifth", 200),
+            ("fourth", 409),
+        ] {
+            let body = read.replace("first", id);
+            assert_eq!(ask(Method::Post, "/api/roll", &body).0, answer, "{id}");
+            while batch.is_running() {
+                std::thread::yield_now();
+            }
+        }
+        assert_eq!(batch.status()["id"], "fifth");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_match_that_cannot_read_a_frames_settings_changes_no_frame() {
         use crate::pipeline::tests::{a_shot, scan_recording};
 
@@ -1945,6 +2057,7 @@ mod tests {
                 .apply_roll(RollVote {
                     readings: readings.to_vec(),
                     voters: vec![true; readings.len()],
+                    id: String::new(),
                 })
                 .unwrap();
             while state.batch.is_running() {
@@ -1970,6 +2083,20 @@ mod tests {
     #[test]
     fn a_refused_match_leaves_the_settings_on_disk() {
         let dir = run_page_test("roll-refused");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn matching_a_roll_recovers_from_lost_requests() {
+        let dir = run_page_test("roll-recovery");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_page_reloaded_during_a_match_keeps_the_frame_locked() {
+        let dir = run_page_test("roll-reload");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

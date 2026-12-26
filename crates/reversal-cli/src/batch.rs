@@ -28,6 +28,8 @@ pub struct Progress {
     /// What's being done, for the page: "save", "roll" (applying a roll's film base) or
     /// "roll-read" (reading each frame's film base first).
     pub task: &'static str,
+    /// The page's name for this work, see [`Batch::is`]. Empty if it gave none.
+    pub id: String,
     pub total: usize,
     pub done: usize,
     /// Frames that failed. A frame with only a warning counts as done.
@@ -181,6 +183,16 @@ impl Batch {
         let to_write = progress.task != "save" && !progress.active.is_empty();
         progress.canceled |= to_write || !progress.queue.is_empty();
         progress.queue.clear();
+    }
+
+    /// Whether `id` names the latest work, running or not. A late request must not reach the
+    /// work that came after its own.
+    pub fn is(&self, id: &str) -> bool {
+        !id.is_empty() && lock(&self.0).id == id
+    }
+
+    pub fn set_id(&self, id: String) {
+        lock(&self.0).id = id;
     }
 
     /// Stop was accepted, but the list may still be offered on reopening.
