@@ -1,0 +1,50 @@
+name: Retry
+
+# GitHub can run short of Macs. It cancels a job that gets none within about 15 minutes, before the
+# first step, and the run fails without having checked anything. This starts such jobs again, up to
+# 5 attempts in all. A run where something did fail stays as it is.
+#
+# It runs from main with a token that can start workflows again, so it never checks out code.
+on:
+  workflow_run:
+    workflows: [CI, Mac app, iOS app, Release]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    name: Retry jobs that got no Mac
+    # A run that a newer push replaced, or that someone stopped, ends as cancelled instead.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Start them again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          jobs="$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --jq '.jobs[]
+            | if .conclusion == "cancelled" and (.steps | length) == 0 then "no runner: " + .name
+              elif .conclusion == "failure" or .conclusion == "timed_out" then "failed: " + .name
+              else empty end')"
+          echo "$jobs"
+          if grep -q '^failed: ' <<<"$jobs" || ! grep -q '^no runner: ' <<<"$jobs"; then
+            echo "Nothing to retry."
+            exit 0
+          fi
+          # An older run would take the place of a newer one on the same branch.
+          newest="$(gh api --method GET "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 --jq '.workflow_runs[0].id')"
+          if [ "$newest" != "$RUN" ]; then
+            echo "Run $newest is newer."
+            exit 0
+          fi
+          gh run rerun "$RUN" --failed

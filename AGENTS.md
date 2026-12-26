@@ -96,6 +96,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings    # format and lint
 cargo run --release -- convert Samples/_DSC5384.NEF -o out.dng   # convert one file
 cargo run --release -- ui Samples           # web UI at http://127.0.0.1:8787
 packaging/macos/build.sh                    # Mac app disk image in dist/
+packaging/macos/local-check.sh              # run the macOS checks here, push, and mark the commit for CI
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim   # once, for the iOS app
 open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOPMENT_TEAM in packaging/ios/Local.xcconfig
 ```
@@ -104,8 +105,21 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
 
 - `.github/workflows/ci.yml` runs on every pull request and push to `main`. Docs-only changes
   skip its jobs, and its Linux and macOS checks are required to merge. Linux checks format, lint,
-  licenses and advisories, and tests, with and without LibRaw. macOS then runs the tests, only once Linux passes, against the LibRaw the Mac app ships with
-  (`packaging/macos/libraw.sh`).
+  licenses and advisories, and tests, with and without LibRaw. macOS then runs
+  `packaging/macos/test.sh`, only once Linux passes: the tests, against the LibRaw the Mac app ships
+  with (`packaging/macos/libraw.sh`).
+- The macOS jobs run on Intel runners, because GitHub is short of Apple Silicon ones. The apps are
+  built for arm64 all the same, but nothing in CI runs on Apple Silicon, or starts the Mac app or its
+  engine. Intel runners have no Xcode 27, so go back to `macos-26` or later once the shortage ends,
+  or when CI needs a newer SDK.
+- `packaging/macos/local-check.sh` is the check on Apple Silicon. It runs the same tests on the
+  owner's Mac, builds the iOS app with the Xcode there, pushes the branch's last commit and marks it
+  `macOS (local)` on GitHub. On a pull request whose last commit has the owner's mark, CI skips its
+  macOS tests, which counts as passing. Run it before merging, on Dependabot's pull requests too, and
+  never set the mark by hand. Don't connect a Mac to this public repo as a self-hosted runner: a
+  pull request from a fork could run its code there.
+- `.github/workflows/retry.yml` starts jobs that never got a runner again, up to 5 attempts in all.
+  It leaves a run where something failed alone.
 - `.github/workflows/mac-app.yml` builds and checks the disk image on every push to `main`
   except docs-only changes, on pull requests that change packaging or dependencies, and on
   request. It keeps the image as a run artifact for 7 days. Pull requests build it ad hoc signed;
@@ -122,7 +136,7 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
 - Dependabot opens a monthly pull request for the GitHub Actions and one for the crates.
 - `.github/workflows/release.yml` runs on a tag like `v0.1.0`: it checks the tag, builds the
   disk image with `mac-app.yml` and creates a draft release. It can't check that the app
-  opens on another Mac, so install from the draft before publishing.
+  opens, so install from the draft before publishing.
 
 ## Versioning and releases
 
