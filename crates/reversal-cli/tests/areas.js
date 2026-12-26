@@ -344,9 +344,16 @@ for (const width of [320, 393, 430]) {
   checkStraighten(rect, panel, "at " + width + "px");
   const angle = rect("straighten-val"), slider = rect("straighten");
   check(angle.width === panel.width && angle.right <= width, "Straighten should show a standard value field at " + width + "px");
-  // At the end of the track the thumb reaches the number, but the line beside it still edits it.
   check(page.elementFromPoint(slider.left + slider.width / 2, midY(angle)).closest("label")?.htmlFor === "straighten",
     "The line above the track should edit the angle at " + width + "px");
+  // At +10° the thumb's touch area reaches the number. Each must still answer where it shows.
+  const thumbX = slider.right - slider.height / 2;
+  check(page.elementFromPoint(angle.left + angle.width / 2, midY(angle)) === page.getElementById("straighten-val"),
+    "The thumb took a tap on the angle at " + width + "px");
+  for (const y of [-7, 0, 9]) {
+    check(page.elementFromPoint(thumbX, midY(slider) + y) === page.getElementById("straighten"),
+      "The angle field covered the thumb at " + width + "px");
+  }
 }
 phone.remove();
 

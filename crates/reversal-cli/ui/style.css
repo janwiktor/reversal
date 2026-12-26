@@ -283,7 +283,8 @@ input[type="range"]:focus-visible { outline: none; --thumb-ring: var(--focus); -
 /* The icon answers to the line above the track too, so all of it edits the angle, as the label's
    line does in the side panel. */
 #geometry label::before { content: ""; position: absolute; inset: -4px 0 auto; height: calc(var(--slider-label-h) + 4px); }
-#geometry .val { position: relative; }
+/* The number stays above the thumb's touch area, so a tap on it edits the angle even at +10°. */
+#geometry .val { position: relative; z-index: 2; }
 #save { grid-area: save; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 10px; }
 .primary { padding: 0 14px; border: 0; border-radius: 4px; height: var(--control-h); background: var(--accent); color: var(--ink-on); font-weight: 500; white-space: nowrap; }
 @media (hover: hover) { .primary:not(:disabled):hover { background: #2a7ae0; } }
