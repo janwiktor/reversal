@@ -95,6 +95,7 @@ pointer("pointerup", 0.48, 0.45);
 key("ArrowRight", document.querySelector(".draft-h.w"));
 check(draft.x0 > moved.x0 && draft.x1 === moved.x1, "Focused edge did not move alone");
 check(latestMeasure === measurement && settingsKey(current.settings) === initial, "Draft changed the conversion");
+status("Using defaults", { stay: true, source: open });
 await save([current.file]);
 check(!batch && tool === "area", "Save bypassed confirmation");
 check($("note-words").textContent === "Choose Done or Cancel before saving", "Missing sample decision");

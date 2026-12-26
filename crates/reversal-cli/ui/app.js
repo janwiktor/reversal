@@ -84,9 +84,12 @@ const placeOf = (button) => { const r = button.getBoundingClientRect(); return [
 async function api(path, body, keepalive = false) {
   const res = await fetch(path, body ? { method: "POST", keepalive, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
   if (!res.ok) {
-    let msg = `${res.status}`;
-    try { msg = (await res.json()).error; } catch {}
-    throw new Error(msg);
+    let problem;
+    try { problem = await res.json(); } catch {}
+    const error = new Error(problem?.error || `HTTP ${res.status}`);
+    error.reason = problem?.reason;
+    error.status = res.status;
+    throw error;
   }
   return res;
 }
@@ -251,12 +254,10 @@ let offer = null;
 let offerShown = false;  // the message on screen is the offer
 // `action` is { label, run }: one thing to do about the message, which closes it.
 function status(text = "", { stay = false, progress = false, reveal = false, action = null, source = null } = {}) {
-  if (offer && !action?.offer) {
-    // A confirmation that would fade isn't worth losing the offer for, and nothing but the
-    // user puts the offer away. A message that needs reading takes its place for a while.
-    if (!text) { if (!offerShown) showOffer(); return; }
-    if (!stay && !text.includes("\n")) return;
-  }
+  // A routine confirmation mustn't take away a settings warning or an interrupted save.
+  // An alert can interrupt the offer until the alert is dismissed.
+  if ((noteSource?.saving || noteSource === open || offer) && text && !stay && !text.includes("\n")) return;
+  if (offer && !text) { if (!offerShown) showOffer(); return; }
   noteSource = source;
   offerShown = !!action?.offer;
   const [head, ...rest] = text.split("\n");
@@ -274,7 +275,7 @@ function status(text = "", { stay = false, progress = false, reveal = false, act
     $("note-details").hidden = !rest.length;
     $("reveal").hidden = !reveal;
     noteAction = action?.run ?? null;
-    $("note").toggleAttribute("data-offer", offerShown);
+    $("note").toggleAttribute("data-wrap", offerShown || (!!action && rest.length > 0));
     $("note-cancel").hidden = !offerShown;
     $("note-action").classList.toggle("strong", offerShown);
     $("note-action").hidden = !action;
@@ -1153,6 +1154,7 @@ async function rememberSettings(leaving = false) {
       const state = await frame.writing;
       if (sent !== writeNumber) return;
       frame.remembered = json;
+      if (noteSource?.saving === frame && json === JSON.stringify(frame.settings)) status();
       const f = frames.find((x) => x.name === frame.file);
       if (f) { Object.assign(f, state); showFrameStates(); }
       refreshThumb(frame.file);
@@ -1167,9 +1169,57 @@ async function rememberSettings(leaving = false) {
   }
 }
 
+// Retry uses the live settings. A failed autosave during a blocked frame
+// switch keeps that destination until the user dismisses it or chooses another.
+function settingsFailed(error, next = null) {
+  const frame = current, request = openRequest;
+  if (!next && noteSource?.saving === frame) next = noteSource.next;
+  const reason = error.reason || (error.status === 404 ? "Frame unavailable" : "");
+  const head = "Could not save settings" + (reason ? `. ${reason}` : "");
+  const details = error.message && error.message !== reason ? `\n${error.message}` : "";
+  const run = () => {
+    if (frame !== current || request !== openRequest) return;
+    if (next) open(next);
+    else autosave();
+  };
+  status(head + details, {
+    stay: true, source: { saving: frame, next }, action: { label: "Retry", run },
+  });
+}
+
+async function autosave() {
+  const frame = current, request = openRequest;
+  try {
+    await rememberSettings();
+  } catch (e) {
+    if (frame === current && request === openRequest) settingsFailed(e);
+  }
+}
+
 function rememberSoon() {
   clearTimeout(rememberTimer);
-  rememberTimer = setTimeout(() => rememberSettings().catch((e) => couldNot("save settings", e)), 300);
+  rememberTimer = setTimeout(autosave, 300);
+}
+
+// Shared by the native shells, frame switches and jobs. Measurement failure
+// already rolled the edit back and explained why. Only a write can be retried.
+async function flushSettings() {
+  try {
+    await rememberSettings(true);
+    return true;
+  } catch (e) {
+    if (e === measurementFailed) return false;
+    throw e;
+  }
+}
+async function settingsReady(next = null) {
+  const request = openRequest;
+  try {
+    return await flushSettings() && request === openRequest;
+  } catch (e) {
+    if (request === openRequest) settingsFailed(e, next);
+    return false;
+  }
 }
 
 let openRequest = 0;
@@ -1177,13 +1227,7 @@ async function open(name) {
   const request = ++openRequest;
   withdrawCopy();
   applyOpenCrop();
-  try {
-    await rememberSettings(true);
-  } catch (e) {
-    couldNot("save settings, so this frame stays open", e);
-    return;
-  }
-  if (request !== openRequest) return;
+  if (!await settingsReady(name) || request !== openRequest) return;
   // A new drag may have started while waiting for the previous write.
   finishSlider();
   if (current) current.history.key = settingsKey(current.settings);
@@ -1192,7 +1236,7 @@ async function open(name) {
   clearTimeout(straightenTimer);
   straightenUnmeasured = centerSizeUnmeasured = false;
   negativeKept = false;
-  if (noteSource === measure) status();
+  if (noteSource === open || noteSource === measure) status();
   opening = name;
   current = null;  // no edits while nothing is open
   markCurrent(name);
@@ -1205,19 +1249,30 @@ async function open(name) {
   try {
     const data = await ask(`/api/load?file=${encodeURIComponent(name)}`);
     if (request !== openRequest) return;  // another frame was chosen meanwhile
-    current = { file: name, settings: data.settings, auto: data.auto, defaultAreaPercent: data.defaultAreaPercent, warning: data.warning, baseFound: data.baseFound, filmDetected: data.filmDetected };
+    current = { file: name, settings: data.settings, auto: data.auto, defaultAreaPercent: data.defaultAreaPercent, warning: data.invalidSettings ? null : data.warning, baseFound: data.baseFound, filmDetected: data.filmDetected };
     current.settings.hints ??= {};
     current.remembered = JSON.stringify(current.settings);
     attachHistory();
     syncControls();
+    // The film base icon remains available when the settings warning takes priority.
+    // Report both before rendering so a preview error can still be read.
+    if (data.invalidSettings) status(data.warning, { stay: true, source: open });
+    else reportFrameBase();
     await refresh();
     if (request !== openRequest) return;
     // Open, it has a positive to show in the list. Asked for after the image itself, which
     // the engine then answers first.
     refreshThumb(name);
-    reportFrameBase();
   } catch (e) {
-    if (request === openRequest) $("message").textContent = `Could not open ${name}: ${e.message}`;
+    if (request !== openRequest) return;
+    if (e.reason) {
+      // No editable defaults when the file may hold settings we couldn't access.
+      $("message").textContent = `Could not open ${name}`;
+      status(`${e.reason}\n${e.message}`, {
+        stay: true, source: open,
+        action: { label: "Retry", run: () => { if (request === openRequest) open(name); } },
+      });
+    } else $("message").textContent = `Could not open ${name}: ${e.message}`;
   } finally {
     if (request === openRequest) {
       opening = null;
@@ -1424,10 +1479,11 @@ async function measureStraightened() {
   return measure();
 }
 // Saved settings must hold what was measured for their angle, so saving and leaving wait for it.
+const measurementFailed = new Error("Could not measure the new settings");
 async function measureSettled() {
   if (centerSizeUnmeasured) measureCenterSize();
   else if (straightenUnmeasured) measureStraightened();
-  if ((await lastMeasure) === false) throw new Error("Could not measure the new settings");
+  if ((await lastMeasure) === false) throw measurementFailed;
 }
 const straightenHeld = holdable($("straighten"), measureStraightened);
 
@@ -1608,7 +1664,8 @@ document.addEventListener("keydown", (e) => {
   // Up and down walk the frames, unless a slider or text box has the keys.
   if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.target.matches("input[type=range], input[type=text]")) {
     e.preventDefault();
-    const at = frames.findIndex((f) => f.name === frameNow());
+    // A frame whose settings could not be opened still has a place in the list.
+    const at = frames.findIndex((f) => f.name === shownName);
     const next = frames[e.key === "ArrowUp" ? Math.max(at - 1, 0) : Math.min(at + 1, frames.length - 1)];
     if (next && next.name !== frameNow()) open(next.name);
   }
@@ -1708,11 +1765,11 @@ async function save(files) {
   // A sample changes the conversion. Give the user a chance to confirm it before
   // writing this frame with the previous measurement.
   if (sampleChanged() && files.includes(current.file)) {
-    status("Choose Done or Cancel before saving", { stay: !!offer, source: sampleChanged });
+    status("Choose Done or Cancel before saving", { stay: true, source: sampleChanged });
     return;
   }
+  if (!await settingsReady()) return;
   try {
-    await rememberSettings(true);
     batch = await ask("/api/export", { files });
     savingFiles = new Set(files);
     // A save lists its own frames, in place of what an earlier one left.
@@ -1900,8 +1957,8 @@ async function voteRoll() {
 async function startRollTask(step, url, body) {
   roll.step = step;
   showRollFlow();
+  if (!await settingsReady()) return closeRollFlow();
   try {
-    await rememberSettings(true);
     batch = await ask(url, body);
     updateSaveButton();
     followBatch();

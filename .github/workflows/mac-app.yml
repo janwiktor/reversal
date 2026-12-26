@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/mac-app.yml"
+      - "packaging/shared/**"
       - "packaging/macos/**"
       - "Cargo.lock"
       - "Cargo.toml"

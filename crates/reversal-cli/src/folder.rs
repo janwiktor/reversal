@@ -3,6 +3,7 @@
 //! A folder of scans: which frames it holds, where their results and settings go.
 
 use std::collections::HashMap;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -114,18 +115,18 @@ struct SavedChoices {
 
 /// A sidecar's text with its adjustments given the tone of `from`, and its color too if
 /// `color`. It's changed as JSON, and only in the adjustments that differ: whatever else it
-/// holds stays, also what another version of the model put there. A sidecar that can't be
-/// read as a frame's choices is replaced, as it is when its frame is next opened and changed.
+/// holds stays, also what another version of the model put there. The caller has already
+/// backed up invalid settings and supplied None in their place.
 fn develop_copied(
     stored: Option<&[u8]>,
     from: &Adjust,
     color: bool,
 ) -> serde_json::Result<Vec<u8>> {
     use serde_json::Value;
-    let readable = stored
-        .filter(|bytes| serde_json::from_slice::<SavedChoices>(bytes).is_ok())
-        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
-    let mut saved = readable.unwrap_or_else(|| serde_json::json!({ "model": MODEL_VERSION }));
+    let mut saved = match stored {
+        Some(bytes) => serde_json::from_slice::<Value>(bytes)?,
+        None => serde_json::json!({ "model": MODEL_VERSION }),
+    };
     let own: Adjust = saved
         .get("adjust")
         .and_then(|adjust| serde_json::from_value(adjust.clone()).ok())
@@ -153,28 +154,57 @@ struct SavedEstimate {
     film: Film,
 }
 
+// Opening a frame and deciding whether its settings need a backup must agree.
+// A current measurement needs the full estimate, while old ones are replaced.
+enum Stored {
+    Measured(Settings),
+    Choices(SavedChoices),
+}
+
+fn decode_settings(bytes: &[u8]) -> serde_json::Result<Stored> {
+    // Serde also accepts positional arrays for structs, but sidecars are JSON objects.
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(serde::de::Error::custom("expected a settings object"));
+    }
+    let choices: SavedChoices = serde_json::from_slice(bytes)?;
+    if choices.estimate.is_some() && choices.model == MODEL_VERSION {
+        serde_json::from_slice(bytes).map(Stored::Measured)
+    } else {
+        Ok(Stored::Choices(choices))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SettingsWarning {
+    Invalid,
+    Remeasured,
+}
+
+impl SettingsWarning {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Invalid => "Could not read saved settings on this frame. Using defaults",
+            Self::Remeasured => {
+                "These settings are from an older version, so colors were measured again. \
+                 Check your adjustments"
+            }
+        }
+    }
+}
+
 /// Settings from a sidecar, for a frame with analysis image `small` and automatic settings
 /// `auto`. Anything the user should know about the result comes back as a warning.
 pub fn saved_settings(
     sidecar: &[u8],
     auto: &Settings,
     small: &Rgb32,
-) -> (Settings, Option<String>) {
-    let unreadable = || {
-        let warning = "Could not read saved settings on this frame. Using defaults";
-        (auto.clone(), Some(warning.to_string()))
-    };
-    let choices: SavedChoices = match serde_json::from_slice(sidecar) {
-        Ok(c) => c,
-        Err(_) => return unreadable(),
+) -> (Settings, Option<SettingsWarning>) {
+    let choices = match decode_settings(sidecar) {
+        Ok(Stored::Measured(saved)) => return (saved, None),
+        Ok(Stored::Choices(choices)) => choices,
+        Err(_) => return (auto.clone(), Some(SettingsWarning::Invalid)),
     };
     let measured = choices.estimate.is_some();
-    if measured && choices.model == MODEL_VERSION {
-        return match serde_json::from_slice(sidecar) {
-            Ok(saved) => (saved, None),
-            Err(_) => unreadable(),
-        };
-    }
     // An older model's measurements mean nothing now, and a sidecar that holds only choices,
     // as [`Folder::copy_develop`] writes for a frame that was never opened, has none: measure,
     // and keep the user's choices.
@@ -186,13 +216,11 @@ pub fn saved_settings(
     settings.hints = choices.hints;
     settings.custom_crop = choices.custom_crop;
     // Only measurements that were there and are now replaced are worth a word.
-    let warning = "These settings are from an older version, so colors were measured again. \
-                   Check your adjustments";
-    (settings, measured.then(|| warning.to_string()))
+    (settings, measured.then_some(SettingsWarning::Remeasured))
 }
 
 /// A frame's settings: from its sidecar, or the automatic ones if it has none.
-fn settings_from(sidecar: Option<&[u8]>, small: &Rgb32) -> (Settings, Option<String>) {
+fn settings_from(sidecar: Option<&[u8]>, small: &Rgb32) -> (Settings, Option<SettingsWarning>) {
     let auto = Settings::new(
         invert::estimate_on(small, &Hints::default()),
         Adjust::default(),
@@ -403,8 +431,66 @@ impl Folder {
         self.listing().frame_state(file)
     }
 
+    /// Only absence means a new frame. Never fall back to defaults for an access error.
+    pub fn read_sidecar(&self, file: &str) -> io::Result<Option<Vec<u8>>> {
+        let path = self.sidecar(file);
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
+                // A cached preview can outlive its volume. Defaults are safe only
+                // while the scan is still there and its settings folder is reachable.
+                if !self.dir.join(file).metadata()?.is_file()
+                    || (self.out_dir.is_symlink() && !self.out_dir.is_dir())
+                {
+                    return Err(e);
+                }
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Under the sidecar lock, before any replacement. Keep the original in place until
+    /// both its backup and the new settings are written. Never reuse an earlier backup.
+    fn settings_for_update(&self, file: &str) -> io::Result<Option<Vec<u8>>> {
+        let Some(bytes) = self.read_sidecar(file)? else {
+            return Ok(None);
+        };
+        if decode_settings(&bytes).is_ok() {
+            return Ok(Some(bytes));
+        }
+        let path = self.sidecar(file);
+        let mut backup = path.with_extension("json.bak");
+        let mut number = 1;
+        loop {
+            match std::fs::File::create_new(&backup) {
+                Ok(mut out) => {
+                    if let Err(e) = out.write_all(&bytes).and_then(|_| out.sync_all()) {
+                        drop(out);
+                        let _ = std::fs::remove_file(backup);
+                        return Err(e);
+                    }
+                    return Ok(None);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    // A previous attempt can fail after making this exact backup.
+                    if !backup.is_symlink()
+                        && backup.is_file()
+                        && std::fs::read(&backup).is_ok_and(|saved| saved == bytes)
+                    {
+                        return Ok(None);
+                    }
+                    backup = path.with_extension(format!("json.bak.{number}"));
+                    number += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     pub fn save_settings(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
         let _changing = lock(&self.sidecars);
+        self.settings_for_update(file)?;
         self.write_settings(file, settings)
     }
 
@@ -412,8 +498,8 @@ impl Folder {
     /// may be older, when a roll is rewriting them.
     pub fn save_adjustments(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
         let _changing = lock(&self.sidecars);
-        let on_disk = std::fs::read(self.sidecar(file))
-            .ok()
+        let on_disk = self
+            .settings_for_update(file)?
             .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok());
         match on_disk {
             Some(mut saved) => {
@@ -431,8 +517,8 @@ impl Folder {
     /// frame with no sidecar gets one that holds only these choices, and is measured when
     /// it's next opened or saved: see [`saved_settings`].
     ///
-    /// Nothing is written unless every frame's sidecar could be read, or is known not to
-    /// exist. A write that fails names its frame, and leaves the frames before it changed.
+    /// No settings are changed until every sidecar has been checked and any invalid
+    /// ones backed up. A failed write names its frame and leaves earlier frames changed.
     pub fn copy_develop(
         &self,
         from: &Adjust,
@@ -449,13 +535,9 @@ impl Folder {
         let mut sidecars = Vec::with_capacity(files.len());
         for file in &files {
             let path = self.sidecar(file);
-            // Only a sidecar that isn't there means a frame that was never opened. One that
-            // can't be read right now holds choices, and mustn't be taken for none.
-            let stored = match std::fs::read(&path) {
-                Ok(bytes) => Some(bytes),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => return Err(format!("{file}: {e}")),
-            };
+            let stored = self
+                .settings_for_update(file)
+                .map_err(|e| format!("{file}: {e}"))?;
             let copied = develop_copied(stored.as_deref(), from, color)
                 .map_err(|e| format!("{file}: {e}"))?;
             sidecars.push((file, path, copied));
@@ -483,7 +565,9 @@ impl Folder {
     /// Any earlier roll base is left out. Changes nothing.
     pub fn read_roll_base(&self, file: &str) -> Result<RollReading, String> {
         let (small, capture) = self.roll_image(file)?;
-        let sidecar = std::fs::read(self.sidecar(file)).ok();
+        let sidecar = self
+            .read_sidecar(file)
+            .map_err(|e| format!("Could not access saved settings: {e}"))?;
         let (settings, _) = settings_from(sidecar.as_deref(), &small);
         let small = small.straighten(settings.adjust.straighten);
         let reading = |base_rgb, source, picture| RollReading {
@@ -526,7 +610,9 @@ impl Folder {
     pub fn apply_roll_base(&self, frames: &[RollFrame]) -> Result<(), String> {
         for frame in frames {
             let _changing = lock(&self.sidecars);
-            let sidecar = std::fs::read(self.sidecar(&frame.file)).ok();
+            let sidecar = self
+                .settings_for_update(&frame.file)
+                .map_err(|e| format!("{}: {e}", frame.file))?;
             let (mut settings, _) = settings_from(sidecar.as_deref(), &frame.small);
             settings.hints.base_rgb = Some(frame.base_rgb);
             let straight = frame.small.straighten(settings.adjust.straighten);
@@ -548,8 +634,9 @@ impl Folder {
         let (scan, shot) =
             reversal_core::decode::decode_with_shot(&input).map_err(|e| e.to_string())?;
         let small = invert::analysis_image(&scan);
-        let sidecar_path = self.sidecar(file);
-        let used = std::fs::read(&sidecar_path).ok();
+        let used = self
+            .read_sidecar(file)
+            .map_err(|e| format!("Could not access saved settings: {e}"))?;
         let (settings, warning) = settings_from(used.as_deref(), &small);
         std::fs::create_dir_all(&self.out_dir).map_err(|e| e.to_string())?;
         let lossless = Compression::LosslessJpeg;
@@ -558,7 +645,7 @@ impl Folder {
         // What's in the DNG, not what's in the sidecar: that may have changed while this ran.
         reversal_core::write_atomic(&self.in_dng(file), &settings_json(&settings))
             .map_err(|e| e.to_string())?;
-        Ok((out, bytes, warning))
+        Ok((out, bytes, warning.map(|w| w.message().to_string())))
     }
 }
 
@@ -666,6 +753,7 @@ mod tests {
 
         // A DNG from before its settings were recorded says nothing about its film, so a
         // frame with automatic settings beside it isn't edited, whatever film those hold.
+        std::fs::write(folder.dir.join("c.NEF"), b"raw").unwrap();
         folder.save_settings("c.NEF", &detected).unwrap();
         std::fs::write(folder.output_path("c.NEF"), b"dng").unwrap();
         let state = folder.frame_state("c.NEF");
@@ -857,6 +945,7 @@ mod tests {
         own.adjust.rotate = 1;
         folder.save_settings("a.NEF", &own).unwrap();
         // One that was never opened has none.
+        std::fs::write(folder.dir.join("b.NEF"), b"raw").unwrap();
         let files = ["a.NEF".to_string(), "b.NEF".to_string()];
         folder.copy_develop(&from, true, &files).unwrap();
 
@@ -895,9 +984,11 @@ mod tests {
         assert_eq!(now.adjust.exposure, -5.0);
         assert!(warning.is_some());
 
-        // A sidecar that can't be read is replaced: it held nothing that could be kept.
+        // Replacing invalid settings preserves the original, including non-JSON data.
         std::fs::write(folder.sidecar("b.NEF"), b"not json").unwrap();
         folder.copy_develop(&from, true, &files[1..]).unwrap();
+        let backup = folder.sidecar("b.NEF").with_extension("json.bak");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"not json");
         let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
         let (now, warning) = saved_settings(&sidecar, &auto, &small);
         assert_eq!((now.adjust.exposure, warning), (-5.0, None));
@@ -905,6 +996,11 @@ mod tests {
         let odd = json!({ "model": 7, "estimate": "broken", "adjust": { "rotate": 1 } });
         std::fs::write(folder.sidecar("b.NEF"), odd.to_string()).unwrap();
         folder.copy_develop(&from, true, &files[1..]).unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), b"not json");
+        assert_eq!(
+            std::fs::read_to_string(backup.with_extension("bak.1")).unwrap(),
+            odd.to_string()
+        );
         let sidecar = std::fs::read(folder.sidecar("b.NEF")).unwrap();
         let (now, warning) = saved_settings(&sidecar, &auto, &small);
         assert_eq!((now.adjust.exposure, warning), (-5.0, None));
@@ -978,6 +1074,79 @@ mod tests {
             invert::estimate_on(&small_scan(), &Hints::default()),
             Adjust::default(),
         )
+    }
+
+    #[test]
+    fn backup_uses_the_same_validation_as_opening_the_frame() {
+        let temp = TempFolder::new("invalid-settings");
+        let folder = &temp.0;
+        let path = folder.sidecar("a.NEF");
+        let backup = path.with_extension("json.bak");
+        let incomplete = json!({ "model": MODEL_VERSION, "estimate": {} }).to_string();
+        std::fs::write(&path, &incomplete).unwrap();
+        let (defaults, warning) = saved_settings(incomplete.as_bytes(), &settings(), &small_scan());
+        assert_eq!(warning, Some(SettingsWarning::Invalid));
+        assert!(!backup.exists());
+        folder.settings_for_update("a.NEF").unwrap();
+        folder.save_settings("a.NEF", &defaults).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), incomplete);
+        folder.save_settings("a.NEF", &defaults).unwrap();
+        assert!(!backup.with_extension("bak.1").exists());
+
+        // Older estimates and choices without measurements are still usable.
+        for valid in [r#"{"model":1,"estimate":{}}"#, r#"{"adjust":{}}"#] {
+            std::fs::write(&path, valid).unwrap();
+            folder.save_settings("a.NEF", &defaults).unwrap();
+            assert!(!backup.with_extension("bak.1").exists());
+        }
+    }
+
+    #[test]
+    fn roll_updates_and_adjustments_also_back_up_invalid_settings() {
+        let temp = TempFolder::new("roll-backup");
+        let folder = &temp.0;
+        let path = folder.sidecar("a.NEF");
+        std::fs::write(&path, b"[]").unwrap();
+        folder.save_adjustments("a.NEF", &settings()).unwrap();
+        assert_eq!(
+            std::fs::read(path.with_extension("json.bak")).unwrap(),
+            b"[]"
+        );
+
+        std::fs::write(&path, b"broken").unwrap();
+        let frame = RollFrame {
+            file: "a.NEF".to_string(),
+            small: small_scan(),
+            base_rgb: [0.2; 3],
+        };
+        folder.apply_roll_base(&[frame]).unwrap();
+        assert_eq!(
+            std::fs::read(path.with_extension("json.bak.1")).unwrap(),
+            b"broken"
+        );
+        let updated: Settings = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(updated.hints.base_rgb, Some([0.2; 3]));
+    }
+
+    #[test]
+    fn inaccessible_settings_block_changes_and_export_until_access_returns() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+        let temp = TempFolder::new("inaccessible-settings");
+        let folder = &temp.0;
+        let file = "s.dng";
+        scan_recording(&folder.dir.join(file), a_shot());
+        let path = folder.sidecar(file);
+        std::fs::create_dir(&path).unwrap();
+        assert!(folder.save_settings(file, &settings()).is_err());
+        assert!(folder.save_adjustments(file, &settings()).is_err());
+        assert!(folder.read_roll_base(file).is_err());
+        let frame = folder.prepare_roll_frame(file, [0.2; 3]).unwrap();
+        assert!(folder.apply_roll_base(&[frame]).is_err());
+        assert!(folder.export_frame(file).unwrap_err().contains("settings"));
+        assert!(!folder.output_path(file).exists());
+        std::fs::remove_dir(&path).unwrap();
+        folder.save_settings(file, &settings()).unwrap();
+        assert!(folder.export_frame(file).is_ok());
     }
 
     #[test]

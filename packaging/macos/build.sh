@@ -49,7 +49,7 @@ fi
 app="$build/Reversal.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
-swiftc -O -target "arm64-apple-macos$MACOS_TARGET" "$here/main.swift" -o "$app/Contents/MacOS/Reversal"
+swiftc -O -target "arm64-apple-macos$MACOS_TARGET" "$here/main.swift" "$root/packaging/shared/SaveBeforeLeaving.swift" -o "$app/Contents/MacOS/Reversal"
 cp "$build/target/release/reversal" "$app/Contents/MacOS/reversal-engine"
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$here/Info.plist" >"$app/Contents/Info.plist"
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" xcrun actool "$here/Reversal.icon" \

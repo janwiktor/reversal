@@ -65,7 +65,7 @@ use serde_json::json;
 use tiny_http::{Header, Server};
 
 use crate::batch::{lock, Batch, Done};
-use crate::folder::{saved_settings, Folder};
+use crate::folder::{saved_settings, Folder, SettingsWarning};
 use crate::folder::{BaseSource, RollReading};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
@@ -465,6 +465,24 @@ fn json_resp(code: u16, v: &serde_json::Value) -> Response {
     }
 }
 
+// Give the page a short reason only when the OS identifies it. Keep the
+// original diagnostic for Details, including the platform-specific error code.
+fn settings_write_error(error: std::io::Error) -> Response {
+    use std::io::ErrorKind;
+    let reason = match error.kind() {
+        ErrorKind::StorageFull => Some("Storage full"),
+        ErrorKind::QuotaExceeded => Some("Storage quota exceeded"),
+        ErrorKind::PermissionDenied => Some("Permission denied"),
+        ErrorKind::ReadOnlyFilesystem => Some("Read-only file system"),
+        ErrorKind::NotFound => Some("File or folder unavailable"),
+        _ => None,
+    };
+    json_resp(
+        500,
+        &json!({ "error": error.to_string(), "reason": reason }),
+    )
+}
+
 fn query_param(url: &str, key: &str) -> Option<String> {
     let query = url.split_once('?')?.1;
     query.split('&').find_map(|kv| {
@@ -802,7 +820,10 @@ impl State {
             Ok(Response::new("image/jpeg", bytes).with_header("Cache-Control", "no-store"))
         };
         // Its settings as they stand: an edit, or a roll's base, changes how it looks.
-        let sidecar = std::fs::read(self.folder.sidecar(file)).ok();
+        let sidecar = self
+            .folder
+            .read_sidecar(file)
+            .map_err(|e| (500, e.to_string()))?;
         let shows = fingerprint(sidecar.as_deref());
         // A frame that is or was open, drawn with these settings before: the list asks for its
         // picture again after every save, and drawing an open frame again takes a moment.
@@ -879,12 +900,20 @@ impl State {
 
     fn load(&mut self, file: &str) -> Handled {
         self.ensure_loaded(file)?;
-        let sidecar = std::fs::read(self.folder.sidecar(file));
+        let sidecar = match self.folder.read_sidecar(file) {
+            Ok(sidecar) => sidecar,
+            Err(e) => {
+                return Ok(json_resp(
+                    500,
+                    &json!({ "reason": "Could not access saved settings", "error": e.to_string() }),
+                ));
+            }
+        };
         let loaded = &self.cache[file];
         let auto = loaded.auto.clone();
         let (current, warning) = match sidecar {
-            Ok(bytes) => saved_settings(&bytes, &auto, &loaded.small),
-            Err(_) => (auto.clone(), None),
+            Some(bytes) => saved_settings(&bytes, &auto, &loaded.small),
+            None => (auto.clone(), None),
         };
         let straight = loaded.small.straighten(current.adjust.straighten);
         let reading = invert::read_frame(&straight, &current.hints);
@@ -894,7 +923,8 @@ impl State {
                 "filmDetected": reading.film,
                 "auto": auto,
                 "settings": current,
-                "warning": warning,
+                "warning": warning.map(SettingsWarning::message),
+                "invalidSettings": warning == Some(SettingsWarning::Invalid),
                 "defaultAreaPercent": invert::DEFAULT_AREA_PERCENT,
                 "baseFound": reading.base_found,
             }),
@@ -996,7 +1026,9 @@ impl State {
             }
             self.folder.save_settings(&job.file, &job.settings)
         };
-        saved.map_err(|e| (500, e.to_string()))?;
+        if let Err(error) = saved {
+            return Ok(settings_write_error(error));
+        }
         if let Some(writer) = job.writer {
             self.writes.retain(|&(id, _)| id != writer);
             self.writes.insert(0, (writer, job.sequence));
@@ -1130,6 +1162,22 @@ fn export_workers() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_errors_keep_the_diagnostic_and_only_label_known_causes() {
+        use std::io::ErrorKind;
+        for (kind, reason) in [
+            (ErrorKind::StorageFull, Some("Storage full")),
+            (ErrorKind::PermissionDenied, Some("Permission denied")),
+            (ErrorKind::Other, None),
+        ] {
+            let response = settings_write_error(std::io::Error::new(kind, "system detail"));
+            assert_eq!(response.status, 500);
+            let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(body["error"], "system detail");
+            assert_eq!(body["reason"], json!(reason));
+        }
+    }
 
     /// A roll vote on frames that all read the same base, each shot at a shutter time, with
     /// where its base came from, the thinnest film it measured, and whether it counts.
@@ -1514,6 +1562,16 @@ mod tests {
         let second = thumb(&mut engine, "b.NEF");
         assert!(is_jpeg(&second) && second.body != first.body);
 
+        // A cached scan must not open with defaults while its folder is offline.
+        let away = dir.with_extension("offline");
+        std::fs::rename(&dir, &away).unwrap();
+        let load = request(Method::Get, "/api/load?file=b.NEF", &[], "");
+        let offline = engine.respond(&load);
+        std::fs::rename(&away, &dir).unwrap();
+        assert_eq!(offline.status, 500);
+        let back: serde_json::Value = serde_json::from_slice(&engine.respond(&load).body).unwrap();
+        assert_eq!(back["settings"]["adjust"]["exposure"], -2.0);
+
         // A frame with nothing of its own shows the preview its scan embeds: here a DNG that
         // carries a small picture.
         dng::write(&dir.join("c.dng"), &picture, &opts).unwrap();
@@ -1639,6 +1697,9 @@ mod tests {
         let (server, mut state, port) = bind(dir.clone(), 0).unwrap();
         if script == "interrupted" {
             state.folder.saving_starts(&["b.dng".to_string()]);
+        } else if script == "settings" {
+            std::fs::create_dir_all(state.folder.sidecar("b.dng")).unwrap();
+            std::fs::write(state.folder.sidecar("a.dng"), b"broken settings").unwrap();
         }
         let server = Arc::new(server);
         let serving = server.clone();
@@ -1665,6 +1726,29 @@ mod tests {
     #[test]
     fn drawing_and_adjusting_a_sample_waits_for_confirmation() {
         let dir = run_page_test("areas");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn invalid_settings_allow_edits_but_inaccessible_settings_require_retry() {
+        let dir = run_page_test("settings");
+        let folder = Folder::new(dir.clone());
+        let path = folder.sidecar("a.dng");
+        assert_eq!(
+            std::fs::read(path.with_extension("json.bak")).unwrap(),
+            b"broken settings"
+        );
+        let saved: Settings = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.adjust.exposure, 25.0);
+        assert!(folder.sidecar("b.dng").is_dir());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn retry_saves_the_latest_settings_before_switching_frames() {
+        let dir = run_page_test("retry");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
