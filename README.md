@@ -48,12 +48,11 @@ The right amount of software to do the job, with minimal but quality UI. Process
 
 ## How it works
 
-1. **Reads the RAW scan** through LibRaw, as linear camera data with no color rendering applied.
-2. **Inverts in density.** It reads the film base from the unexposed edge of the film and subtracts it exactly, then finds how gray runs through the dye layers in each frame, so neutrals stay neutral from shadows to highlights. Color and exposure are measured on the center of the scan, 85% of each side by default, to stay clear of the holder and rebate. You can change the size or draw the area yourself.
-3. **Detects color and black and white stocks** by how color channels move together. Black and white becomes one silver density, written gray, with black and white profiles. Setup shows the result and lets you choose the other.
-4. **Writes a scene-linear positive:** a 16-bit LinearRaw DNG in linear Rec.2020, with spare highlight range that a RAW editor can recover.
+1. **Reads the RAW scan** through LibRaw, temporarily balancing the color channels during demosaicing to reduce false color in fine detail.
+2. **Inverts in density.** Reversal measures how much light the film blocks relative to its clear base. For color negatives, it fits gray curves to each frame to keep neutrals neutral, even in the shadows. Black and white negatives are detected automatically and converted using a single silver density.
+3. **Writes a scene-linear positive** as a 16-bit LinearRaw DNG in linear Rec.2020, with spare highlight range that a RAW editor can recover.
 
-Your source files are never altered. Each DNG stores its conversion settings in its metadata, and the web UI also saves them in a settings file next to the DNG, so a frame reopens as you left it.
+Your source files are never altered. Each DNG carries its conversion settings, and the app remembers your adjustments between sessions.
 
 ## On iPhone and iPad
 
