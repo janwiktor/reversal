@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="345" viewBox="0 0 840 345" role="img" aria-label="Median change in color is 0.36 without a step and 1.57 with a step. The two groups overlap." font-family="Helvetica, Arial, sans-serif">
+<rect width="840" height="345" fill="white" rx="8"/>
+<text x="24" y="34" font-size="21" fill="#192430" text-anchor="start" font-weight="700">Color change across 38 frames</text>
+<text x="24" y="60" font-size="15" fill="#506073" text-anchor="start" font-weight="400">Each dot is one frame. The vertical line in each group marks the median.</text>
+<path d="M186 77 L186 268" stroke="#d9e0e6" stroke-width="1"/>
+<text x="186" y="291" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">0</text>
+<path d="M286 77 L286 268" stroke="#d9e0e6" stroke-width="1"/>
+<text x="286" y="291" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">0.5</text>
+<path d="M386 77 L386 268" stroke="#d9e0e6" stroke-width="1"/>
+<text x="386" y="291" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">1</text>
+<path d="M486 77 L486 268" stroke="#d9e0e6" stroke-width="1"/>
+<text x="486" y="291" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">1.5</text>
+<path d="M586 77 L586 268" stroke="#d9e0e6" stroke-width="1"/>
+<text x="586" y="291" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">2</text>
+<path d="M686 77 L686 268" stroke="#d9e0e6" stroke-width="1"/>
+<text x="686" y="291" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">2.5</text>
+<path d="M786 77 L786 268" stroke="#d9e0e6" stroke-width="1"/>
+<text x="786" y="291" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">3</text>
+<text x="24" y="119" font-size="17" fill="#192430" text-anchor="start" font-weight="700">No step</text>
+<text x="24" y="143" font-size="15" fill="#506073" text-anchor="start" font-weight="400">26 frames</text>
+<path d="M257.87138557326716 83 L257.87138557326716 167" stroke="#225eb2" stroke-width="2"/>
+<circle cx="219.1" cy="125" r="5" fill="#225eb2"/>
+<circle cx="220.5" cy="145" r="5" fill="#225eb2"/>
+<circle cx="223.5" cy="115" r="5" fill="#225eb2"/>
+<circle cx="223.8" cy="135" r="5" fill="#225eb2"/>
+<circle cx="224.0" cy="155" r="5" fill="#225eb2"/>
+<circle cx="226.6" cy="95" r="5" fill="#225eb2"/>
+<circle cx="228.9" cy="165" r="5" fill="#225eb2"/>
+<circle cx="235.3" cy="125" r="5" fill="#225eb2"/>
+<circle cx="236.1" cy="145" r="5" fill="#225eb2"/>
+<circle cx="246.3" cy="125" r="5" fill="#225eb2"/>
+<circle cx="250.8" cy="135" r="5" fill="#225eb2"/>
+<circle cx="250.9" cy="115" r="5" fill="#225eb2"/>
+<circle cx="257.5" cy="125" r="5" fill="#225eb2"/>
+<circle cx="258.3" cy="145" r="5" fill="#225eb2"/>
+<circle cx="259.3" cy="105" r="5" fill="#225eb2"/>
+<circle cx="260.9" cy="165" r="5" fill="#225eb2"/>
+<circle cx="264.8" cy="135" r="5" fill="#225eb2"/>
+<circle cx="277.3" cy="125" r="5" fill="#225eb2"/>
+<circle cx="293.5" cy="125" r="5" fill="#225eb2"/>
+<circle cx="295.0" cy="145" r="5" fill="#225eb2"/>
+<circle cx="331.4" cy="125" r="5" fill="#225eb2"/>
+<circle cx="335.0" cy="135" r="5" fill="#225eb2"/>
+<circle cx="335.1" cy="115" r="5" fill="#225eb2"/>
+<circle cx="343.0" cy="125" r="5" fill="#225eb2"/>
+<circle cx="460.0" cy="125" r="5" fill="#225eb2"/>
+<circle cx="582.1" cy="125" r="5" fill="#225eb2"/>
+<text x="24" y="219" font-size="17" fill="#192430" text-anchor="start" font-weight="700">With a step</text>
+<text x="24" y="243" font-size="15" fill="#506073" text-anchor="start" font-weight="400">12 frames</text>
+<path d="M500.51967647236734 183 L500.51967647236734 267" stroke="#b84b14" stroke-width="2"/>
+<circle cx="230.9" cy="225" r="5" fill="#b84b14"/>
+<circle cx="292.3" cy="225" r="5" fill="#b84b14"/>
+<circle cx="326.7" cy="225" r="5" fill="#b84b14"/>
+<circle cx="357.9" cy="225" r="5" fill="#b84b14"/>
+<circle cx="383.6" cy="225" r="5" fill="#b84b14"/>
+<circle cx="491.8" cy="225" r="5" fill="#b84b14"/>
+<circle cx="509.2" cy="225" r="5" fill="#b84b14"/>
+<circle cx="520.1" cy="225" r="5" fill="#b84b14"/>
+<circle cx="552.8" cy="225" r="5" fill="#b84b14"/>
+<circle cx="565.6" cy="225" r="5" fill="#b84b14"/>
+<circle cx="739.4" cy="225" r="5" fill="#b84b14"/>
+<circle cx="753.2" cy="225" r="5" fill="#b84b14"/>
+<text x="483" y="323" font-size="16" fill="#192430" text-anchor="middle" font-weight="400">Mean distance between models in the a*b* plane</text>
+</svg>

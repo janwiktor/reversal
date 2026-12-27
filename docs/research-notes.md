@@ -2,13 +2,13 @@
 
 > **A working file.** These notes index every choice, test and experiment made along the way, including options that were later replaced or rejected. They are kept for the record, not as a reading guide. For the current method end to end, with its argument and formulas, see [Conversion Method](conversion-method.md).
 
-This doc holds the evidence behind the conversion and file format in the [Product Spec](spec.md): what we found about inverting negatives, the technical options we weighed, and what tests showed. What we chose lives in the spec. All measurements are from Nov 2026.
+This doc holds the evidence behind the conversion and file format in the [Product Spec](spec.md): what we found about inverting negatives, the technical options we weighed, and what tests showed. What we chose lives in the spec. The experiments span November and December 2026. For the two most recent changes, see [Models 7 and 8 Compared](model-7-and-8.md) and [Models 8 and 9 Compared](model-8-and-9.md).
 
 ## How to read the tests
 
 Each test says what was tried, what changed and what it decided. Most compare a conversion with a finished scan of the same frame, made with another tool. That target shows one look rather than the truth, so a score is a guide, not a verdict. The experiment code and reference scans aren't published.
 
-All scores are differences from the finished scan in CIELAB, and lower is better:
+The reference comparisons use these CIELAB differences. Lower is better. The decoder tests use a reconstructed mosaic to measure interpolation error separately.
 
 | Score | What it measures |
 | --- | --- |
@@ -37,7 +37,7 @@ The first approach causes the most trouble in everyday editing. Sliders act on t
 
 Naive 1 − x inversion is a known pitfall, and density-based inversion is the industry basis, as in [Cineon printing density](https://en.wikipedia.org/wiki/Cineon). We compared curves or LUTs, per-channel power and a full density model, and chose density. An early plan to mimic enlarger heads and lab scanners with controls was dropped after the first test, because it added nothing over familiar digital controls.
 
-Input white balance needs no setting, because dividing by the film base cancels any per-channel gain.
+Dividing by the film base cancels a linear gain common to the pixel and the base in each channel. Gains applied before interpolation can still change the reconstructed values. See [Channel balance for the demosaic](#channel-balance-for-the-demosaic).
 
 ### Film base
 
@@ -179,7 +179,7 @@ Scores are the engine's, hands-off unless stated, on 23 D5100 frames, the main t
 | Wider steps, complete at 0.2–0.3 instead of 0.15, with limits of 0.04–0.06 and the slope at 0.2 or 0.3 | 8.01–8.07 in drawn areas, against 8.06 | Keep 0.15: the least slope decides the score, not the shape |
 | Four frames of a color chart, in drawn areas | Mean color error 10.02 and 10.05. Tint of the gray patches from 5.67 to 5.40 | No harm to colors outside the shadows |
 
-As built, color error is 5.29 and 8.00. On the wider set 13 frames are better by more than 0.5 and 4 worse, the worst by 1.3. The Ektar roll goes from 13.03 to 10.92 and the other 43 frames from 7.81 to 7.59. One D5100 frame gets worse by 2.5, where a dark wall turns olive, and was still preferred by eye. The direction and limits were chosen after seeing these frames, so the scores are optimistic, and another roll of Ektar would be the test that counts.
+With the final gray curves and the previous decoder, color error is 5.29 and 8.00. On the wider set 13 frames are better by more than 0.5 and 4 worse, the worst by 1.3. The Ektar roll goes from 13.03 to 10.92 and the other 43 frames from 7.81 to 7.59. One D5100 frame gets worse by 2.5, where a dark wall turns olive, and was still preferred by eye. The direction and limits were chosen after seeing these frames, so the scores are optimistic, and another roll of Ektar would be the test that counts.
 
 Solving the step for every pixel made a conversion of a 61-megapixel scan half as long again. A table per frame brings that down to about 5%.
 
@@ -233,6 +233,8 @@ This one used 131 scans: 94 color ones from Bayer sensors, 18 color ones from X-
 | Samples above the sensor's white | 43 of 131 scans have them, by up to 3.4%, in light that no film held back. On 13 it's in a channel that the balance scales down, where they're cut to white after the demosaic instead of before, and can brighten the pixels beside them. Those with a darker neighbor are 0.03% of a scan's pixels at most | Accept. LibRaw offers no way to cut them first |
 | A multiple exposure of some cameras, on a synthetic file | LibRaw takes it as white balanced and divides the gains by the camera's white balance. Before the balance, that clipped a green of 0.5 to white | Undo the multipliers LibRaw used, not the ones it was asked for. Levels then come out as recorded |
 | Time | With the apps' LibRaw, a decode from 1.26 to 1.44 s at 61 megapixels and from 0.47 to 0.53 s at 16. A whole conversion of the larger one takes 2.6 s in place of 2.4 s. Its peak memory is the same on Bayer and 9% higher on X-Trans | Accept |
+
+A separate comparison of 38 color frames from the main camera measures how far the two conversions move from each other. The median distance in a\*b\* was 0.49, with 9 frames over 1. Two of those 9 had no step in either curve. In both, the base reading moved to another patch after the decoder change. [Models 8 and 9 Compared](model-8-and-9.md) gives the method and examples.
 
 A saved film base match is a measurement in the decoder's RGB channels. On a synthetic Nikon multiple exposure, a match from model 8 gave a neutral patch linear RGB (0.0375, 0.1559, 0.0575) after the change. Measuring the same base again gave (0.1210, 0.1195, 0.1202). Changing the gray curves alone did not produce that cast. Track the compatibility of matched bases separately from the conversion model and save the inputs needed to repeat a measurement.
 

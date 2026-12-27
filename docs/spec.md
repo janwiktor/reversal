@@ -27,7 +27,7 @@ A negative scan is not a scene: it is three dye layers measured through a backli
 | --- | --- |
 | Formats | NEF, NRW, CR2, CR3, ARW, RAF, RW2, ORF, PEF, SRW, DNG |
 | Decoding | Linear camera RGB, 16-bit, AHD demosaic (one pass of the Markesteijn method for X-Trans sensors), gamma 1 |
-| Applied by the decoder | Nothing that renders color: no camera matrix, no auto brightness, highlights clipped. For the demosaic alone, the channels are made level at the film base, and set back after it |
+| Applied by the decoder | Nothing that renders color: no camera matrix, no auto brightness, highlights clipped. For Bayer and X-Trans mosaics, the decoder temporarily balances the channels at the film base |
 | Levels | The same scale for every frame of a roll, so frames stay comparable |
 | Unsupported camera | The user converts to DNG first with Adobe DNG Converter |
 
@@ -92,10 +92,12 @@ Conversion happens in density and writes a scene-linear positive. Film records l
 
 ### Pipeline
 
-1. **Decode.** Raw file to linear camera RGB. The orange mask leaves the channels far apart, blue lowest of all, and a demosaic takes detail in one as a guide to the others. So the film base is read from the mosaic first, the channels are made level there, and that is undone after the demosaic.
-2. **Measure.** Film base and measured area set what the steps below use; see Automatic measurement.
-3. **Density above base.** Per channel, density is the negative log of the signal relative to the film base. This removes the orange mask, and also makes input white balance irrelevant.
-4. **Gray curves.** Per frame, red and blue map onto green density with a one-bend curve through the base, so neutrals stay neutral at every density. Right beside the base the curve can also step to one side by a little, because on some films the layers don't start together and neutral shadows would come out cyan or blue.
+[Models 8 and 9 Compared](model-8-and-9.md) shows how the decoder and gray curves affect the same pictures.
+
+1. **Decode.** Raw file to linear camera RGB. The orange mask leaves the channels far apart. On Bayer and X-Trans scans the decoder estimates the film base from the mosaic and balances the channels there so detail in one guides interpolation in the others. It then removes the gains LibRaw applied. This first reading is automatic even when the user has selected Custom or Roll for inversion.
+2. **Measure.** The decoded scan supplies the film base and measured area for inversion. A custom sample or matched roll value can replace the detected base.
+3. **Density above base.** Per channel, density is the negative log of the signal relative to the film base. This removes the orange mask and cancels any linear gain shared by the signal and the base in that channel.
+4. **Gray curves.** Per frame, red and blue map onto green density with a one-bend curve through the base, so neutrals stay neutral at every density. On some films neutral shadows would still come out cyan or blue. In the last two rounds of fitting, the red curve can step down and the blue up by at most 0.04 density. Both still rise from zero at the base.
 5. **Crosstalk.** A fixed correction on the red–green and blue–green density differences. Neutrals pass unchanged. It was fitted to frames from 27 cameras and to frames of a color chart.
 6. **Toe.** A small toe shared by all channels, expanded near the base.
 7. **Back to linear.** Exposure anchor and film gamma turn density into scene-linear RGB. A color frame then sets its own black point: half of its darkest light is subtracted from every channel, since film base is black only for a frame with deep shadows. The exposure and color sliders follow as per-channel gains in stops.
@@ -108,7 +110,7 @@ Steps 3 to 7 per channel c:
 L_c = \frac{f_k(10^{\,(E'_c - A)/\gamma})}{1 - k}\, 2^{\,o_c}, \qquad f_k(l) = \begin{cases} l - k & l \ge 2k \\ l^2 / 4k & l < 2k \end{cases}, \qquad E'_c = \mathrm{toe}(\mathrm{crosstalk}(g_c(D_c))), \qquad D_c = -\log_{10}(T_c / T_{\mathrm{base},c})
 ```
 
-Here T is the signal, T\_base the film base, g\_c the frame's gray curve (identity for green), A the exposure anchor, k the black point, γ = 0.7 and o\_c the sliders in stops.
+Here T is the signal, T\_base the film base, g\_c the inverse of the frame's gray curve (identity for green), A the exposure anchor, k the black point, γ = 0.7 and o\_c the sliders in stops.
 
 ### Black and white
 
@@ -128,7 +130,7 @@ Toe and γ are the same as for color, and the exposure anchor is measured the sa
 | Film base | The largest even patch of the brightest film, trying the film's edges first, then a strip across the scan such as the gap between frames. Holes, markings and picture detail break a patch's evenness, and the holder is darker. Light through sprocket holes that the scan didn't clip is brighter than film and as even, but in patches too short for a film edge: when the brightest patches are that short, stand 0.1 in density clear of the rest, and have even film of the next level around them, as holes punched in clear film do, the search goes on below them. A short patch of clear film with picture around it stays the best guess. Nothing on film is thinner than its base, so a base more than 0.05 in density darker than the measured area's thinnest film, its 99th percentile of light in any channel, was misread, on an even patch of picture or on falloff at the scan's edge: it's raised to that light and counts as no clear film. A base found around holes is left alone, since the film beside them confirmed it. On grainy film, where no patch is even pixel by pixel, a patch counts as even when grain averages out over it, and must then run along a quarter of a side. On the coarsest grain, where that finds nothing either, the parts of a patch may differ by what the grain measured there explains, and a patch takes in the odd spot that still differs, but must then be more than a thin line. Saying detection failed is preferred to marking an unwanted area: when no patch looks like clear film, the app warns, keeps a best guess for the conversion, and asks for a custom film base or a roll base | Custom, or shared across a roll |
 | Measured area | The centered 85% of each side, leaving out the film holder: cells far denser than film (green density above 1.2) connected to the scan's edge, plus a small margin for the holder's soft edge. Dense cells that reach the middle of the scan are picture, and nothing is left out on that frame, so a custom area is the fix when dense picture joins the holder. This only affects measuring, not how the holder renders | Size from 50 to 100%, or drawn by hand. A drawn area is measured exactly as drawn, holder included |
 | Gray curves | Fitted to the frame's own near-neutral pixels, with no reference. The band narrows from ±0.15 to ±0.04 density, bins count equally, and the fit is pulled lightly toward an average across cameras | None; there are no RGB or CMY controls |
-| Exposure anchor | The mean of the 99th percentile and the average of equivalent green density | The Exposure slider |
+| Exposure anchor | Half the sum of the 99th percentile and the scene mean, plus a fixed offset. For color this uses equivalent green density after crosstalk. The mean excludes bare film | The Exposure slider |
 | Black point | Color only. Half the light of the frame's darkest picture: the 0.5th percentile of equivalent green density in the measured area, bare film left out. Light under the darkest picture rolls off toward black instead of clipping, so Blacks can still lift it | None |
 
 Measurement runs on the scan downsampled by 4. Pixels of light through holes and gaps are left out.
