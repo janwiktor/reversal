@@ -399,6 +399,9 @@ $("note-action").addEventListener("click", () => {
 
 
 // ---------- Files ----------
+// Opening stops at the first migration. Keep the editor and Resume unavailable until
+// the engine lists the folder again and says it's ready.
+let migration = null;
 let listRequest = 0;
 $("list-retry").addEventListener("click", loadFiles);
 async function loadFiles() {
@@ -429,6 +432,7 @@ async function loadFiles() {
   } finally {
     if (request === listRequest) retry.disabled = false;
   }
+  if (first) migration = data.migration ?? null;
   if (underway?.running) {
     batch = underway;
     resumeRoll();
@@ -438,6 +442,14 @@ async function loadFiles() {
   error.hidden = true;
   $("list-problem").textContent = "";
   $("frames-toggle").removeAttribute("aria-describedby");
+  if (migration) {
+    $("message").hidden = true;
+    $("folder").textContent = data.folder.split("/").filter(Boolean).pop();
+    updateSaveButton();
+    if (underway?.running) followBatch();
+    else showMigration();
+    return;
+  }
   folderPath = data.folder;
   unfinished = data.unfinished ?? [];
   // An offer has nothing left to save once the folder lists no such frames.
@@ -1966,6 +1978,41 @@ function rollFrames() {
   return selected.size ? selectedNames() : frames.map((f) => f.name);
 }
 
+// App shells already have a way back to the roll library or folder picker. In a
+// browser the server serves just one folder, so leave a way to open it again.
+function showMigration(problem = "") {
+  if (migration.kind === "filmBase") {
+    roll = { step: "update", files: migration.files, problem };
+    showRollDialog();
+  }
+}
+
+function showMatchUpdate() {
+  const count = roll.files.length;
+  const repeat = migration.references;
+  const reason = migration.reason === "incomplete"
+    ? "The saved match settings are incomplete or don’t match the frames in this folder."
+    : migration.reason === "incompatible" && !repeat
+      ? "This film base match was saved by a newer version of Reversal."
+      : "This roll was matched with an older version of Reversal.";
+  const measure = count < 2 ? "Only one matched frame remains. Measuring again needs at least two."
+    : repeat ? `Measure again using previous ${plural(repeat.length, "reference frame")}, or reset.`
+      : "Measure again and review the reference frames, or reset.";
+  $("roll-title").textContent = "Update film base match?";
+  $("roll-body").innerHTML = `<p>${reason} ${measure}</p>
+    <p>Reset returns each frame to its own detected or custom film base. Crop and Develop settings stay unchanged.</p>
+    <p>${count >= 2 ? "Measuring again or resetting" : "Resetting"} can’t be undone.</p>`;
+  if (roll.problem) {
+    const error = document.createElement("p");
+    error.className = "warn";
+    error.setAttribute("role", "alert");
+    error.textContent = roll.problem;
+    $("roll-body").append(error);
+  }
+  $("roll-update-reset").hidden = false;
+  rollButtons("Cancel", count >= 2 ? "Measure Again" : null);
+}
+
 function openRollFlow(step) {
   if (batch || startingSave) { status("Wait for the save to finish"); return; }
   finishDrawing();
@@ -1984,6 +2031,7 @@ function closeRollFlow() {
 }
 function rollFailed(e) {
   const action = roll?.step === "resetting" ? "reset film base matching" : roll?.step === "applying" ? "apply film base" : "measure film base";
+  if (migration) return showMigration(`Could not ${action}. ${e.message}`);
   closeRollFlow();
   status(`Could not ${action}\n${e.message}`, { stay: true, source: rollSummary, retain: true });
 }
@@ -1999,7 +2047,10 @@ function rollButtons(cancel, go, enabled = true) {
 function showRollFlow() {
   const body = $("roll-body");
   $("roll-title").textContent = roll.step === "reset" || roll.step === "resetting" ? "Reset film base matching" : "Match film base";
-  if (roll.step === "reset") {
+  $("roll-update-reset").hidden = true;
+  if (roll.step === "update") {
+    showMatchUpdate();
+  } else if (roll.step === "reset") {
     body.innerHTML = `<p>This will reset film base matching for the entire roll. Each frame will use its own detected or custom film base.</p>
       <p>Measured areas and Develop settings will stay unchanged.</p>`;
     rollButtons("Cancel", "Reset");
@@ -2039,7 +2090,11 @@ function showRollProgress() {
 function showRollReview() {
   const targets = new Set(roll.readings.map((r) => r.file));
   const removed = frames.filter((f) => f.matched && !targets.has(f.name)).length;
-  $("roll-body").innerHTML = `<p>Select frames to use as references. All ${plural(targets.size, "frame")} will use the matched film base.</p>
+  if (migration) $("roll-title").textContent = "Review film base match";
+  const intro = migration
+    ? "The previous reference selection is unavailable. Choose which frames to use as references. Frames using Detect or Custom will keep that choice. Applying the match can’t be undone."
+    : `Select frames to use as references. All ${plural(targets.size, "frame")} will use the matched film base.`;
+  $("roll-body").innerHTML = `<p>${intro}</p>
     ${removed ? `<p class="warn">This will remove the previous match from ${plural(removed, "frame")} outside the selection.</p>` : ""}
     <p class="warn" id="roll-warning" hidden></p>
     <div id="roll-table"></div><div id="roll-result" role="status"></div>`;
@@ -2121,17 +2176,18 @@ async function startRollTask(step, url, body) {
   roll.id = `${writer.join("-")}-${++rollTasks}`;
   showRollFlow();
   resolveNote(rollSummary);
-  if (!await settingsReady() || roll.stopping) return closeRollFlow();
+  if (!await settingsReady() || roll.stopping) return migration ? showMigration() : closeRollFlow();
   // The engine may be replacing settings from here on, so they stay locked until it answers.
   batch = { task: ROLL_TASKS[step], running: true, active: [] };
   updateSaveButton();
   try {
-    batch = await ask(url, { ...body, id: roll.id });
+    batch = await ask(url, { ...body, id: roll.id, migrating: !!migration });
   } catch (e) {
     if (e.status) {
       batch = null;
       updateSaveButton();
       if (!roll.stopping) return rollFailed(e);
+      if (migration) return showMigration();
       closeRollFlow();
       status(rollSummary({ canceled: true }), { source: rollSummary, retain: true });
       return;
@@ -2167,6 +2223,12 @@ async function rollInterrupted() {
   }
   if (now.id === roll.id) return followBatch();
   batch = now.running ? now : null;
+  if (migration) {
+    closeRollFlow();
+    await loadFiles();
+    if (migration && !batch) showMigration("The update was interrupted. Check the roll and try again.");
+    return;
+  }
   if (roll.step === "reading") {
     rollFailed(new Error("Measuring was interrupted"));
   } else {
@@ -2183,10 +2245,13 @@ async function rollInterrupted() {
   if (now.running) followBatch();
 }
 
+$("roll-update-reset").addEventListener("click", () => {
+  if (roll?.step === "update") startRollTask("resetting", "/api/roll/reset", {});
+});
 $("roll-go").addEventListener("click", () => {
   if (roll?.step === "reset") {
     startRollTask("resetting", "/api/roll/reset", {});
-  } else if (roll?.step === "intro") {
+  } else if (roll?.step === "intro" || roll?.step === "update") {
     startRollTask("reading", "/api/roll", { files: roll.files });
   } else if (roll?.step === "review") {
     startRollTask("applying", "/api/roll/apply", roll.vote);
@@ -2198,10 +2263,23 @@ function cancelRollFlow() {
     $("roll-cancel").disabled = true;
     $("roll-cancel").textContent = "Stopping…";
     if (batch) stopRollTask();
+  } else if (roll?.step === "update") {
+    if (shell) toShell("chooseFolder");
+    else {
+      closeRollFlow();
+      $("open-roll").hidden = false;
+      $("open-roll").focus();
+    }
+  } else if (migration) {
+    showMigration();
   } else {
     closeRollFlow();
   }
 }
+$("open-roll").addEventListener("click", () => {
+  $("open-roll").hidden = true;
+  loadFiles();
+});
 function stopRollTask() {
   // Keep the list of frames an earlier save didn't reach.
   api("/api/export/cancel", { later: true, id: roll.id }).catch(() => {});
@@ -2214,14 +2292,20 @@ async function rollReadingsDone(finished) {
   const readings = finished.canceled || finished.failed || roll?.stopping ? null : await ask(`/api/roll/readings?id=${roll?.id ?? ""}`);
   if (!readings || roll?.stopping) {
     if (roll?.stopping) finished.canceled = true;
+    if (migration) return showMigration(finished.canceled ? "" : rollSummary(finished));
     closeRollFlow();
     status(rollSummary(finished), { source: rollSummary, retain: true });
     return;
   }
   // Frames in list order, whichever finished first; a frame with no clear film gets no say,
   // unless none has any.
-  const order = frames.map((f) => f.name);
+  const order = migration?.files ?? frames.map((f) => f.name);
   readings.sort((a, b) => order.indexOf(a.file) - order.indexOf(b.file));
+  if (migration?.references) {
+    roll.readings = readings;
+    roll.ticked = new Set(migration.references);
+    return startRollTask("applying", "/api/roll/apply", rollVote(roll));
+  }
   const clear = readings.filter((r) => r.source !== "unsure");
   roll ??= {};
   Object.assign(roll, { step: "review", readings, ticked: new Set((clear.length ? clear : readings).map((r) => r.file)) });
@@ -2275,6 +2359,16 @@ async function followBatch() {
     return;
   }
   if (changingRoll(finished)) {
+    if (migration) {
+      updateSaveButton();
+      if (finished.canceled) return showMigration();
+      const summary = rollSummary(finished, migration.files.length);
+      if (finished.failed || finished.issues.some((i) => !i.file)) return showMigration(summary);
+      closeRollFlow();
+      await loadFiles();
+      if (!migration) status(summary, { source: rollSummary, retain: true });
+      return;
+    }
     // Keep the dialog up until the open frame has the new measurements. Undo or a
     // delayed autosave of its previous setup would overwrite the roll's result.
     await reopenAfterRoll();

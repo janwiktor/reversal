@@ -537,6 +537,10 @@ dialog[open], dialog[open]::backdrop { transition: opacity var(--fade) var(--eas
 .roll-row p { grid-column: 1 / -1; }
 .roll-row + .roll-row { border-top: 1px solid #2a2a2a; }
 .roll-row .note { color: var(--ink-quiet); font-size: var(--text-small); white-space: nowrap; }
+#roll-flow .warn[role="alert"] { white-space: pre-line; overflow-wrap: anywhere; max-height: 25vh; overflow-y: auto; }
+@media (max-width: 480px) {
+  #roll-flow .dialog-actions:has(#roll-update-reset:not([hidden])) { flex-direction: column-reverse; }
+}
 #roll-result { margin-bottom: 12px; color: var(--ink-quiet); }
 #roll-flow .dialog-actions { flex-wrap: wrap; row-gap: max(8px, calc(var(--hit) - var(--control-h))); }
 #about { -webkit-user-select: text; user-select: text; }

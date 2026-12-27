@@ -11,8 +11,8 @@
 //! GET  /api/notices                        names of the notices an app carries for what's
 //!                                          built into it, where it has them to show
 //! GET  /api/notice?name=NAME               one of them, as text
-//! GET  /api/files                          raw files in the folder, and the frames a save was
-//!                                          cut short before
+//! GET  /api/files                          raw files, unfinished saves and any migration
+//!                                          required before editing or saving
 //! GET  /api/thumb?file=NAME                a small JPEG of the frame: its positive where one
 //!                                          is at hand (the frame is open, or has a DNG),
 //!                                          otherwise the preview its camera embedded, which
@@ -44,7 +44,8 @@
 //! POST /api/export/forget                  stop offering the frames a save was cut short before
 //! POST /api/roll     {files, id}           read each frame's film base, changing nothing; runs
 //!                                          like an export, with the same progress. An `id`
-//!                                          starts at most once, here and below
+//!                                          starts at most once, here and below. Set `migrating`
+//!                                          on read, apply and reset during a roll update
 //! GET  /api/roll/readings?id=              what that read
 //! POST /api/roll/vote {readings, voters}   each frame's share of the roll's base, from the
 //!                                          readings that vote, and which readings stray from it
@@ -69,6 +70,7 @@ use serde_json::json;
 use tiny_http::{Header, Server};
 
 use crate::batch::{lock, Batch, Done};
+use crate::folder::migration::{MatchSettings, Migration};
 use crate::folder::{listing_error, saved_settings, Folder, SettingsWarning};
 use crate::folder::{BaseSource, RollReading};
 
@@ -170,6 +172,23 @@ fn cache_budget() -> usize {
     }
 }
 
+/// One engine serves one open folder. Refreshing its frame list must never
+/// lock an editor that has already opened, even if a match is halfway through writing.
+enum Opening {
+    Unchecked,
+    Pending(Migration),
+    Ready,
+}
+
+impl Opening {
+    fn pending(&self) -> Option<&Migration> {
+        match self {
+            Self::Pending(step) => Some(step),
+            _ => None,
+        }
+    }
+}
+
 struct State {
     served: Served,
     /// A folder of license and copyright notices for what an app has built in, to show in About.
@@ -194,6 +213,7 @@ struct State {
     /// scan replaced under its name gets its own.
     embedded: HashMap<String, (Stamp, Vec<u8>)>,
     batch: Batch,
+    opening: Opening,
     roll_readings: Arc<Mutex<Vec<RollReading>>>,
     /// Work on a roll that has started, or that the page has given up on: see [`State::once`].
     spent_ids: HashSet<String>,
@@ -296,12 +316,14 @@ struct CancelJob {
 #[derive(Deserialize)]
 struct RollJob {
     files: Vec<String>,
-    #[serde(default)]
-    id: String,
+    #[serde(flatten)]
+    request: RollRequest,
 }
 
-#[derive(Deserialize)]
-struct ResetJob {
+#[derive(Clone, Default, Deserialize)]
+struct RollRequest {
+    #[serde(default)]
+    migrating: bool,
     #[serde(default)]
     id: String,
 }
@@ -311,8 +333,8 @@ struct ResetJob {
 struct RollVote {
     readings: Vec<RollReading>,
     voters: Vec<bool>,
-    #[serde(default)]
-    id: String,
+    #[serde(flatten)]
+    request: RollRequest,
 }
 
 impl RollVote {
@@ -602,6 +624,7 @@ impl State {
             detail: None,
             trimmed: None,
             batch: Batch::default(),
+            opening: Opening::Unchecked,
             roll_readings: Arc::default(),
             spent_ids: HashSet::new(),
         }
@@ -637,6 +660,29 @@ impl State {
         let is_post = req.method == Method::Post;
         if !request_allowed(self.served, is_post, is_page, |name| req.header(name)) {
             return Err((403, "request refused".to_string()));
+        }
+        // An API client can skip the initial listing. Keep the same gate for a direct
+        // load, edit or batch save, including Resume after an interrupted export.
+        let editing = matches!(
+            path,
+            "/api/load"
+                | "/api/export"
+                | "/api/adjust/copy"
+                | "/api/settings"
+                | "/api/preview"
+                | "/api/detail"
+                | "/api/holder"
+                | "/api/estimate"
+        );
+        if matches!(self.opening, Opening::Unchecked) && (editing || path.starts_with("/api/roll"))
+        {
+            let listing = self.files()?;
+            if listing.status != 200 {
+                return Ok(listing);
+            }
+        }
+        if editing && self.opening.pending().is_some() {
+            return Err((409, "Finish updating the roll first".into()));
         }
         match (req.method, path) {
             (Method::Get, "/") => Ok(page(INDEX_HTML, "text/html; charset=utf-8")),
@@ -714,7 +760,7 @@ impl State {
             }
             (Method::Post, "/api/roll") => {
                 let job: RollJob = read_body(req)?;
-                self.once(job.id, |state| state.read_roll(job.files))
+                self.once(job.request, |state| state.read_roll(job.files))
             }
             (Method::Get, "/api/roll/readings") => {
                 // Another page can have measured other frames since.
@@ -749,11 +795,11 @@ impl State {
             }
             (Method::Post, "/api/roll/apply") => {
                 let vote: RollVote = read_body(req)?;
-                self.once(vote.id.clone(), |state| state.change_roll(Some(vote)))
+                self.once(vote.request.clone(), |state| state.change_roll(Some(vote)))
             }
             (Method::Post, "/api/roll/reset") => {
-                let job: ResetJob = read_body(req)?;
-                self.once(job.id, |state| state.change_roll(None))
+                let job: RollRequest = read_body(req)?;
+                self.once(job, |state| state.change_roll(None))
             }
             (Method::Get, "/api/export/status") => Ok(json_resp(200, &self.batch.status())),
             (Method::Post, "/api/positives") => {
@@ -819,26 +865,48 @@ impl State {
         names
     }
 
-    fn files(&self) -> Handled {
+    fn files(&mut self) -> Handled {
         // The folder is read once for the whole list, however many frames it has.
         let listing = match self.folder.listing() {
             Ok(listing) => listing,
             Err(error) => return Ok(file_error(error)),
         };
+        // Decide before reading any sidecars. A job that finishes during this listing
+        // may have replaced some of them while we were reading the others.
+        let checking = !matches!(self.opening, Opening::Ready) && !self.batch.is_running();
+        let mut matched = Vec::new();
+        let mut unchecked = HashSet::new();
         let files: Vec<_> = listing
             .files()
             .iter()
             .map(|name| {
                 let state = listing.frame_state(name);
+                let has_match = state.matched.is_some();
+                if checking {
+                    if let Some(base) = state.matched {
+                        matched.push((name.clone(), base));
+                    } else if state.inaccessible {
+                        unchecked.insert(name.clone());
+                    }
+                }
                 json!({
                     "name": name,
                     "saved": state.saved,
                     "edited": state.edited,
                     "manualSetup": state.manual_setup,
-                    "matched": state.matched,
+                    "matched": has_match,
                 })
             })
             .collect();
+        if checking {
+            self.opening = match self.folder.migration(matched) {
+                Some(step) => Opening::Pending(step),
+                None => {
+                    self.folder.finish_opening(unchecked);
+                    Opening::Ready
+                }
+            };
+        }
         let folder = self.folder.dir.display().to_string();
         // While a save runs, its frames aren't left over: they're its progress.
         let unfinished = if self.batch.is_running() {
@@ -848,7 +916,7 @@ impl State {
         };
         Ok(json_resp(
             200,
-            &json!({ "folder": folder, "files": files, "unfinished": unfinished }),
+            &json!({ "folder": folder, "files": files, "unfinished": unfinished, "migration": self.opening.pending() }),
         ))
     }
 
@@ -1146,8 +1214,13 @@ impl State {
 impl State {
     /// Start a roll's work, unless it has started before or the page has given up on it: a
     /// request can arrive late, and mustn't undo what the user did since. No id always starts.
-    fn once(&mut self, id: String, start: impl FnOnce(&mut Self) -> Handled) -> Handled {
+    fn once(&mut self, request: RollRequest, start: impl FnOnce(&mut Self) -> Handled) -> Handled {
+        let RollRequest { id, migrating } = request;
         if !self.batch.is(&id) {
+            // A second page can finish the update while this one is still reviewing it.
+            if migrating != self.opening.pending().is_some() {
+                return Err((409, "The film base match changed. Reopen the roll.".into()));
+            }
             if self.spent_ids.contains(&id) {
                 return Err((409, "this request arrived too late".to_string()));
             }
@@ -1177,6 +1250,11 @@ impl State {
         if let Err(response) = self.free_for(&files) {
             return Ok(response);
         }
+        let samples = match self.opening.pending() {
+            Some(Migration::FilmBase(step)) if step.files == files => step.samples(),
+            Some(_) => return Err((409, "The matched frames changed. Reopen the roll.".into())),
+            None => Default::default(),
+        };
         lock(&self.roll_readings).clear();
         let (folder, readings) = (self.folder.clone(), self.roll_readings.clone());
         let started = self.batch.start_then(
@@ -1184,7 +1262,7 @@ impl State {
             files,
             export_workers(),
             move |file| {
-                let reading = folder.read_roll_base(file)?;
+                let reading = folder.read_roll_base(file, samples.get(file).copied())?;
                 lock(&readings).push(reading);
                 Ok(Done::default())
             },
@@ -1198,12 +1276,27 @@ impl State {
     /// frames outside the selection. Reset is the same operation with no new bases.
     fn change_roll(&mut self, vote: Option<RollVote>) -> Handled {
         let listing = self.folder.listing().map_err(listing_error)?;
+        let before = self
+            .folder
+            .match_record()
+            .map_err(|e| (500, format!("Could not read roll settings: {e}")))?;
+        let migrating = self.opening.pending().is_some();
+        let mut settings = None;
         let mut base_of = HashMap::new();
         if let Some(vote) = vote {
             let bases = vote.bases()?;
+            let record = MatchSettings::new(&vote.readings, &vote.voters, &bases);
+            if let Some(Migration::FilmBase(step)) = self.opening.pending() {
+                if !step.accepts(&record) {
+                    return Err((409, "The film base match changed. Reopen the roll.".into()));
+                }
+            }
+            settings = Some(record);
             for (reading, base) in vote.readings.into_iter().zip(bases) {
                 listing.resolve(&reading.file)?;
-                base_of.insert(reading.file, base);
+                if base_of.insert(reading.file, base).is_some() {
+                    return Err((400, "A frame was included twice".into()));
+                }
             }
             if base_of.len() < 2 {
                 return Err((400, "select at least two frames".to_string()));
@@ -1214,18 +1307,23 @@ impl State {
         } else {
             "roll"
         };
-        // A frame whose settings can't be read may be matched too. Take it along: it fails
-        // with its reason, and nothing changes, rather than quietly keeping an old match.
-        let files: Vec<_> = listing
-            .files()
-            .iter()
-            .filter(|file| {
-                base_of.contains_key(*file)
-                    || listing.frame_state(file).matched
-                    || self.folder.read_sidecar(file).is_err()
-            })
-            .cloned()
-            .collect();
+        // An ordinary match replaces the whole roll's previous match, so an
+        // unreadable sidecar must stop it. An opening update covers only the
+        // matched frames in the prompt. Recheck that exact set before writing.
+        let mut files = Vec::new();
+        let mut matched = Vec::new();
+        for file in listing.files() {
+            let state = listing.frame_state(file);
+            if let Some(base) = state.matched {
+                matched.push((file.clone(), base));
+            } else if !base_of.contains_key(file) && (migrating || !state.inaccessible) {
+                continue;
+            }
+            files.push(file.clone());
+        }
+        if migrating && self.folder.migration(matched).as_ref() != self.opening.pending() {
+            return Err((409, "The film base match changed. Reopen the roll.".into()));
+        }
         if files.is_empty() {
             return Err((400, "no matched film base".to_string()));
         }
@@ -1241,7 +1339,7 @@ impl State {
                 1,
                 move |file| {
                     let base = base_of.get(file).copied();
-                    let (frame, warning) = folder.prepare_roll_frame(file, base)?;
+                    let (frame, warning) = folder.prepare_roll_frame(file, base, migrating)?;
                     lock(&collected).push(frame);
                     Ok(Done {
                         warning: warning.map(|w| w.message().to_string()),
@@ -1253,7 +1351,9 @@ impl State {
                     if frames.len() < total {
                         return None; // The failed frames already carry their reasons.
                     }
-                    apply_folder.apply_roll_base(&frames).err()
+                    apply_folder
+                        .apply_roll_base(&frames, before.as_deref(), settings.as_ref())
+                        .err()
                 },
             )
             .map_err(|e| (409, e))?;
@@ -1882,6 +1982,141 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Two matched frames, one still using Roll and one switched back to Detect.
+    /// The sample stored under Roll belongs to the first frame.
+    fn older_match(state: &mut State) {
+        for file in ["a.dng", "b.dng"] {
+            let mut frame = state.ensure_loaded(file).unwrap().auto.clone();
+            frame.adjust.exposure = 17.0;
+            frame.adjust.crop = Some(NRect::centered(0.7));
+            frame.model = invert::MODEL_VERSION - 1;
+            let rgb = [0.7, 0.6, 0.5];
+            let custom = (file == "a.dng").then(|| NRect::centered(0.3));
+            frame.roll = Some(invert::RollMatch { rgb, custom });
+            if file == "a.dng" {
+                frame.hints.base_rgb = Some(rgb);
+            }
+            state.folder.save_settings(file, &frame).unwrap();
+        }
+    }
+
+    #[test]
+    fn refresh_cannot_lock_an_editor_and_reopening_checks_the_remaining_values() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+        let dir = std::env::temp_dir().join(format!("reversal-refresh-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let files = ["a.dng", "b.dng"];
+        for file in files {
+            scan_recording(&dir.join(file), a_shot());
+        }
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        let folder = engine.state.folder.clone();
+        let list = request(Method::Get, "/api/files", &[], "");
+        let load = request(Method::Get, "/api/load?file=a.dng", &[], "");
+        let listed = |engine: &mut Engine| {
+            let response = engine.respond(&list);
+            assert_eq!(response.status, 200);
+            serde_json::from_slice::<serde_json::Value>(&response.body).unwrap()
+        };
+        assert!(listed(&mut engine)["migration"].is_null());
+
+        // A second page lists the folder between the frame writes and the roll record.
+        older_match(&mut engine.state);
+        let batch = engine.state.batch.clone();
+        let (finish, wait) = std::sync::mpsc::channel();
+        batch
+            .start_then(
+                "roll",
+                vec!["a.dng".into()],
+                1,
+                |_| Ok(Done::default()),
+                move || {
+                    wait.recv().unwrap();
+                    None
+                },
+            )
+            .unwrap();
+        assert!(listed(&mut engine)["migration"].is_null());
+        let readings = files.map(|file| folder.read_roll_base(file, None).unwrap());
+        let record = MatchSettings::new(&readings, &[false, true], &[[0.7, 0.6, 0.5]; 2]);
+        std::fs::write(
+            dir.join("positives/roll.reversal.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        finish.send(()).unwrap();
+        while batch.is_running() {
+            std::thread::yield_now();
+        }
+        assert_eq!(engine.respond(&load).status, 200);
+
+        // A save refreshes the list after the reference scan has been moved away.
+        std::fs::remove_file(dir.join("b.dng")).unwrap();
+        assert!(listed(&mut engine)["migration"].is_null());
+        let mut frame: serde_json::Value =
+            serde_json::from_slice(&engine.respond(&load).body).unwrap();
+        frame["settings"]["adjust"]["exposure"] = json!(33);
+        let edit = json!({"file":"a.dng","settings":frame["settings"]});
+        let headers = [("Content-Type", "application/json")];
+        assert_eq!(
+            engine
+                .respond(&request(
+                    Method::Post,
+                    "/api/settings",
+                    &headers,
+                    &edit.to_string()
+                ))
+                .status,
+            200
+        );
+        let mut reopened = Engine::open(dir.clone(), None).unwrap();
+        assert!(listed(&mut reopened)["migration"].is_null());
+        let mut saved: Settings =
+            serde_json::from_slice(&folder.read_sidecar("a.dng").unwrap().unwrap()).unwrap();
+        assert_eq!(saved.adjust.exposure, 33.0);
+
+        // An older build rematches the same name without replacing the roll record.
+        saved.model = invert::MODEL_VERSION - 1;
+        saved.roll.as_mut().unwrap().rgb = [0.2; 3];
+        saved.hints.base_rgb = Some([0.2; 3]);
+        folder.save_settings("a.dng", &saved).unwrap();
+        assert!(listed(&mut reopened)["migration"].is_null());
+        let mut next = Engine::open(dir.clone(), None).unwrap();
+        assert_eq!(listed(&mut next)["migration"]["reason"], "incomplete");
+        assert_eq!(next.respond(&load).status, 409);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migration_precedes_loading_editing_and_resuming_a_save() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+        let dir = std::env::temp_dir().join(format!("reversal-migration-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for file in ["a.dng", "b.dng"] {
+            scan_recording(&dir.join(file), a_shot());
+        }
+        let mut engine = Engine::open(dir.clone(), None).unwrap();
+        older_match(&mut engine.state);
+        let folder = engine.state.folder.clone();
+        let before = folder.read_sidecar("a.dng").unwrap();
+        folder.saving_starts(&["b.dng".into()]);
+        let headers = [("Content-Type", "application/json")];
+        for (method, path) in [
+            (Method::Get, "/api/load?file=a.dng"),
+            (Method::Post, "/api/export"),
+            (Method::Post, "/api/settings"),
+            (Method::Post, "/api/adjust/copy"),
+            (Method::Post, "/api/roll/reset"),
+        ] {
+            let res = engine.respond(&request(method, path, &headers, r#"{"files":["a.dng"]}"#));
+            assert_eq!(res.status, 409, "{path}");
+        }
+        assert_eq!(folder.read_sidecar("a.dng").unwrap(), before);
+        assert!(folder.match_record().unwrap().is_none());
+        assert_eq!(folder.listing().unwrap().unfinished_save(), ["b.dng"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     fn run_page_test(script: &str) -> PathBuf {
         use crate::pipeline::tests::{a_shot, scan_recording};
@@ -1896,7 +2131,31 @@ mod tests {
             scan_recording(&dir.join("c.dng"), a_shot());
         }
         let (server, mut state, port) = bind(dir.clone(), 0).unwrap();
-        if script == "roll-refused" {
+        if script.starts_with("roll-update") {
+            older_match(&mut state);
+            if script == "roll-update-reset" {
+                std::fs::remove_file(state.folder.sidecar("b.dng")).unwrap();
+                std::fs::create_dir(state.folder.sidecar("c.dng")).unwrap();
+            } else if script == "roll-update-damaged" {
+                std::fs::write(dir.join("b.dng"), b"broken scan").unwrap();
+            } else if script == "roll-update-repeat" {
+                let mut readings =
+                    ["a.dng", "b.dng"].map(|file| state.folder.read_roll_base(file, None).unwrap());
+                // The original reference used a different sample and angle.
+                readings[1].sample.custom = Some(NRect::centered(0.5));
+                readings[1].sample.straighten = 2.0;
+                let mut record = json!(MatchSettings::new(
+                    &readings,
+                    &[false, true],
+                    &[[0.7, 0.6, 0.5]; 2]
+                ));
+                record["version"] = json!(0);
+                std::fs::write(dir.join("positives/roll.reversal.json"), record.to_string())
+                    .unwrap();
+            } else {
+                state.folder.saving_starts(&["b.dng".into()]);
+            }
+        } else if script == "roll-refused" {
             std::fs::create_dir_all(state.folder.sidecar("b.dng")).unwrap();
         } else if script == "copy" {
             scan_recording(&dir.join("c.dng"), a_shot());
@@ -1920,7 +2179,11 @@ mod tests {
             .arg("tests/PageTest.swift")
             .arg(format!("tests/{script}.js"))
             .arg(format!("http://127.0.0.1:{port}/"))
-            .arg(if script == "phone" { "393" } else { "1280" }) // the page's width
+            .arg(if script == "phone" || script.starts_with("roll-update") {
+                "393"
+            } else {
+                "1280"
+            }) // the page's width
             .status();
         server.unblock();
         thread.join().unwrap();
@@ -2083,6 +2346,75 @@ mod tests {
     }
 
     #[test]
+    fn migrating_skips_inaccessible_settings_and_checks_them_if_access_returns() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+
+        let dir = std::env::temp_dir().join(format!("reversal-roll-access-{}", std::process::id()));
+        for reset in [true, false] {
+            std::fs::create_dir(&dir).unwrap();
+            for file in ["a.dng", "b.dng", "c.dng"] {
+                scan_recording(&dir.join(file), a_shot());
+            }
+            let mut engine = Engine::open(dir.clone(), None).unwrap();
+            let state = &mut engine.state;
+            older_match(state);
+            let folder = state.folder.clone();
+            let blocked = folder.sidecar("c.dng");
+            std::fs::create_dir(&blocked).unwrap();
+            let stale = folder.read_sidecar("a.dng").unwrap().unwrap();
+            state.files().unwrap();
+            let Some(Migration::FilmBase(step)) = state.opening.pending() else {
+                panic!("missing update");
+            };
+            assert_eq!(step.files, ["a.dng", "b.dng"]);
+            let vote = (!reset).then(|| RollVote {
+                readings: step
+                    .files
+                    .iter()
+                    .map(|name| folder.read_roll_base(name, None).unwrap())
+                    .collect(),
+                voters: vec![true, false],
+                request: RollRequest {
+                    migrating: true,
+                    ..Default::default()
+                },
+            });
+            state.change_roll(vote).unwrap();
+            while state.batch.is_running() {
+                std::thread::yield_now();
+            }
+            assert_eq!(state.batch.status()["failed"], 0);
+            assert_eq!(state.batch.status()["total"], 2);
+            assert!(blocked.is_dir());
+            state.files().unwrap();
+            assert!(matches!(state.opening, Opening::Ready));
+            assert_eq!(folder.match_record().unwrap().is_none(), reset);
+            assert_eq!(state.load("a.dng").unwrap().status, 200);
+            assert!(folder.export_frame("b.dng").is_ok());
+            assert!(folder.export_frame("c.dng").is_err());
+
+            // Restored settings with an unchecked match cannot silently enter a conversion.
+            std::fs::remove_dir(&blocked).unwrap();
+            std::fs::write(&blocked, &stale).unwrap();
+            assert_eq!(state.load("c.dng").unwrap().status, 500);
+            assert!(folder.export_frame("c.dng").unwrap_err().contains("Reopen"));
+            assert_eq!(std::fs::read(&blocked).unwrap(), stale);
+            assert_eq!(state.load("a.dng").unwrap().status, 200);
+            let mut reopened = Engine::open(dir.clone(), None).unwrap();
+            reopened.state.files().unwrap();
+            assert!(reopened.state.opening.pending().is_some());
+
+            // Ordinary settings can be retried immediately, without reopening the roll.
+            std::fs::write(&blocked, br#"{"adjust":{"exposure":22}}"#).unwrap();
+            let response = state.load("c.dng").unwrap();
+            assert_eq!(response.status, 200);
+            let frame: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(frame["settings"]["adjust"]["exposure"], 22.0);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
     fn a_roll_change_fails_on_unreadable_settings_instead_of_skipping_the_frame() {
         use crate::pipeline::tests::{a_shot, scan_recording};
 
@@ -2095,11 +2427,11 @@ mod tests {
         let mut engine = Engine::open(dir.clone(), None).unwrap();
         let state = &mut engine.state;
         let vote = |state: &State, files: &[&str]| {
-            let read = |file: &&str| state.folder.read_roll_base(file).unwrap();
+            let read = |file: &&str| state.folder.read_roll_base(file, None).unwrap();
             Some(RollVote {
                 readings: files.iter().map(read).collect(),
                 voters: vec![true; files.len()],
-                id: String::new(),
+                request: RollRequest::default(),
             })
         };
         let finished = |state: &mut State, vote| {
@@ -2111,6 +2443,9 @@ mod tests {
         };
         let all = vote(state, &files);
         assert_eq!(finished(state, all)["issues"], json!([]));
+        let record = state.folder.match_record().unwrap().unwrap();
+        state.files().unwrap();
+        assert!(matches!(state.opening, Opening::Ready));
         let sidecar = state.folder.sidecar("b.dng");
         let matched = std::fs::read(&sidecar).unwrap();
         std::fs::remove_file(&sidecar).unwrap();
@@ -2123,12 +2458,71 @@ mod tests {
             assert_eq!(status["issues"][0]["file"], "b.dng");
             let after = std::fs::read(state.folder.sidecar("a.dng")).unwrap();
             assert_eq!(before, after);
+            assert_eq!(state.folder.match_record().unwrap().unwrap(), record);
         }
         std::fs::remove_dir(&sidecar).unwrap();
         std::fs::write(&sidecar, matched).unwrap();
         assert_eq!(finished(state, None)["issues"], json!([]));
         let listing = state.folder.listing().unwrap();
-        assert!(files.iter().all(|file| !listing.frame_state(file).matched));
+        assert!(files
+            .iter()
+            .all(|file| listing.frame_state(file).matched.is_none()));
+        assert!(state.folder.match_record().unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_match_reviews_only_its_original_frames() {
+        let dir = run_page_test("roll-update");
+        let folder = Folder::new(dir.clone());
+        let record: serde_json::Value =
+            serde_json::from_slice(&folder.match_record().unwrap().unwrap()).unwrap();
+        assert_eq!(record["frames"]["a.dng"]["reference"], true);
+        assert_eq!(record["frames"]["b.dng"]["reference"], false);
+        assert!(folder.read_sidecar("c.dng").unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unreadable_scan_does_not_prevent_resetting_a_legacy_roll() {
+        let dir = run_page_test("roll-update-damaged");
+        let folder = Folder::new(dir.clone());
+        let bytes = folder.read_sidecar("b.dng").unwrap().unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(saved["roll"].is_null() && saved["estimate"].is_null());
+        assert_eq!(saved["adjust"]["exposure"], 17.0);
+        assert!(saved["adjust"]["crop"].is_object());
+        assert_eq!(std::fs::read(dir.join("b.dng")).unwrap(), b"broken scan");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn one_remaining_match_can_be_reset_on_open() {
+        let dir = run_page_test("roll-update-reset");
+        let folder = Folder::new(dir.clone());
+        assert!(folder.match_record().unwrap().is_none());
+        assert!(folder
+            .listing()
+            .unwrap()
+            .frame_state("a.dng")
+            .matched
+            .is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn repeat_uses_saved_references_and_keeps_later_choices() {
+        let dir = run_page_test("roll-update-repeat");
+        let folder = Folder::new(dir.clone());
+        let record: serde_json::Value =
+            serde_json::from_slice(&folder.match_record().unwrap().unwrap()).unwrap();
+        assert_eq!(record["frames"]["b.dng"]["sample"]["straighten"], 2.0);
+        assert_eq!(record["frames"]["b.dng"]["reference"], true);
+        assert_eq!(record["frames"]["a.dng"]["reference"], false);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
