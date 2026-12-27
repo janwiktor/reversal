@@ -2,7 +2,7 @@
 
 > **Working draft.** This document may change.
 
-*Research report · December 2026 · model 8 in release 0.10.0 · model 9 in 0.11.0 (in development)*
+*Research report · December 2026 · model 8 in 0.10.0 · model 9 in 0.11.0*
 
 Model 9 addresses two problems reported in scans of color negatives.
 

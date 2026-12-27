@@ -2,7 +2,7 @@
 
 > **Working draft.** This document may change.
 
-*Technical whitepaper · development build after engine 0.10.0 · conversion model 9 · December 2026*
+*Technical whitepaper · engine 0.11.0 · conversion model 9 · December 2026*
 
 Reversal converts a camera scan of a color or black and white negative into a scene-linear positive DNG. The output pixels represent light before the display tone curve. The DNG carries the tone curve in its profiles.
 
