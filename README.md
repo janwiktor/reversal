@@ -102,6 +102,8 @@ Select the frames to match in **Frames**, or clear the selection to match the en
 
 Matched frames have a third film base option, **Roll**. Switch to **Detect** or **Custom** on a frame and choose **Roll** again to return to the match. **Reset** beside **Show areas** removes matching from the entire roll after confirmation. A new match replaces the previous one. Frames outside the new selection return to their own film bases.
 
+Keep `positives/roll.reversal.json` with the frame settings when moving a matched roll. If a match needs updating, choose **Measure Again** or **Reset Matching** when opening the roll. For older rolls you’ll need to review which frames to use as references. Both options keep Crop and Develop settings. Choose **Cancel** to leave the roll unchanged.
+
 Each frame gets the shared base at its own shutter time, ISO and aperture. When no reference shows clear film, Reversal estimates the base from the thinnest film across the references. Each frame keeps its own measured area and Develop settings. On the command line, use `--roll` to match the inputs.
 
 ## Building from source
