@@ -1996,12 +1996,12 @@ function showMatchUpdate() {
       ? "This film base match was saved by a newer version of Reversal."
       : "This roll was matched with an older version of Reversal.";
   const measure = count < 2 ? "Only one matched frame remains. Measuring again needs at least two."
-    : repeat ? `Measure again using the same ${plural(repeat.length, "reference frame")}, or reset matching.`
-      : "Measure again and review the reference frames, or reset matching.";
+    : repeat ? `Measure again using previous ${plural(repeat.length, "reference frame")}, or reset.`
+      : "Measure again and review the reference frames, or reset.";
   $("roll-title").textContent = "Update film base match?";
   $("roll-body").innerHTML = `<p>${reason} ${measure}</p>
-    <p>Reset returns each frame to its own detected or custom film base. Crop and Develop settings will stay unchanged.</p>
-    <p>${count >= 2 ? "Applying a new match or resetting" : "Resetting"} can’t be undone.</p>`;
+    <p>Reset returns each frame to its own detected or custom film base. Crop and Develop settings stay unchanged.</p>
+    <p>${count >= 2 ? "Measuring again or resetting" : "Resetting"} can’t be undone.</p>`;
   if (roll.problem) {
     const error = document.createElement("p");
     error.className = "warn";

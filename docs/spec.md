@@ -290,7 +290,7 @@ Each match saves its target frames, checked references, sampling areas and strai
 When a frame still has a match and the record is missing, incomplete or incompatible, **Update film base match?** offers these choices.
 
 - **Measure Again** reads only the frames that still have a match. If an older record has the same targets and usable settings, Reversal reuses its exact references and areas. Otherwise it asks the user to review references with the usual defaults. Older rolls never recorded which frames were checked. Canceling review or stopping measurement goes back to the question.
-- **Reset Matching** restores local film bases and removes the roll record. With only one matched frame left, Reset and Cancel are the only choices.
+- **Reset** restores local film bases and removes the roll record. With only one matched frame left, Reset and Cancel are the only choices.
 - **Cancel** returns to the roll library or folder picker without writing settings. In the single-folder browser UI, **Open Roll** returns to the question.
 
 Both changes keep Crop, Develop and any later choice of Detect or Custom. They cannot be undone. Existing DNGs stay as saved. An error leaves the question available for retry.
