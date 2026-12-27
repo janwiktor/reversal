@@ -1,6 +1,8 @@
 # Reversal: Product Spec
 
-Reversal turns a camera scan of a film negative into a positive raw file that edits like a normal photo. This doc is the source of truth for what the product is and why. [Conversion Method](conversion-method.md) describes the conversion step by step, with its formulas and the evidence for each step. The [Research Notes](research-notes.md) index every test and rejected option for the conversion and file format.
+> **Working draft.** This document may change.
+
+Reversal turns a camera scan of a film negative into a positive raw file that edits like a normal photo. This spec describes what the product does and why. [Conversion Method](conversion-method.md) gives the steps and formulas. The [Decision Log](decision-log.md) covers the choices, tests and alternatives.
 
 ## Product
 
@@ -50,7 +52,7 @@ The output is a 16-bit, scene-linear LinearRaw DNG in linear Rec.2020, with loss
 | Geometry | Applied to the pixels; orientation tag stays normal | Nothing depends on a reader honoring crops or rotation |
 | Crop | Entire scan unless the user crops | Keeps rebate and holder by default |
 | Previews | 256 px thumbnail, 1024 px sRGB JPEG | Fast browsing |
-| Metadata | Source file name and all settings in XMP | The conversion can be repeated |
+| Metadata | Source file name and active conversion settings in XMP | The conversion can be repeated |
 | Scan data | The scan's date, shutter time, aperture, ISO and focal length in EXIF, and its file name in OriginalRawFileName | Positives sort and search like their scans |
 
 ### Exposure and profiles
@@ -84,11 +86,11 @@ Other editors open the file too. They differ in what they do with the profile's 
 
 An editor that doesn't apply the profile's curve shows the DNG without what the curve holds: the look, the tone sliders and the highlight roll-off. The pixels are all there, with exposure and color as set in Reversal, so the editor's own exposure and curves take the curve's place.
 
-Raising Exposure or curves in Apple Photos clips bright highlights sooner than in Camera Raw, and turns saturated colors near white to white, because Photos applies its edits through a tone curve rebuilt from three samples of the profile's. Camera raws show it too, but the headroom our curves roll off makes it start sooner. For frames with bright highlights, set exposure in Reversal, or edit in Camera Raw or Lightroom.
+In Apple Photos, raising Exposure or curves can clip highlights sooner than in Camera Raw. Photos rebuilds its editing curve from three samples of the profile curve. Saturated colors near white can turn white. This also happens with camera raw files, but Reversal's highlight roll-off makes it visible sooner. For frames with bright highlights, set exposure in Reversal or edit in Camera Raw or Lightroom.
 
 ## Conversion science
 
-Conversion happens in density and writes a scene-linear positive. Film records log exposure as optical density, and density is additive: the orange mask is a constant per-channel offset, so it subtracts exactly. In plain RGB the same operation is a multiplication, which is why curve-based inversion fights color balance. Black and white follows the same principle with one silver image in place of three dye layers.
+Film records exposure as optical density. Measuring density relative to clear film compensates for the orange mask in a color negative and the base tint in a black and white negative. The output is a scene-linear positive.
 
 ### Pipeline
 
@@ -102,21 +104,27 @@ Conversion happens in density and writes a scene-linear positive. Film records l
 6. **Toe.** A small toe shared by all channels, expanded near the base.
 7. **Back to linear.** Exposure anchor and film gamma turn density into scene-linear RGB. A color frame then sets its own black point: half of its darkest light is subtracted from every channel, since film base is black only for a frame with deep shadows. The exposure and color sliders follow as per-channel gains in stops.
 8. **Saturation.** Linear, around Rec.2020 luminance, 0.97 by default.
-9. **Geometry and writing.** Straighten and crop come before inversion, mirror and quarter turns after. Straightening reads each pixel with a cubic over the 4 by 4 scan pixels around it, which keeps fine detail. Measuring reads the straightened scan too, so the areas match what's shown. Then the DNG is written.
+9. **Geometry.** Straightening and cropping precede inversion. Mirroring and quarter turns follow it. Straightening uses cubic interpolation over a 4 × 4 neighborhood to retain fine detail. Measurement uses the straightened scan so the selected areas match the preview.
+10. **DNG output.** A 16-bit linear DNG holds the positive pixels, profiles, previews and conversion settings.
 
-Steps 3 to 7 per channel c:
+For color, steps 3 through 7 give the linear value `L_c` of channel `c`. The signal `T_c` is measured relative to the film base `T_base,c`. The inverse gray curves map the three densities `D` to equivalent densities `E`, with green unchanged. The crosstalk correction gives `E′` before the toe.
 
-```latex
-L_c = \frac{f_k(10^{\,(E'_c - A)/\gamma})}{1 - k}\, 2^{\,o_c}, \qquad f_k(l) = \begin{cases} l - k & l \ge 2k \\ l^2 / 4k & l < 2k \end{cases}, \qquad E'_c = \mathrm{toe}(\mathrm{crosstalk}(g_c(D_c))), \qquad D_c = -\log_{10}(T_c / T_{\mathrm{base},c})
+```math
+\begin{aligned}
+D_c &= -\log_{10}\left(\max\left(T_c / T_{\mathrm{base},c},10^{-6}\right)\right) \\
+E'_c &= \operatorname{crosstalk}(E)_c \\
+L_c &= \frac{f_k\left(10^{\,(\operatorname{toe}(E'_c)-A)/\gamma}\right)}{1-k}\,2^{\,o_c} \\
+f_k(l) &= \begin{cases} l-k & l \ge 2k \\ l^2/(4k) & l < 2k \end{cases}
+\end{aligned}
 ```
 
-Here T is the signal, T\_base the film base, g\_c the inverse of the frame's gray curve (identity for green), A the exposure anchor, k the black point, γ = 0.7 and o\_c the sliders in stops.
+Here `A` is the exposure anchor, `k` the black point, `γ = 0.7` the film gamma and `o_c` the slider offset in stops.
 
 ### Black and white
 
 Silver blocks every color about equally, so a black and white negative needs no gray curves, crosstalk or saturation. Density above base still comes per channel, which takes out the base's tint, fog and the scan's white balance. The three densities then become one, each weighted by the light it gets through the base, since a brighter channel is less noisy:
 
-```latex
+```math
 E = \sum_c w_c D_c, \qquad w_c = \frac{T_{\mathrm{base},c}}{\sum_k T_{\mathrm{base},k}}
 ```
 
@@ -127,11 +135,11 @@ Toe and γ are the same as for color, and the exposure anchor is measured the sa
 | Value | How it's measured | Override |
 | --- | --- | --- |
 | Film type | Measured on cells of 4 by 4 analysis pixels in the measured area, as density above base, so white balance can't sway it. Black and white when 90% of cells lie within 0.02 density of the frame's own gray curve, and red density rises with green at a slope within 0.05 of 1. Color film fails the first wherever the scene has color, and the second even on a gray scene, because its dye layers rise at different rates. A frame spanning too little density to tell is color, the conversion that loses nothing. Detection sets the type when a frame is first measured; measuring again for a new area, base or angle keeps it | Color or B&W |
-| Film base | The largest even patch of the brightest film, trying the film's edges first, then a strip across the scan such as the gap between frames. Holes, markings and picture detail break a patch's evenness, and the holder is darker. Light through sprocket holes that the scan didn't clip is brighter than film and as even, but in patches too short for a film edge: when the brightest patches are that short, stand 0.1 in density clear of the rest, and have even film of the next level around them, as holes punched in clear film do, the search goes on below them. A short patch of clear film with picture around it stays the best guess. Nothing on film is thinner than its base, so a base more than 0.05 in density darker than the measured area's thinnest film, its 99th percentile of light in any channel, was misread, on an even patch of picture or on falloff at the scan's edge: it's raised to that light and counts as no clear film. A base found around holes is left alone, since the film beside them confirmed it. On grainy film, where no patch is even pixel by pixel, a patch counts as even when grain averages out over it, and must then run along a quarter of a side. On the coarsest grain, where that finds nothing either, the parts of a patch may differ by what the grain measured there explains, and a patch takes in the odd spot that still differs, but must then be more than a thin line. Saying detection failed is preferred to marking an unwanted area: when no patch looks like clear film, the app warns, keeps a best guess for the conversion, and asks for a custom film base or a roll base | Custom, or shared across a roll |
-| Measured area | The centered 85% of each side, leaving out the film holder: cells far denser than film (green density above 1.2) connected to the scan's edge, plus a small margin for the holder's soft edge. Dense cells that reach the middle of the scan are picture, and nothing is left out on that frame, so a custom area is the fix when dense picture joins the holder. This only affects measuring, not how the holder renders | Size from 50 to 100%, or drawn by hand. A drawn area is measured exactly as drawn, holder included |
+| Film base | [Automatic detection](conversion-method.md#automatic-base-detection) looks for an even patch of clear film along an edge or between pictures. It accounts for grain and light through sprocket holes. If there is no reliable patch, the app warns that no clear film was found and keeps an estimate until the user picks a sample or matches the roll | Custom, or shared across a roll |
+| Measured area | The centered 85% of each side, leaving out the film holder: cells far denser than film (green density above 1.2) connected to the scan's edge, plus a small margin for the holder's soft edge. Dense cells that reach the middle of the scan are picture, and nothing is left out on that frame, so a custom area is the fix when dense picture joins the holder. This only affects measuring, not how the holder renders | Size from 50 to 100%, or drawn by hand. A drawn area includes the holder. Clipped pixels are excluded in both modes |
 | Gray curves | Fitted to the frame's own near-neutral pixels, with no reference. The band narrows from ±0.15 to ±0.04 density, bins count equally, and the fit is pulled lightly toward an average across cameras | None; there are no RGB or CMY controls |
 | Exposure anchor | Half the sum of the 99th percentile and the scene mean, plus a fixed offset. For color this uses equivalent green density after crosstalk. The mean excludes bare film | The Exposure slider |
-| Black point | Color only. Half the light of the frame's darkest picture: the 0.5th percentile of equivalent green density in the measured area, bare film left out. Light under the darkest picture rolls off toward black instead of clipping, so Blacks can still lift it | None |
+| Black point | Color only. Half the light of the frame's darkest picture: the 0.5th percentile of corrected green density in the measured area, bare film left out. Light under the darkest picture rolls off toward black instead of clipping, so Blacks can still lift it | None |
 
 Measurement runs on the scan downsampled by 4. Pixels of light through holes and gaps are left out.
 
@@ -316,13 +324,7 @@ flowchart TD
     core["reversal-core: decode, invert, write DNGs"]
 ```
 
-The Mac app shows the same web page as the browser, so there is one UI to maintain. It adds only what a page can't do: start the engine, choose a folder and show a file in Finder.
-
-The iOS app, for iPhone and iPad, is on the App Store. It shows the same page, with the engine linked into the app, because iOS can't start another process. The page loads from the app's own scheme, `reversal://app`, and each of its requests is a call into the engine. There's no server and no port, so nothing outside the app can reach the engine, and nothing stops answering while the app is in the background. Its Swift side adds only what a page can't do there: reach files outside the app, hand DNGs to Photos, Files and other apps, and sell the full version through the App Store. The page asks its shell what it does differently, and adapts itself: where the shell hands saved DNGs to other apps, the button after a save reads Share… in place of Show in Finder. No shell changes the page from outside. About lists the license and copyright notices of what the app has built in, each opening in place, because the files inside an app can't be browsed on an iPhone or iPad. About also says that Reversal collects no data, with the address of its privacy policy, which app stores ask to find inside the app. The engine serves them from a folder the app names, so any shell that carries notices can show them the same way. Where a shell hands DNGs to other apps, a share button follows Save, for the DNGs of the selected frames or of the open one, since handing a DNG on is the step after saving it. It's in the bar because on a phone the frames list closes over anything at its foot, and it carries the system's share sign because it opens the system's share sheet directly: Photos, Files and other apps are all there, and a list of the app's own in front of it only added a tap. Photos gets each DNG as it is, as a raw photo, from the app's own Save to Photos in place of the sheet's Save Image, which would save only the small preview inside the DNG. Since the share sheet has closed by then, and a roll takes a while, a panel in the middle of the window shows the save: a spinner and the DNG's name, or for several a bar, their count and Stop. It floats over anything the app shows, and touches outside it reach the app. When the save ends it says Saved to Photos, or Stopped with how many went in, with a mark, and fades a moment after the app is on screen, or on a tap; a problem gets an alert instead. One save to Photos runs at a time, so the share sheet doesn't offer another meanwhile. Where a shell has a start screen, the way to it is the first button in the bar, always in view. It carries the app's mark, the film layers of its icon, and not the folder that heads the frames list, though both open the start screen, because the start screen has more than folders: the rolls, the ways to get scans in, the full version, and where to send feedback. That button and the share button lead away from the work on the image, so both are icons in gray buttons, one at each end of the bar. Share… in the save message covers only the DNGs that save wrote. The message names the DNG without its folder. After it fades, the frames stay selected so the toolbar can still share them. A save goes on while the app is off screen: from iOS 26 as a task the system shows with its progress, and before that for the half minute iOS allows. Off screen iOS slows the work, and it's back at full speed when the app is. When that time runs out, or the device reaches its hottest state, the save stops for now and the rest is offered again. On a memory warning the app lets go of the frames it keeps ready to show. The system's folder picker can hand over a file, from a search or its recent items: the app then says so and asks again, and the engine opens nothing that isn't a folder. Scans reach it four ways: a folder used in place, files or a folder copied in from Files or a card, raw photos chosen from the photo library, and raw files that another app opens in Reversal. From the photo library only raw photos come along, because a JPEG or HEIC of a negative has lost what the conversion measures; the app says how many stayed behind. The system's photo picker hands over what was chosen, so the app asks for no access to the library. Its start screen puts the rolls first, since after the first one they are why the app is opened, then the ways to copy scans in, then opening a folder in place. It marks the roll that's open. It lists the rolls copied into the app, each with its scans, DNGs and size, and their total: a roll of 36 raws is one to two gigabytes, and a phone fills. The menu on each roll offers Share DNGs… for all its saved DNGs, along with options to rename or delete the roll. Deleting asks first and reminds the user to keep a copy of any DNGs they need. The original files stay where they are. Before the first scans are in, the start screen opens with a welcome in its place: one screen that says what Reversal does, how to prepare scans, which is as raw files from the camera with some clear film edge in view, and that the DNGs are finished in a raw editor, Photos among them. It's one screen with one button, not pages to swipe through, because there are three things to know and the next step is the start screen under it. It shows until Continue is pressed once, and never again once the app has opened a folder or has a roll or a last folder, also after those are deleted, so nobody who has opened scans is told what the app is for. It's part of the start screen, in Swift, because the page only loads once a folder is open, and that it was read is kept with the app's settings for the same reason. A question mark button on the start screen brings it back. The start screen ends with a Feedback section, apart from the page's About with its notices: that Reversal is open source, a link to its repository for feedback, and a link that opens the App Store at writing a review. The review link opens the store's page and doesn't ask the system for its rating prompt, which the system may decline to show, so a button would sometimes do nothing. It needs the app's number in the store, and stays away in a build without one. The welcome says the same about the source and feedback in a small line under its three points, and has no review link, since nobody reading it has used the app yet. The Mac app and the web UI start in a folder of scans and have no welcome. The page runs to the screen's lower edge: what's at its foot fills the strip under the home indicator with its own background and keeps its controls above it, where a strip of the app's background was left before. From the launch until the page can be used, the app shows the film layers of its icon in the middle of the screen with the system's spinner under it. They are drawn without the icon's own square, on the screen's gray, because the square is the Home Screen's frame for an icon and on a screen of its own the layers are the mark. The launch screen, which iOS shows first and which can't move, is the same picture in the same place on the same gray, so the spinner is all that appears when the app takes over. This is the shell's to do, because it covers the time before there is a page. The page says when its frames are listed, and the screen then fades, or goes at once with reduced motion set; it also goes when the start screen comes up in its place, when the page fails to load, and after ten seconds whatever happened, so it never stays over the app. It isn't held for a time of its own: a page that's ready at once shows at once. A return from the background doesn't show it. The icon is a picture of the app's icon drawn ahead of time by Icon Composer's renderer, with the glass look of the Home Screen's default icon, because iOS gives an app no picture of its own icon. It doesn't follow the Home Screen's dark, clear or tinted icons, or its highlights that move with the device. `packaging/ios/loading-icon.sh` draws it again when the icon changes. An iPhone stays upright. On its side one panel of tools fits beside the image, but the image keeps about a third of the screen, too little to judge a conversion while moving a slider. An iPad turns freely.
-
-The iOS app is free to download, and one purchase in the app unlocks its full version for good. The app calls the full version Reversal Pro, so it has one name on the start screen, in the sheet and in the store. There's no subscription, and no second purchase. The free version converts without limits: every control, the DNG at full size, and a save of as many frames as are selected, so the conversion can be judged on one's own film before paying. It leaves out what working through whole rolls leans on: importing a folder or a card, working on a folder in place, and rolls of more than 10 scans. Scans reach the free version from Files, as files, from the photo library, and as raw files that another app opens in Reversal. Settings are saved next to the user's own scans only where a folder is used in place, so the free version keeps them in the roll inside the app with no rule of its own. The count is a limit on a roll, not on one import: with a limit on each import, a roll could grow ten at a time and its DNGs leave the app in one export. An import that would take a roll past 10 is refused, counting only the frames it would add, so importing again what's there isn't refused. The import itself knows a scan it has by its name and contents; the check, made before anything is read, goes by name and size, and a different scan of a name the roll has counts as the new frame it becomes. Photos go into one roll a day, so the photo picker lets only as many be chosen as that roll has room for, and the full version is offered before the picker when it's full. The limit is kept on imports and not on saving several DNGs, because imports happen in one place, the shell, which can refuse as the scans arrive. A limit on saving would need keeping in the page, in the shell and in the start screen's export of a roll, and a roll's DNGs are in Files either way. The limits mark what the full version is for, and aren't a lock: since the app's folder shows in Files, a folder put there by hand is listed as a roll and opens in the free version too, however many scans it holds. In the free version a finished save opens the share sheet by itself: with no folder used in place, the share sheet is how a DNG leaves the app, so it's the next step and needs no button. Only the iOS app has a free version. The command line, the web UI and the Mac app are whole.
-
-What the free version leaves out stays on the start screen, each with a lock, and choosing one opens a sheet that says what was chosen, lists what the full version adds, and has Buy with the price and Restore Purchases, which app stores require so a purchase comes back after a new install. The sheet opens with the icon and the name over a piece of a negative at its own size, grain and all, dimmed and faded into the sheet so the words stay easy to read: it shows what the app works on. The welcome opens the same way, so the app's two sheets of its own look like one app's. A locked choice that brought the sheet up is named under the name. Buying has a panel of its own, headed by how it's paid for, one time, with a line under it that says the license is perpetual, that there's no subscription and what the price compares to, because that's what a buyer wants to know before the price, and in a list's footnote it was the smallest text on the sheet. A line in the author's own voice follows, asking for support: the app is one person's work, and says so where it asks for money. At the largest text sizes the icon gives its room to the words. The price comes from the App Store with the product, in the buyer's currency, and is written nowhere in the app. The sheet is the shell's and not the page's, because everything locked is on the start screen, which is up before any page is loaded. The start screen also has its own way to the sheet, with a line on what the free version does. The shell refuses where the action is, not only by marking the choice: the folder pickers don't open, a folder outside the app doesn't open even as the last one used, the photo picker stops at the room left in the day's roll, and an import that would take a roll past 10 scans, of a folder, or of files on storage that comes out, such as a card, doesn't start, whether picked in the app or opened from another one. The page learns from its shell that saves go straight to the share sheet, the way it learns the rest of what a shell does, and the shell says when that has changed. The share sheet comes by itself only when the save had no problems, so their list is read first, and only with the page in view, not over the start screen or a question; the toolbar still offers sharing in either case. Scans that arrived separately from refused ones are imported once the sheet is closed. A purchase that waits for approval, as with Ask to Buy, says so and unlocks when it's approved, also if the app isn't running then. A canceled purchase says nothing. Offline, the sheet says it couldn't reach the App Store and offers to try again; when the App Store answers but has no such product for sale, it says Reversal Pro isn't available right now, and what's already bought stays unlocked, since the system keeps purchases on the device. A refund locks the app again. The app keeps the last answer so that a launch doesn't wait for the App Store's, which corrects it a moment later.
+### Components
 
 | Part | Responsibility |
 | --- | --- |
@@ -332,6 +334,123 @@ What the free version leaves out stays on the start screen, each with a lock, an
 | `packaging/macos` | The Swift window, icon and disk image build |
 | `crates/reversal-ios` | The engine as a static library with a C interface, for the iOS app |
 | `packaging/ios` | The iOS app: Xcode project, Swift shell and engine build script |
+
+### Shared page and native shells
+
+The Mac app shows the same web page as the browser. The Swift window starts the engine, lets the user choose a folder and can reveal a file in Finder. Both the Mac app and the web UI open directly in a folder of scans, without a welcome screen.
+
+The iOS app for iPhone and iPad shows the same page. Since iOS can't start a separate engine process, the app links the engine into its own process. The page loads from `reversal://app`. Each request becomes a direct call into the engine, with no server or listening port. The engine is private to the app and can keep working while the page is in the background.
+
+The iOS shell handles files outside the app, shares DNGs with Photos, Files and other apps, and handles purchases through the App Store. The page asks the shell which features it supports and adapts its own controls. For example, after a save the page offers **Share…** on iOS and **Show in Finder** on the Mac. Neither shell edits the page from outside.
+
+The engine serves licenses and copyright notices from a folder named by the shell. Each notice opens in About, since users can't browse the files inside an iOS app. About also states that Reversal collects no data and gives the address of the privacy policy.
+
+### Launch and navigation on iOS
+
+#### Launch and loading screens
+
+The shell covers the time before the page is ready. The static launch screen centers the film layers of the app icon on a gray background, without the Home Screen icon's square. When the app takes over, the mark stays in place and the system spinner appears below it.
+
+The page signals readiness when it has listed the frames. The loading screen then fades, or disappears immediately with Reduce Motion. It also clears if the start screen opens, the page fails to load or ten seconds elapse. There is no minimum display time. Returning from the background never shows the loading screen.
+
+Since iOS doesn't supply the app with an image of its own icon, `packaging/ios/loading-icon.sh` uses Icon Composer's renderer to generate the artwork when the icon changes. It uses the default glass appearance. Dark, clear and tinted Home Screen variants and highlights that move with the device don't carry over.
+
+#### Welcome and start screen
+
+On first use, the start screen opens with a welcome and a single **Continue** button. It explains what Reversal does, how to prepare camera raw files with some clear film edge in view, and where to finish the positive DNGs, including in Apple Photos.
+
+The welcome belongs to the Swift start screen because the editor page loads only after a folder opens. The app marks the welcome as seen in its settings when the user presses Continue or opens a folder. An existing roll or a remembered folder also counts. Deleting the rolls or losing the last folder doesn't bring the welcome back. The question mark button on the start screen opens it again on demand.
+
+The start screen puts existing rolls first and marks the open one. Options to copy scans into the app follow, then the option to work on a folder in place. The screen also provides access to Reversal Pro and feedback.
+
+#### Toolbar and display
+
+The first toolbar button opens the start screen. It shows the film layers of the app icon because the start screen offers more than a choice of folders. The folder button at the head of the frames list also opens it. The start and share buttons sit at opposite ends of the bar as gray icon buttons. Both lead away from editing the image.
+
+The page's background extends under the home indicator while its controls stay above it. iPhone uses portrait orientation. In landscape, a single tool panel beside the image would leave about a third of the screen for judging the conversion. iPad rotates freely.
+
+#### Source and feedback links
+
+Feedback at the end of the start screen identifies Reversal as open source and links to the repository. The welcome has the same information in a short line under its three points.
+
+Only the start screen offers a link to write an App Store review. It opens the store's review page directly because the system can decline to show a rating prompt. The link is omitted from builds without an App Store ID.
+
+### Scans and rolls on iOS
+
+There are four ways to bring scans into Reversal.
+
+- Open a folder in place.
+- Copy files or a folder from Files, a card or a drive.
+- Choose raw photos from the photo library.
+- Open raw files in Reversal from another app.
+
+The system folder picker can return a file from search or recent items. In that case the app explains what happened and asks again. The engine accepts only a folder.
+
+The system photo picker hands over just the selected photos, so importing doesn't require access to the whole library. Reversal imports only raw photos and reports how many it skipped. A JPEG or HEIC of a negative has already lost information the conversion needs.
+
+A roll of 36 raw files can occupy one to two gigabytes. The start screen lists each imported roll's scan count, DNG count and size, plus total storage use. Its menu offers **Share DNGs…** for all saved DNGs in that roll, Rename and Delete. Deletion requires confirmation and reminds the user to keep a copy of any DNGs they need. The original files stay where they are.
+
+### Saving and sharing on iOS
+
+#### Saving in the background
+
+From iOS 26, the app requests a background task that shows progress and lets the user stop the work. On earlier versions, or if iOS declines the request, the app gets about half a minute. Saves run more slowly off screen and return to full speed in the foreground.
+
+When time runs out or the device reaches its critical thermal state, the app pauses the save and offers to resume the remaining frames. On a memory warning it releases frames cached for display.
+
+#### Sharing saved DNGs
+
+The system share icon follows Save in the toolbar, where it stays visible even when the frames list covers the bottom of the screen. It opens the system share sheet directly, with Photos, Files and other apps available in one tap.
+
+- **Toolbar.** Share the selected frames' DNGs, or the open frame's DNG if nothing is selected.
+- **Save message.** Share only the DNGs written by that save. The message names the DNG without its folder. The frames stay selected after the message fades, so they can still be shared from the toolbar.
+- **Roll menu.** Share every saved DNG in that roll.
+
+#### Save to Photos
+
+The share sheet's standard Save Image action would save only the small preview embedded in the DNG. Reversal's **Save to Photos** sends the DNG itself as a raw photo. Only one save to Photos can run at a time. While it runs, the share sheet omits that action.
+
+The share sheet closes before the transfer finishes. A panel in the center of the window shows a spinner and the DNG's name for one file, or a progress bar, count and Stop button for several. The panel floats above the app and leaves controls outside it available.
+
+A checkmark and **Saved to Photos** confirm success. If stopped, the panel shows a stop symbol, **Stopped** and the number saved. The panel fades after a moment with the app on screen, or on a tap. Errors appear in an alert.
+
+### Free version and Reversal Pro
+
+The iOS app is free to download. One App Store purchase unlocks Reversal Pro permanently, with no subscription. The name is the same on the start screen, purchase sheet and store. The command line, web UI and Mac app have no purchase restrictions.
+
+#### Import limits
+
+The free version includes every conversion control, full-size DNGs and saving any number of selected frames. This lets users judge the conversion on their own film before buying. They can import individual files from Files, choose raw photos or open raw files from another app. Settings stay with the imported roll inside the app.
+
+Reversal Pro adds folder and removable media imports, working on a folder in place and rolls of more than 10 scans. Only working in place writes settings alongside the user's original scans.
+
+The shell checks each import before it starts. A save limit would need separate checks in the page, the shell and the start screen's roll export, and the DNGs would still be accessible in Files.
+
+- **Folders and removable media.** In the free version the folder pickers stay closed. The app can't reopen an external folder even if it was the last one used. The same import rules apply to files opened from other apps. Scans received separately from a refused import wait until the purchase sheet closes.
+- **Roll size.** The shell refuses an import that would take a roll past 10 scans, even across several imports. It estimates the number of new frames by file name and size before reading the contents. The import itself compares names and contents, so a duplicate takes no extra space in the roll and a different scan with the same name becomes a new frame.
+- **Photo library.** Photos go into one roll per day. The picker allows only as many selections as there are places left. When the roll is full, the app offers Reversal Pro before opening the picker.
+
+The limit applies to imports. A folder placed manually in the app's directory through Files appears as a roll and opens in the free version regardless of size.
+
+#### Sharing in the free version
+
+Since the free version always saves inside the app, a successful save opens the share sheet automatically. The shell tells the page whether to share automatically and signals changes after a purchase or refund. The sheet opens only when the page is visible and no question is open. If a save reports problems, the list of problems takes its place. Sharing remains available in the toolbar.
+
+#### Purchase sheet
+
+A lock marks each paid feature on the start screen. Choosing one opens the purchase sheet and names the feature under the title. The start screen also has a direct link to the sheet with a description of the free version. Swift presents the sheet because these choices are available before the editor page loads.
+
+The purchase sheet and welcome share a header. The icon and title sit over a full-size detail of a negative with the grain visible, dimmed and faded to keep the words legible. At the largest text sizes the icon gives its space to the text.
+
+The sheet lists what Reversal Pro adds. A separate purchase panel explains the one-time payment, perpetual license and absence of a subscription. It compares the price with a roll of film and includes a short request for support from the author. These terms appear near **Buy**, where they are easier to read than in a footnote. The App Store supplies the price in the buyer's currency. **Restore Purchases** recovers an existing purchase after a new install.
+
+#### Purchase state
+
+The last known purchase state is cached so launch can proceed while StoreKit checks it. A refund locks the paid features again.
+
+- A purchase awaiting approval, such as Ask to Buy, shows as pending. Approval unlocks Reversal Pro even if the app was closed when approval came through.
+- Canceling a purchase shows no message.
+- If the App Store can't be reached, the sheet offers to try again. If the store responds without a product for sale, the sheet says Reversal Pro is unavailable. Purchases already recorded on the device stay unlocked.
 
 ### Rules
 
@@ -347,7 +466,7 @@ What the free version leaves out stays on the start screen, each with a lock, an
 | --- | --- | --- |
 | Language | Rust, stable, Cargo workspace | Memory-safe parsing of untrusted files |
 | Raw decoding | LibRaw over its C API, under the CDDL 1.0 in every build | System library in development; in the Mac and iOS apps, 0.22.3 built in statically, without OpenMP, lcms or libjpeg |
-| DNG writing | Our own minimal writer, including lossless JPEG | No Adobe SDK in the product |
+| DNG writing | A dedicated LinearRaw writer, including lossless JPEG | No Adobe SDK in the product |
 | JPEG previews | `jpeg-encoder` | Always without chroma subsampling |
 | Embedded previews | LibRaw finds the one a camera stored, `jpeg-decoder` reads it | Decoded at a fraction of its size, in Rust with no further dependencies |
 | Web server | `tiny_http` | One small dependency, no framework |
@@ -360,7 +479,7 @@ What the free version leaves out stays on the start screen, each with a lock, an
 
 ## Known limits
 
-[How choices were tested](conversion-method.md#test-sets-and-reference-conversions) describes the Main set (the author's own scans, used for published examples), the Online set (scans shared without publication rights) and how the author curated the reference conversions.
+The [Decision Log](decision-log.md#test-sets-and-reference-conversions) describes how the author curated the reference conversions. All photographic examples come from the Main set, the author's own scans with publication rights. The Online set consists of files shared with the author online. The author has no authorization to publish or redistribute those files or their conversions.
 
 - **Film:** slide film is out of scope. Film type detection was tested on two cameras and one light source each; black and white was checked by eye, with no reference conversions. Chromogenic black and white film is untested.
 - **Cameras:** the starting gray curves and the crosstalk correction were fitted to scans from 27 cameras, most with one to five frames. Other cameras that LibRaw reads should open.

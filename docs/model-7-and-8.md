@@ -1,10 +1,12 @@
 # Reversal: Conversion Models 7 and 8 Compared
 
+> **Working draft.** This document may change.
+
 *Research report · December 2026 · model 7 is the conversion of engine 0.7.0 and 0.8.0, model 8 of engine 0.9.0*
 
 Model 7 used one camera and one light source to set the starting gray curves, the crosstalk correction and the built-in saturation. Model 8 fits those same constants to scans from 27 cameras. This report asks which changes helped, which frames got worse and how the measurements compared with the author's judgment.
 
-For the full conversion see [Conversion Method](conversion-method.md). The [Research Notes](research-notes.md) describe the alternatives tested.
+For the full conversion see [Conversion Method](conversion-method.md). The [Decision Log](decision-log.md) describes the alternatives tested.
 
 Gray curves describe how the film records neutral colors. The starting curves give the search for grays a first estimate. Crosstalk correction compensates for the overlap between the colors recorded by the dye layers. Saturation controls how far colors lie from gray.
 
@@ -13,7 +15,7 @@ Gray curves describe how the film records neutral colors. The starting curves gi
 | Test set | Source and publication rights | Frames used in the fit |
 | --- | --- | --- |
 | **Main set** | The author's own scans. The author holds publication rights and uses these scans for all photographic examples. | 22 color frames from 6 rolls scanned with a Nikon D5100 |
-| **Online set** | Scans shared with the author online without publication rights. Only results are published. | 49 color frames from 26 other cameras |
+| **Online set** | Files shared with the author online. Publication and redistribution of the files and their conversions are not authorized. | 49 color frames from 26 other cameras |
 
 The **reference conversions** are positive renderings of the same negatives, manually curated by the author in photo editing software (the **reference software**). The Main set references were adjusted by hand. The Online set references used the software's standard settings. These references reflect a rendering choice. They cannot establish the original colors of the scene.
 

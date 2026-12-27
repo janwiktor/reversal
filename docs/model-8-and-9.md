@@ -1,5 +1,7 @@
 # Reversal: Conversion Models 8 and 9 Compared
 
+> **Working draft.** This document may change.
+
 *Research report · December 2026 · model 8 in release 0.10.0 · model 9 in 0.11.0 (in development)*
 
 Model 9 addresses two problems reported in scans of color negatives.
@@ -7,11 +9,11 @@ Model 9 addresses two problems reported in scans of color negatives.
 - **Cyan shadows.** On one roll, neutral shadows came out cyan even when the middle grays looked right. Model 9 changes how Reversal finds neutral colors in the thinnest parts of the negative.
 - **Color artifacts in fine detail.** At high magnification, fine lines could show flecks of color. Model 9 temporarily balances the raw channels while the decoder fills in missing colors.
 
-The [starting curves, crosstalk correction and saturation](model-7-and-8.md#what-changed) carry over from model 8, along with the tone profiles and DNG encoding. [Conversion Method](conversion-method.md) gives the formulas and the [Research Notes](research-notes.md) cover the alternatives.
+The [starting curves, crosstalk correction and saturation](model-7-and-8.md#what-changed) carry over from model 8, along with the tone profiles and DNG encoding. [Conversion Method](conversion-method.md) gives the formulas and the [Decision Log](decision-log.md) covers the alternatives.
 
 ## Test sets and reference conversions
 
-The **Main set** is the author's own scan library. The author holds publication rights and uses only these scans for photographic examples. The **Online set** contains files shared with the author online without publication rights. Only measurements from those scans appear here.
+The **Main set** is the author's own scan library. The author holds publication rights and uses only these scans for photographic examples. The **Online set** consists of files shared with the author online. The author has no authorization to publish or redistribute these files or their conversions.
 
 The **reference conversions** are positive renderings of the same negatives, manually curated by the author in photo editing software (the **reference software**). The Main set references were adjusted by hand. The Online set references used the software's standard settings.
 
@@ -27,7 +29,7 @@ Three comparisons answer different questions.
 
 This test adds one Main set frame from the same camera to the 22 used in the earlier report. It uses the same 49 Online set frames from 26 other cameras. Reversal used automatic settings. The middle row isolates the effect of the new gray curves, which describe how film records neutral colors.
 
-**Color error** is the average difference in color, ignoring lightness. In CIELAB, L\* measures lightness, a\* runs from green to red and b\* from blue to yellow. The test averages distances in the a\*b\* plane within each picture, then across frames. The [scoring areas](conversion-method.md#how-to-read-the-scores) differ from the earlier report, so the model 8 scores differ too.
+**Color error** is the average difference in color, ignoring lightness. In CIELAB, L\* measures lightness, a\* runs from green to red and b\* from blue to yellow. The test averages distances in the a\*b\* plane within each picture, then across frames. The [scoring areas](decision-log.md#how-to-read-the-scores) differ from the earlier report, so the model 8 scores differ too.
 
 | Conversion | Main set, 23 frames | Online set, 49 frames |
 | --- | ---: | ---: |
