@@ -2,10 +2,10 @@
 
 //! A folder of scans: which frames it holds, where their results and settings go.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use reversal_core::dng::Compression;
 use reversal_core::image::{NRect, Rgb32};
@@ -39,6 +39,8 @@ pub struct Folder {
     out_dir: PathBuf,
     /// Held while changing a sidecar: the page and background work both do.
     sidecars: Mutex<()>,
+    /// Frames whose matches couldn't be checked when this roll opened.
+    unchecked: OnceLock<HashSet<String>>,
     /// Held while changing the list of frames still to save.
     saving: Mutex<()>,
 }
@@ -140,6 +142,7 @@ pub struct FrameState {
     pub manual_setup: bool,
     /// The roll is available even when a local source is active.
     pub(crate) matched: Option<MatchedBase>,
+    pub(crate) inaccessible: bool,
 }
 
 /// The parts of a sidecar that are the user's, readable from any model version.
@@ -167,6 +170,16 @@ struct SavedChoices {
     estimate: Option<SavedEstimate>,
 }
 
+impl SavedChoices {
+    fn matched_base(&self) -> Option<MatchedBase> {
+        let roll = self.roll.or_else(|| earlier_roll(&self.hints))?;
+        Some(MatchedBase {
+            rgb: roll.rgb,
+            active: self.hints.base_rgb.filter(|_| self.hints.base.is_none()),
+        })
+    }
+}
+
 /// A damaged scan mustn't keep the rest of the roll from opening. Restore the
 /// local choice from the sidecar alone, preserving edits and unknown fields.
 fn reset_match(bytes: &[u8]) -> serde_json::Result<Vec<u8>> {
@@ -190,6 +203,15 @@ fn reset_match(bytes: &[u8]) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec_pretty(&saved)
 }
 
+/// Keep the measurement model intact when an edit updates just the saved choices.
+fn mark_develop_current(saved: &mut serde_json::Value) {
+    if saved["model"] != MODEL_VERSION
+        && (!saved["estimate"].is_null() || !saved["deferred_film"].is_null())
+    {
+        saved["develop_model"] = serde_json::json!(MODEL_VERSION);
+    }
+}
+
 /// A sidecar's text with its adjustments given the tone of `from`, and its color too if
 /// `color`. It's changed as JSON, and only in the adjustments that differ: whatever else it
 /// holds stays, also what another version of the model put there. The caller has already
@@ -210,13 +232,8 @@ fn develop_copied(
         .unwrap_or_default();
     let before = serde_json::to_value(&own)?;
     let after = serde_json::to_value(own.with_develop_of(from, color))?;
-    // Keep the old estimate and its model together. The next open or export
-    // must still measure again, but the copied adjustments are already current.
-    if before != after
-        && (!saved["estimate"].is_null() || !saved["deferred_film"].is_null())
-        && saved["model"] != MODEL_VERSION
-    {
-        saved["develop_model"] = serde_json::json!(MODEL_VERSION);
+    if before != after {
+        mark_develop_current(&mut saved);
     }
     match saved.get_mut("adjust").and_then(Value::as_object_mut) {
         Some(adjust) => {
@@ -391,16 +408,17 @@ impl Listing<'_> {
     }
 
     pub fn frame_state(&self, file: &str) -> FrameState {
-        let choices = |path: &Path| -> SavedChoices {
-            std::fs::read(path)
-                .ok()
+        let choices = |bytes: Option<Vec<u8>>| -> SavedChoices {
+            bytes
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default()
         };
         let saved = self.output_path(file).is_file();
-        let now = choices(&self.folder.sidecar(file));
+        let sidecar = self.folder.read_sidecar(file);
+        let inaccessible = sidecar.is_err();
+        let now = choices(sidecar.ok().flatten());
         let before = if saved {
-            choices(&self.folder.in_dng(file))
+            choices(std::fs::read(self.folder.in_dng(file)).ok())
         } else {
             SavedChoices::default()
         };
@@ -427,13 +445,8 @@ impl Listing<'_> {
         FrameState {
             saved,
             edited: used(&now) != used(&before) || now.adjust != before.adjust || another_film,
-            matched: now
-                .roll
-                .or_else(|| earlier_roll(&now.hints))
-                .map(|roll| MatchedBase {
-                    rgb: roll.rgb,
-                    active: used(&now).base_rgb,
-                }),
+            matched: now.matched_base(),
+            inaccessible,
             manual_setup: now.hints.film.is_some()
                 || now.hints.base.is_some()
                 || now.hints.analysis.is_some()
@@ -460,6 +473,7 @@ impl Folder {
             out_dir: dir.join("positives"),
             dir,
             sidecars: Mutex::new(()),
+            unchecked: OnceLock::new(),
             saving: Mutex::new(()),
         }
     }
@@ -573,11 +587,41 @@ impl Folder {
         self.listing().unwrap().frame_state(file)
     }
 
+    pub(crate) fn finish_opening(&self, unchecked: HashSet<String>) {
+        let _ = self.unchecked.set(unchecked);
+    }
+
+    /// Access can return after opening. Only that frame needs checking, and
+    /// only a stale match needs the user to reopen the roll.
+    fn check_recovered_match(&self, file: &str, bytes: &[u8]) -> io::Result<()> {
+        if !self
+            .unchecked
+            .get()
+            .is_some_and(|files| files.contains(file))
+        {
+            return Ok(());
+        }
+        let matched = serde_json::from_slice::<SavedChoices>(bytes)
+            .ok()
+            .and_then(|choices| choices.matched_base());
+        if let Some(base) = matched {
+            if self.migration(vec![(file.to_string(), base)]).is_some() {
+                return Err(io::Error::other(
+                    "Reopen the roll to update this frame’s film base match",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Only absence means a new frame. Never fall back to defaults for an access error.
     pub fn read_sidecar(&self, file: &str) -> io::Result<Option<Vec<u8>>> {
         let path = self.sidecar(file);
         match std::fs::read(&path) {
-            Ok(bytes) => Ok(Some(bytes)),
+            Ok(bytes) => {
+                self.check_recovered_match(file, &bytes)?;
+                Ok(Some(bytes))
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
                 // A cached preview can outlive its volume. Defaults are safe only
                 // while the scan is still there and its settings folder is reachable.
@@ -644,17 +688,25 @@ impl Folder {
     /// may be older, when a roll is rewriting them.
     pub fn save_adjustments(&self, file: &str, settings: &Settings) -> std::io::Result<()> {
         let _changing = lock(&self.sidecars);
-        if let Some(bytes) = self.settings_for_update(file)? {
-            // A late edit mustn't put back a match that Reset just removed.
-            let mut saved: serde_json::Value = serde_json::from_slice(&bytes)?;
-            if saved["model"] == MODEL_VERSION || saved["estimate"].is_null() {
-                saved["adjust"] = serde_json::to_value(&settings.adjust)?;
-                saved["custom_crop"] = serde_json::to_value(settings.custom_crop)?;
-                return self.write_sidecar(file, &serde_json::to_vec_pretty(&saved)?);
+        let Some(bytes) = self.settings_for_update(file)? else {
+            return self.write_settings(file, settings);
+        };
+        let mut saved: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if saved["model"] != MODEL_VERSION {
+            // Replace old measurements with the fresh ones from opening the frame.
+            if !saved["estimate"].is_null() {
+                return self.write_settings(file, settings);
+            }
+            // Reset removed the old measurement. Only a real edit clears the reminder.
+            let previous: SavedChoices = serde_json::from_slice(&bytes)?;
+            if previous.adjust != settings.adjust || previous.custom_crop != settings.custom_crop {
+                mark_develop_current(&mut saved);
             }
         }
-        // For an older model keep the fresh measurements from opening the frame.
-        self.write_settings(file, settings)
+        // A late edit mustn't put back a match that Reset just removed.
+        saved["adjust"] = serde_json::to_value(&settings.adjust)?;
+        saved["custom_crop"] = serde_json::to_value(settings.custom_crop)?;
+        self.write_sidecar(file, &serde_json::to_vec_pretty(&saved)?)
     }
 
     /// Give each of `files` the tone of `from`, and its color too if `color`, see
@@ -1415,6 +1467,35 @@ mod tests {
         assert_eq!(saved.adjust.exposure, 33.0);
         assert_eq!(saved.estimate.film, Film::Bw);
         assert_eq!(saved.hints.film, None);
+    }
+
+    #[test]
+    fn after_reset_only_a_changed_adjustment_clears_the_old_develop_warning() {
+        let temp = TempFolder::new("deferred-old");
+        let folder = &temp.0;
+        let mut old = settings();
+        old.model = MODEL_VERSION - 1;
+        old.hints.base_rgb = Some([0.6; 3]);
+        old.adjust.exposure = 12.0;
+        folder.save_settings("a.NEF", &old).unwrap();
+        let (reset, _) = folder.prepare_roll_frame("a.NEF", None, false).unwrap();
+        folder.apply_roll_base(&[reset], None, None).unwrap();
+
+        let read = || folder.read_sidecar("a.NEF").unwrap().unwrap();
+        let loaded = || saved_settings(&read(), &settings(), &small_scan());
+        let (mut current, warning) = loaded();
+        assert_eq!(warning, Some(SettingsWarning::Older));
+        folder.save_adjustments("a.NEF", &current).unwrap();
+        assert_eq!(loaded().1, Some(SettingsWarning::Older));
+        current.adjust.exposure = 33.0;
+        folder.save_adjustments("a.NEF", &current).unwrap();
+        let (edited, warning) = loaded();
+        assert_eq!(warning, None);
+        assert_eq!(edited.adjust.exposure, 33.0);
+        let saved: serde_json::Value = serde_json::from_slice(&read()).unwrap();
+        assert_eq!(saved["model"], old.model);
+        assert_eq!(saved["develop_model"], MODEL_VERSION);
+        assert!(saved["estimate"].is_null() && saved["roll"].is_null());
     }
 
     #[test]

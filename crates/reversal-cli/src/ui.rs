@@ -875,6 +875,7 @@ impl State {
         // may have replaced some of them while we were reading the others.
         let checking = !matches!(self.opening, Opening::Ready) && !self.batch.is_running();
         let mut matched = Vec::new();
+        let mut unchecked = HashSet::new();
         let files: Vec<_> = listing
             .files()
             .iter()
@@ -884,6 +885,8 @@ impl State {
                 if checking {
                     if let Some(base) = state.matched {
                         matched.push((name.clone(), base));
+                    } else if state.inaccessible {
+                        unchecked.insert(name.clone());
                     }
                 }
                 json!({
@@ -896,10 +899,13 @@ impl State {
             })
             .collect();
         if checking {
-            self.opening = self
-                .folder
-                .migration(matched)
-                .map_or(Opening::Ready, Opening::Pending);
+            self.opening = match self.folder.migration(matched) {
+                Some(step) => Opening::Pending(step),
+                None => {
+                    self.folder.finish_opening(unchecked);
+                    Opening::Ready
+                }
+            };
         }
         let folder = self.folder.dir.display().to_string();
         // While a save runs, its frames aren't left over: they're its progress.
@@ -1301,14 +1307,16 @@ impl State {
         } else {
             "roll"
         };
-        // A frame whose settings can't be read may be matched too. Take it along: it fails
-        // with its reason, and nothing changes, rather than quietly keeping an old match.
+        // An ordinary match replaces the whole roll's previous match, so an
+        // unreadable sidecar must stop it. An opening update covers only the
+        // matched frames in the prompt. Recheck that exact set before writing.
         let mut files = Vec::new();
         let mut matched = Vec::new();
         for file in listing.files() {
-            if let Some(base) = listing.frame_state(file).matched {
+            let state = listing.frame_state(file);
+            if let Some(base) = state.matched {
                 matched.push((file.clone(), base));
-            } else if !base_of.contains_key(file) && self.folder.read_sidecar(file).is_ok() {
+            } else if !base_of.contains_key(file) && (migrating || !state.inaccessible) {
                 continue;
             }
             files.push(file.clone());
@@ -2127,6 +2135,7 @@ mod tests {
             older_match(&mut state);
             if script == "roll-update-reset" {
                 std::fs::remove_file(state.folder.sidecar("b.dng")).unwrap();
+                std::fs::create_dir(state.folder.sidecar("c.dng")).unwrap();
             } else if script == "roll-update-damaged" {
                 std::fs::write(dir.join("b.dng"), b"broken scan").unwrap();
             } else if script == "roll-update-repeat" {
@@ -2334,6 +2343,75 @@ mod tests {
         }
         assert_eq!(batch.status()["id"], "fifth");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migrating_skips_inaccessible_settings_and_checks_them_if_access_returns() {
+        use crate::pipeline::tests::{a_shot, scan_recording};
+
+        let dir = std::env::temp_dir().join(format!("reversal-roll-access-{}", std::process::id()));
+        for reset in [true, false] {
+            std::fs::create_dir(&dir).unwrap();
+            for file in ["a.dng", "b.dng", "c.dng"] {
+                scan_recording(&dir.join(file), a_shot());
+            }
+            let mut engine = Engine::open(dir.clone(), None).unwrap();
+            let state = &mut engine.state;
+            older_match(state);
+            let folder = state.folder.clone();
+            let blocked = folder.sidecar("c.dng");
+            std::fs::create_dir(&blocked).unwrap();
+            let stale = folder.read_sidecar("a.dng").unwrap().unwrap();
+            state.files().unwrap();
+            let Some(Migration::FilmBase(step)) = state.opening.pending() else {
+                panic!("missing update");
+            };
+            assert_eq!(step.files, ["a.dng", "b.dng"]);
+            let vote = (!reset).then(|| RollVote {
+                readings: step
+                    .files
+                    .iter()
+                    .map(|name| folder.read_roll_base(name, None).unwrap())
+                    .collect(),
+                voters: vec![true, false],
+                request: RollRequest {
+                    migrating: true,
+                    ..Default::default()
+                },
+            });
+            state.change_roll(vote).unwrap();
+            while state.batch.is_running() {
+                std::thread::yield_now();
+            }
+            assert_eq!(state.batch.status()["failed"], 0);
+            assert_eq!(state.batch.status()["total"], 2);
+            assert!(blocked.is_dir());
+            state.files().unwrap();
+            assert!(matches!(state.opening, Opening::Ready));
+            assert_eq!(folder.match_record().unwrap().is_none(), reset);
+            assert_eq!(state.load("a.dng").unwrap().status, 200);
+            assert!(folder.export_frame("b.dng").is_ok());
+            assert!(folder.export_frame("c.dng").is_err());
+
+            // Restored settings with an unchecked match cannot silently enter a conversion.
+            std::fs::remove_dir(&blocked).unwrap();
+            std::fs::write(&blocked, &stale).unwrap();
+            assert_eq!(state.load("c.dng").unwrap().status, 500);
+            assert!(folder.export_frame("c.dng").unwrap_err().contains("Reopen"));
+            assert_eq!(std::fs::read(&blocked).unwrap(), stale);
+            assert_eq!(state.load("a.dng").unwrap().status, 200);
+            let mut reopened = Engine::open(dir.clone(), None).unwrap();
+            reopened.state.files().unwrap();
+            assert!(reopened.state.opening.pending().is_some());
+
+            // Ordinary settings can be retried immediately, without reopening the roll.
+            std::fs::write(&blocked, br#"{"adjust":{"exposure":22}}"#).unwrap();
+            let response = state.load("c.dng").unwrap();
+            assert_eq!(response.status, 200);
+            let frame: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(frame["settings"]["adjust"]["exposure"], 22.0);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

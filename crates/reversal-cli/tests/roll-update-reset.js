@@ -15,3 +15,9 @@ $("roll-update-reset").click();
 await waitFor(() => current && !opening);
 check(!current.settings.roll && !hints().base_rgb && hints().base, "The original sample was lost");
 check(adj().exposure === 17 && adj().crop, "Reset changed Crop or Develop");
+
+// Inaccessible settings outside the update stay local to their frame.
+await open("c.dng");
+check(!current && $("export").disabled && $("note-action").textContent === "Retry", "Opened inaccessible settings");
+await open("b.dng");
+check(current?.file === "b.dng" && !migration && !roll, "Another frame stayed locked");
