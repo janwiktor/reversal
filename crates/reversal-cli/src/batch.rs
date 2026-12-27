@@ -44,6 +44,8 @@ pub struct Progress {
     pub running: bool,
     #[serde(skip)]
     queue: VecDeque<String>,
+    #[serde(skip)]
+    workers_left: usize,
 }
 
 /// Lock, also after a panic elsewhere left the mutex poisoned: a request that failed
@@ -78,6 +80,7 @@ impl Batch {
         F: Fn(&str) -> Result<Done, String> + Send + Sync + 'static,
         T: FnOnce() -> Option<String> + Send + 'static,
     {
+        let workers = workers.max(1).min(files.len());
         {
             let mut progress = lock(&self.0);
             if progress.running {
@@ -88,6 +91,7 @@ impl Batch {
                 total: files.len(),
                 running: !files.is_empty(),
                 queue: files.into(),
+                workers_left: workers,
                 ..Progress::default()
             };
         }
@@ -112,11 +116,12 @@ impl Batch {
         }
     }
 
-    /// Every worker ends here; the one that sees nothing left runs the last step, and only
-    /// then does the batch count as finished.
+    /// An empty queue and no active frames can still leave a worker about to ask for
+    /// its first or next frame. It must exit before a new batch can reuse the queue.
     fn finish_last<T: FnOnce() -> Option<String>>(&self, then: &Mutex<Option<T>>) {
-        let progress = lock(&self.0);
-        if !progress.active.is_empty() || !progress.queue.is_empty() {
+        let mut progress = lock(&self.0);
+        progress.workers_left -= 1;
+        if progress.workers_left != 0 {
             return;
         }
         let Some(then) = lock(then).take() else {
@@ -277,6 +282,23 @@ mod tests {
         assert_eq!(status["done"], 4);
         assert_eq!(status["issues"].as_array().unwrap().len(), 3);
         assert_eq!(status["active"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn an_idle_worker_cannot_cross_into_the_next_batch() {
+        let batch = Batch::default();
+        // One worker got through the whole queue before the other was scheduled.
+        *lock(&batch.0) = Progress {
+            running: true,
+            workers_left: 2,
+            ..Progress::default()
+        };
+        let then = Mutex::new(Some(|| None));
+        batch.finish_last(&then);
+        assert!(batch.start(names(1), 1, |_| Ok(Done::default())).is_err());
+        assert_eq!(batch.next_file(), None);
+        batch.finish_last(&then);
+        assert!(!batch.is_running());
     }
 
     #[test]
