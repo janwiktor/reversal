@@ -42,29 +42,34 @@ jobs:
           convert() {
             sed -e 's#(spec\.md#(Product-Spec#g' \
               -e 's#(conversion-method\.md#(Conversion-Method#g' \
-              -e 's#(research-notes\.md#(Research-Notes#g' \
+              -e 's#(decision-log\.md#(Decision-Log#g' \
               -e 's#(model-7-and-8\.md#(Models-7-and-8-Compared#g' \
+              -e 's#(model-8-and-9\.md#(Models-8-and-9-Compared#g' \
               -e "s#](images/#](${images}#g" "docs/$1" >"wiki/$2.md"
           }
           convert spec.md Product-Spec
           convert conversion-method.md Conversion-Method
-          convert research-notes.md Research-Notes
+          convert decision-log.md Decision-Log
           convert model-7-and-8.md Models-7-and-8-Compared
+          convert model-8-and-9.md Models-8-and-9-Compared
           cat >wiki/Home.md <<'EOF'
           # Reversal
 
-          - [Product Spec](Product-Spec): what Reversal does and why
-          - [Conversion Method](Conversion-Method): how a negative becomes a positive DNG, step by step, with formulas and evidence
-          - [Research Notes](Research-Notes): the working record of every choice, test and source along the way
-          - [Models 7 and 8 Compared](Models-7-and-8-Compared): what changed in the color conversion of 0.9.0, by measurement and by eye
+          > **Working draft.** These documents may change.
 
-          All documentation here is a work in progress. It may not be fully accurate, and it may not be
-          updated at the same pace as the code.
+          - [Product Spec](Product-Spec) describes the app and its controls.
+          - [Conversion Method](Conversion-Method) follows a scan from camera raw to positive DNG.
+          - [Decision Log](Decision-Log) covers the alternatives, tests and reasons behind each choice.
+
+          ## Reports
+
+          - [Models 8 and 9 Compared](Models-8-and-9-Compared) covers shadow color, fine detail and the effect on older rolls.
+          - [Models 7 and 8 Compared](Models-7-and-8-Compared) covers gray curves and color correction across cameras.
 
           For how to install and use it, see the [README](https://github.com/janwiktor/reversal#readme).
           EOF
           cat >wiki/_Footer.md <<'EOF'
-          Work in progress: these docs may not be fully accurate or as current as the code. Generated from [`docs/`](https://github.com/janwiktor/reversal/tree/main/docs). Changes go there, not here.
+          Working drafts may change. The wiki is generated from [`docs/`](https://github.com/janwiktor/reversal/tree/main/docs). Please make edits there.
           EOF
           cd wiki
           git add -A

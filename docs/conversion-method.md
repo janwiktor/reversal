@@ -1,283 +1,148 @@
 # Reversal: Conversion Method
 
+> **Working draft.** This document may change.
+
 *Technical whitepaper · development build after engine 0.10.0 · conversion model 9 · December 2026*
 
-*Author note: this is a working draft that documents current conversion model Reversal uses, and the testing done to validate its performance. As of November 2026, the sample size of scans, film stocks, cameras and light sources used, is very limited. My intention is to expand the scope of tests and publish the dataset alongside the paper as I gain confidence in the method. - Jan*
+Reversal converts a camera scan of a color or black and white negative into a scene-linear positive DNG. The output pixels represent light before the display tone curve. The DNG carries the tone curve in its profiles.
 
-Reversal turns a camera scan of a color or black and white negative into a scene-linear positive
-raw file that edits like an ordinary digital photo. This paper describes each processing step, from
-decoding the scan to the bytes written in the DNG, gives the formulas and constants the engine uses,
-and separates what rests on published film science from what was based on test runs. Where a step
-was chosen over alternatives, the test results are summarized alongside it.
+The [Decision Log](decision-log.md) covers the tests, alternatives and sources. The [Product Spec](spec.md) describes the controls.
 
-See Appendix A for formulas needed to reproduce the conversion.
+## Conversion pipeline
 
-## 1. Approach
+A scan measures the light transmitted by film. Each channel is divided by the reading through clear film, then converted to optical density. For color film, the red and blue densities are mapped to the green scale using curves fitted to each frame. For black and white film, the three densities are combined into one.
 
-A negative scan is not a regular scene. It is three dye layers measured through a backlight, so the camera
-acts as a densitometer. Film records exposure as optical density, which rises in proportion to log
-exposure over most of its range (Hurter & Driffield, 1890; James, 1977). Densities of superimposed
-absorbers add, so the orange base of a color negative is an offset in density that can be subtracted
-per channel (Giorgianni & Madden, 2008; Hunt, 2004). This is exact at a single wavelength; through a
-camera's broad channels, whose passbands the mask's color varies across, it is a close approximation.
-Any per-channel gain, such as a white balance, cancels exactly. In linear RGB the same correction is
-a per-channel division, and tone curves applied to the inverted signal shift the color balance with
-every change. Reversal therefore does its color work in density and writes the result as linear light.
-
-- **Density.** The film base is subtracted per channel, and any white balance applied to the scan cancels with it.
-- **Per-frame gray curves.** Red and blue density are mapped onto green density with curves fitted to the frame's own near-neutral pixels, so grays stay gray at every density.
-- **Linear and high-bit.** 32-bit float inside, 16-bit linear Rec.2020 on export, with 2.3 stops of highlight headroom kept in the file.
-- **Look in the profile.** Exposure and color are written into the pixels. Tone shaping goes into the DNG's profile curves, so it stays adjustable in a raw editor.
-- **Deterministic and non-destructive.** The same input and settings give identical bytes. Source files are unmodified.
+Calculations use 32-bit floating point. The output is stored as 16-bit linear Rec.2020. The source file stays unchanged.
 
 ![Pipeline](images/conversion-method/01-pipeline.svg)
 
-**Figure 1. The pipeline.** The first row reads the scan; the second shapes the result. Shaded boxes
-use values measured on each frame; plain boxes use fixed constants or slider values. Straighten and
-crop run before inversion, mirror and quarter turns after it. Straightening reads each pixel from
-the 4 by 4 scan pixels around the point it comes from, with a Catmull-Rom cubic held within the
-nearest 2 by 2, so fine detail keeps its contrast and a hard edge can't overshoot. The sections
-below refer to these steps by number, counting from Decode as step 1.
+**Figure 1.** Shaded boxes use measurements from the frame. The first row covers decoding, measurement and color correction. The second covers the return to linear light, geometry and output. Straightening and cropping precede inversion. Mirroring and quarter turns follow it.
 
-## 2. How choices were tested
+## Input and measurement
 
-Most choices were made by converting a test set and comparing the result with a finished scan of the
-same frame, made with other software and adjusted by hand. That reference shows one person's
-rendering, not the true colors of the scene, so a score guides a decision rather than proving it.
+### Step 1. Decode the scan
 
-The main test set is 22 color frames from 6 rolls, presenting a variety of conditions, all scanned with a Nikon D5100: 14 frames the
-model was first fitted on, and two harder rolls of 4 frames each (forest and metro scenes). Other
-tests use other sets, which are named where they appear. The wider test set adds 49 color frames
-from 26 other cameras, shared online by their photographers and compared with positives that other
-software made at its standard settings, and four frames of a color chart from two cameras, compared
-with the chart's published colors. Each conversion is rendered to 8-bit sRGB
-with a fixed preview curve, aligned to its reference, and both are converted to CIELAB (D65). Only
-pixels shown between L\* 12 and 92, on film denser than 0.03 above the base, count in.
+LibRaw reads camera raw files and DNGs into 16-bit linear camera RGB with gamma 1. The engine requests AHD interpolation for Bayer sensors and one pass of the Markesteijn method for X-Trans. It applies no camera color matrix, automatic brightness adjustment or final white balance.
 
-| Score | How it is computed | Scale and extremes |
-| --- | --- | --- |
-| **Color error** | Distance between conversion and reference in the a\*b\* plane, averaged over a frame's pixels, then over frames. Lightness is left out. | 0 means every pixel has the reference's color. No upper limit: two saturated opposite colors differ by over 100. For scale, a full CIELAB difference (ΔE\*ab, lightness included) of about 2.3 is just noticeable side by side (Mahy et al., 1994). The shipped method scores 7.55. |
-| **Brightness error** | Root mean square of the L\* difference. | L\* runs from 0 (black) to 100 (white). 0 means identical lightness everywhere; 100 would be black against white. Shipped: 8.67. |
-| **Neutral cast** | Over pixels the reference shows as near-neutral (chroma below 7, L\* above 18): the length of the average a\*b\* difference. Frames with 100 or fewer such pixels are left out. | 0 means grays carry no tint on average, relative to the reference. Random errors that cancel out don't count, only a shared tint does. Shipped: 3.82. |
-| **Hue drift** | Angle between the hue of the conversion and of the reference, in the a\*b\* plane, over pixels of one hue family (blues, greens or warm tones). | 0° is the same hue, 180° the opposite hue. |
-| **Chroma ratio** | Mean chroma of the conversion divided by that of the reference. | 1 means equally saturated on average; above 1 is more saturated. |
-| **Frames better / worse** | How many of the 22 frames an alternative improves or worsens, by color error. | Counts out of 22. |
+On these sensors each site records one color. To estimate the other two, a process called **demosaicing**, the decoder uses detail in neighboring channels. Reversal temporarily brings the three channels to similar levels at the film base.
 
-Some results are in density, the base-10 log of how much light the film blocks. A density
-difference of 0.3 halves the light, one stop. In the positive, a density error in the exposure
-anchor (step 7) of 0.1 moves the picture by about half a stop.
-
-Comparisons of one test are made under the same conditions. Absolute values differ between tests
-that ran with different film base detection or measured area: on the full main test set the shipped
-method scores color error 7.55 in one test and 8.10 in another. Each result below is given with its own baseline; compare numbers within one
-comparison, not across comparisons.
-
-## 3. Input and measurement
-
-### Step 1: Decode
-
-LibRaw (LibRaw LLC, n.d.) reads camera raw and DNG files (NEF, CR2, CR3, ARW, RAF, RW2, ORF, PEF and
-others) into linear camera RGB at 16 bits, with AHD demosaicing and gamma 1. An X-Trans sensor's
-mosaic is demosaiced with one pass of the Markesteijn method. Nothing that renders
-color is applied: no camera matrix, no automatic brightness and no white balance. The
-camera's color profile describes scenes, not dye layers, so it is not used. The decoder's scaling
-is fixed, so every frame of a roll is decoded to the same levels and frames stay comparable. Each
-frame's shutter time, ISO and aperture are read too, for sharing a film base across a roll. The
-file's date and focal length are read with them, and the five are written to the DNG's EXIF,
-each where the file records it.
-
-**Level channels for the demosaic.** Both methods take detail in one channel as a guide to the
-others, which holds when the channels record a neutral at about the same level. The orange mask
-leaves them far apart: across the test scans, clear film needs gains of 0.6 to 2.2 on red and 1.0 to
-3.3 on blue to match green. So the film base is found first (step 2) on the mosaic itself, averaged
-over blocks of 4 by 4 pixels, or 6 by 6 for X-Trans, where no channel needs interpolating. The channels
-are multiplied by
+First, the values for each channel are averaged within 4 × 4 blocks of the Bayer mosaic or 6 × 6 blocks of the X-Trans mosaic. Automatic detection from step 2 runs on this small image. For a base reading `T_base`, the requested channel gains are
 
 ```math
-k_c = \frac{T_{\text{base},G}}{T_{\text{base},c}}, \qquad \tfrac{1}{4} \le k_c \le 4
+k_c = \operatorname{clamp}\!\left(\frac{T_{\text{base},G}}{T_{\text{base},c}},\ \tfrac{1}{4},\ 4\right)
 ```
 
-all scaled so that the largest is 1, then demosaiced, and divided by the same gains. So the steps
-below don't change, and a base misread here can cost fine detail but doesn't shift the colors. A file
-without a Bayer or X-Trans mosaic, such as a linear DNG, is left alone.
+The gains are scaled together so that the largest is 1. After interpolation, Reversal divides by the multipliers LibRaw actually applied, which can differ from the requested values on some multiple exposures. The original channel scale is restored subject to 16-bit rounding and clipping at sensor white. Samples above white can affect their neighbors in channels that clip only after interpolation. Inputs without a Bayer or X-Trans mosaic skip this balance.
 
-Levels come out as they went in, but for two limits. The decoder works in 16-bit whole numbers, so a
-channel that was scaled down is stored more coarsely: in steps of up to 4.4 of 65535 on the test
-scans, about one step of a 14-bit sensor, and of 16 at the limits above. And a sensor can read a little
-above its white, by up to 3.4% on these scans. Such a sample is cut to white before the demosaic in the
-channel with the largest gain, but only after it in the others, so there it can brighten the pixels
-beside it. This is light that no film held back, clipped either way.
+The preliminary reading is always automatic. The base used for inversion is measured separately on the decoded scan and can come from a custom sample or a roll match.
 
-- **Against a known truth:** each scan's own mosaic, averaged over blocks, gives a small picture that no demosaic has touched. Put back on the mosaic and decoded, its error in color falls by 26% (median of 94 color Bayer scans) and 56% (18 X-Trans), with no scan worse. Its error in brightness falls by 19% and 42%, with 4 Bayer scans worse, by 3 to 11%.
-- **On the scans themselves:** color noise and detail at the scale of a few pixels fall by 9% and 36%, with no scan worse. Color error against the references stays level, 5.29 and 5.34 on one camera's frames, 8.00 and 8.02 on the wider test set.
-- **Gains that are off,** tested on 12 scans: up to 25% off they do almost as well as exact ones, and 60% off still better than none on most scans. The wrong way round, they raise the error in color by 57% on Bayer and 120% on X-Trans, so the limit of 4 is a backstop and doesn't catch every misreading.
+### Step 2. Measure the frame
 
-The camera's own channel sensitivities therefore define density here. Film work otherwise measures
-density through standardized spectral responses, such as Status M (International Organization for
-Standardization, 2009) or printing density (Society of Motion Picture and Television Engineers,
-1999); Plutino (2024) reviews the color encodings used in film digitization. Matching one of those
-responses would need a transform for each camera, which Reversal does not attempt.
-
-### Step 2: Measure
-
-Measurement runs on the scan downsampled by 4 in each direction. Pixels at or above 0.9 of full scale
-in any channel are light through holes or gaps, and are left out. These values are measured before
-any pixel is converted.
+The analysis image averages 4 × 4 blocks of the decoded scan. Measurements use the straightened view. The output crop and the area used for analysis are independent.
 
 ![What the analysis looks at](images/conversion-method/02-scan-areas.svg)
 
-**Figure 2. What the analysis looks at.** The film base comes from the film edge or a strip between
-frames. The scene is measured in a centered share of the scan. Dense areas connected to the scan's
-edge are treated as film frame or holders used in scanning, and left out. An area the user draws is
-measured exactly as drawn.
+**Figure 2.** The film edge or the space between frames supplies the base. The centered rectangle marks the area used to estimate film type, gray curves, exposure and black point.
 
-| Value | How it is measured |
-| --- | --- |
-| Film base | The scan is split into small cells. Cells whose levels vary by less than 5% and lie within 7% of the brightest even cells count as clear film, and the base is the median of the largest rectangle of them. Rectangles at the film's edges are tried first, then a strip across the scan. Base detection skips cells near clipped light. Light through sprocket holes that the scan didn't clip is brighter than film and as even: when the brightest patches are too short for a film edge, stand 0.1 in density clear of the rest and have even film around them, the search goes on below them. On grainy film, where no cell is even pixel by pixel, a patch counts as even when its grain averages out over it. Nothing on film is thinner than its base, so no channel of the base may be more than 0.05 in density darker than the 99th percentile of light in the measured area, holder and light near clipping left out; a base below that was a patch of picture or falloff at the scan's edge, and is raised to it and reported as no clear film. A base found around unclipped holes is left as found. When nothing looks like clear film, the app says so and asks users to draw the area manually or match from other frames in the roll. Roll analysis divides each selected frame's base by its capture exposure, shutter time × ISO / f-number² (aperture only when every frame records one, since manual lenses record none), takes the median, and gives each frame that median at its own exposure. When frames with clear film set the base, a frame whose own base is over 6% off its share in any channel is flagged. When no selected frame shows clear film, the roll's base is no darker, in any channel, than the thinnest film across them: the brightest of the frames' 99th percentiles above, each divided by its frame's capture exposure. |
-| Measured area | The centered 85% of each side, adjustable, or an area the user draws. Holder pixels are left out (below). |
-| Film type | Color or black and white, from how the three densities rise together (section 5). |
-| Gray curves, exposure anchor and black point | Fitted to the measured area (steps 4 and 7). |
+#### Film base
 
-**Film base.** Taking the largest even patch, rather than the median of the brightest 3% of pixels,
-keeps holes, edge markings and picture detail out of the reading. On 25 frames the brightest-pixel
-method drew its sample through holes and markings, and landed on picture content when no film edge
-showed. On the main test set it costs nothing in score: color error 7.55 against 7.63, brightness
-error 8.67 against 8.69, measured with slightly different scripts. The patch method reported no
-clear film on 5 of the 25 frames: 4 of them barely showed a film edge and 1 was a real miss.
+The film base is the clear, unexposed part of the developed negative. Its linear RGB reading includes the tint of the film and the scanning light.
 
-**Floor under the base.** The floor changes no base on the main test set. On 63 raws shared online it
-raised bases read on picture or on edge falloff, at 0.26–0.77 of the picture's thinnest light, and
-took mean ΔE against reference positives converted at standard settings from 20.6 to 19.3, with 5 frames better and 1
-worse. On frames cropped to picture only, as a tight holder shows them, it took median ΔE against
-the base from the whole scan from 8.2 to 5.9, and the worst from 45.5 to 15.6. A higher percentile
-or no margin raised bases read right, by light through gaps or by clear film's grain.
+- **Detect.** The base is the median RGB of a patch of clear film, found automatically.
+- **Custom.** A drawn sample supplies the median of each channel inside the rectangle.
+- **Roll.** A match supplies a reading for each frame at its capture exposure. Gray curves and exposure remain specific to each frame.
 
-**Roll base.** Divided by capture exposure, the bases of six rolls shot at different exposures
-spread 0.2–16% instead of 15–133%, and those of a roll shared online, shot from 1/50 to 1/30 s, 7.4%
-instead of 71%. Rolls shot at one exposure don't change. On that online roll the median at one level
-had made three conversions worse by 1.3–3.5 ΔE against reference positives; at each frame's
-exposure all six score within 0.4 of their own base. On 53 frames of 11 rolls cropped to picture
-only, the roll's base left 3 frames more than 0.1 off in green, against 10 alone, and the worst 0.22
-off against 0.38. As the roll's floor, the 99.9th percentile raised one roll by 0.47.
+#### Automatic base detection
 
-**Measured area.** The whole scan was rejected because the holder's black edge set the white point.
-Centered areas from 95% down to 70% of each side took color error from 7.83 to 7.47. At 95% the area
-takes in holders and brightness error is 11.09; at 80% it is 8.48 and at 85% 8.69. 85% is the
-default because it has the lowest neutral cast, 3.77, and keeps clear of holders on framed scans. One identified edge case: uncropped square film frames scanned with most common 2:3 camera sensors require manual area selection due to frame proportions.
+The search divides the analysis image into square cells, about 150 along the long side and at least two pixels across. Cells touching clipped light or its surrounding margin (0.5% of the long side) are excluded. A pixel counts as clipped at 90% of full scale in any channel.
 
-**Holder.** On scans of square frames inside a 3:2 sensor, an area wide enough to hold the frame also
-holds part of the holder, which reads near black and takes the white point. The engine marks cells
-of 4×4 analysis pixels whose median green density is more than 1.2 above the base, keeps those
-connected to the scan's edge, and grows them by one cell plus 1.3% of the scan's long side. Picture
-can be that dense too, which is why only cells connected to the edge count; if they reach the
-central 50% of each side, they are taken for picture and nothing is masked. On 12 frames from a Fujifilm camera,
-the mask brought the exposure anchor to within a mean of 0.05 density (worst 0.13) of the anchor
-measured on a tight 55% area, from a mean of 0.45 (worst 1.02): from about two stops off to a
-quarter stop. A limit of 1.0 took real picture on 2 frames; 1.6 left the anchor 0.22 off on 1. Without a margin,
-the holder's soft edge misled the gray fit on 2 frames. On the main test set the mask changes no
-score.
+For each cell, brightness is the mean of the three channel medians. Among even cells, the search keeps those at least 93% as bright as the 98th percentile. It looks for the largest rectangle in the outer 15% of each side first. If that fails, it checks the whole scan for a strip spanning at least half the width or height.
 
-## 4. The density model for color negatives
+| Pass | Evenness in each channel | Minimum length along an edge |
+| --- | --- | --- |
+| 1 | The difference between the 90th and 10th percentiles is below 5% of the median | 8% of the side |
+| 2 | The means of the four quarters of the cell span less than 5% of the median | 25% |
+| 3 | The same range can extend to six times the estimated noise in a quarter mean | 25% |
 
-### Step 3: Density above the film base
+The first pass also checks for light through sprocket holes. If the brightest patches are too short, the search repeats at least 0.1 density below them. The lower level is accepted only if the film beside those patches confirms it.
 
-For each channel, density is the negative log of the signal relative to the film base:
+The search stops at the first qualifying rectangle. The grain test in pass 3 requires cells at least four pixels across. It can bridge a single uneven cell between two qualifying cells at the same brightness level. The patch must be at least two cells thick. If no rectangle qualifies, the first available patch supplies an estimate. If there is no patch, the estimate uses the medians of the whole analysis image.
+
+With at least 1,000 picture pixels outside the holder and the margin around clipped light, a second check compares the base with the 99th percentile of light in each channel. If any channel reads more than 0.05 density darker, the reading in each channel is raised to at least its own percentile and marked as an estimate. A base confirmed around sprocket holes skips this check.
+
+#### Roll matching
+
+Each checked reference frame contributes its local base divided by its capture exposure, calculated as shutter time × ISO / f-number². If any target lacks aperture data, the aperture term is omitted for all. If any target lacks shutter time or ISO, all exposure factors are 1.
+
+The channel medians of the normalized readings give the shared base. When all checked readings are estimates, each channel is raised to at least the highest available normalized 99th percentile from those frames. The shared value is multiplied by each target's exposure factor. With clear film among the references, a difference above 6% in any channel from a frame's expected reading is flagged.
+
+#### Picture area and film type
+
+By default, the measured area spans the central 85% of each side. The holder mask starts with cells of 4 × 4 analysis pixels whose median green density exceeds 1.2. Only dense cells connected to an edge of the scan are retained. The mask grows by one cell plus 1.3% of the scan's long side. If the dense region reaches the central half of the scan, the mask is discarded. Drawing the area by hand also disables the holder mask. In either mode, pixels at or above 90% of full scale in any channel are excluded from scene analysis.
+
+Film type is estimated from complete 4 × 4 cells in that area. The mean light in each cell is converted to density as in step 3. Cells are grouped by green density in 60 intervals of 0.05 from −1 up to, but excluding, 2. A bin needs at least 40 cells. With fewer than six populated bins the result is color.
+
+Straight lines connect the median red and blue readings of successive bins at their median green densities. Within that range, black and white film must meet both conditions.
+
+1. The 90th percentile of the distance from the lines in the red–blue plane is below 0.02 density.
+2. The least-squares slope of red against green through the origin, fitted to the bin medians, differs from 1 by less than 0.05.
+
+Otherwise the frame is treated as color. A manual film type overrides detection.
+
+## From negative to positive
+
+### Step 3. Calculate density above the base
+
+For each channel, `T` is the linear camera signal and `T_base` is the film base reading. A floor on the ratio keeps the logarithm defined at zero.
 
 ```math
-D_c = -\log_{10}\left(T_c \,/\, T_{\text{base},c}\right)
+D_c = -\log_{10}\left(\max\left(T_c / T_{\text{base},c},10^{-6}\right)\right)
 ```
 
-At clear film every channel reads 0, which removes the orange mask in one operation. The reference
-is the film's minimum density, base plus fog, from which sensitometry counts density (James, 1977).
-Because the base is divided out per channel, any white balance applied before this step cancels too.
+At the film base every channel reads zero density. The ratio compensates for the orange mask and cancels any linear gain common to the signal and the base in that channel. A density of 0.3 corresponds to about half the transmitted light.
 
 ![Density above base](images/conversion-method/03-density-above-base.svg)
 
-**Figure 3. Why the orange mask disappears.** Left: linear camera signals for the film base and for
-one scene pixel, with the base strongly orange. Right: after dividing by the base and taking the log,
-the base reads 0 in every channel and the pixel's three densities are directly comparable. Values
-are illustrative.
+**Figure 3. Density above the base.** The left plot shows illustrative camera signals through orange film base and through one scene pixel. In the right plot the base reads zero in every channel after normalization and conversion to density.
 
-### Step 4: Gray curves
+#### Black and white
 
-The three dye layers have different contrast, and the difference changes with density. A black and
-white point per channel cannot keep neutrals neutral across the range. Instead, red and blue density
-are each described as a function of green density, with a curve through the film base. Inverting
-that curve turns a red or blue density into its *equivalent density*: the green density of a neutral
-with that red or blue density. A neutral then has the same equivalent density in all three channels
-by construction.
-
-That the layers differ is documented: manufacturers publish a characteristic curve for each layer of
-a stock (e.g., Eastman Kodak Company, 2026), and colored couplers add a density-dependent mask on top
-(Hanson, 1950; Hunt, 2004). Estimating gray balance as a function of density from the scene itself,
-without a reference, is described in photofinishing patents assigned to Fuji Photo Film. Yamana
-(1995) balances each frame on its own measured densities. Terashita (2000a, 2000b) sorts pixels by
-green density, keeps those near the running average of red and blue at each green density, and
-accumulates them over many frames of the same film type. Reversal follows that structure: red and
-blue are measured against green, near-neutral pixels are selected in bands of green density, and each
-frame's fit is pulled lightly toward an average across cameras. The curve's form and the fitting
-procedure are Reversal's own.
+Silver blocks the three colors about equally. Each channel contributes to a single density in proportion to the light transmitted through the base.
 
 ```math
-D_c(g) = \text{bend}_c \cdot g^2 + \text{slope}_c \cdot g + \text{step}_c \left(1 - e^{-g/0.05}\right) \qquad 0 \le g \le \text{top}
+E = \sum_c w_c D_c, \qquad w_c = \frac{T_{\text{base},c}}{\sum_k T_{\text{base},k}}
 ```
 
-Above `top`, the curve continues as a straight line close to its tangent (Appendix A). The fit
-starts from the average of the curves fitted to 71 frames from 27 cameras, toward which every
-frame's fit is also pulled:
+This density goes directly to step 6. The positive has three equal channels. The exposure anchor uses the silver density with its own offset, the black point is zero and only Exposure changes the pixels. The profile handles tone adjustments.
+
+### Step 4. Fit the color gray curves
+
+Each dye layer responds differently to exposure. For a neutral subject at green density `g`, a **gray curve** gives the expected red or blue density. Inverting each curve gives the green density that would produce the measured value in that channel. These are the *equivalent densities* `E_r` and `E_b`. Green keeps its own density, `E_g = D_g`. A neutral on the curves has three equal equivalent densities.
+
+```math
+D_c(g) = \text{bend}_c \cdot g^2 + \text{slope}_c \cdot g + \text{step}_c \left(1 - e^{-\min(g,0.4)/0.05}\right) \qquad 0 \le g \le \text{top}
+```
+
+The initial fit uses the following coefficients with zero step. Beyond `top` each curve continues as a straight line. [Appendix A](#appendix-a-formulas) gives the inverse and the limits on the fit.
 
 | Channel | bend | slope |
 | --- | --- | --- |
 | Red | −0.0520 | 0.8481 |
 | Blue | +0.1701 | 0.9823 |
 
-The fit uses pixels with green density above 0.15, sorted into 18 bins between 0.15 and 1.7, from
-0.05 to 0.25 wide. It runs
-five times, keeping pixels whose red and blue lie within a band around the current curves that
-narrows from ±0.15 to ±0.04 density. Each pass fits the median of each bin holding at least 40 such
-pixels, with every bin counting equally and a weak penalty on moving away from the average curves.
-`top` is the 97th percentile of green density among the final near-neutral pixels.
+The fit uses pixels above green density 0.15 and groups them into 18 bins up to 1.7. Each pass keeps pixels whose red and blue densities both lie near the current curves. The band narrows over five passes from ±0.15 through ±0.10, ±0.07 and ±0.05 to ±0.04. Each bin with at least 40 qualifying pixels contributes one median per channel, with equal weight across bins. A small penalty pulls the fit toward the starting curves.
 
-The step covers what one bend through the base can't. On some films, red density starts later than
-green's right beside the base and blue's starts earlier, so neutral shadows there have less red
-density and more blue than the curve allows, and come out cyan or blue. The step moves the curve to
-one side within about 0.15 of the base and leaves its shape above. The last two of the five passes
-fit it together with bend and slope, with a stronger pull toward no step. It goes one way per layer,
-red down and blue up, by at most 0.04. The curve must also rise from the base with a slope of at
-least 0.2, which keeps it invertible and keeps grain in the deepest shadows from turning into color
-noise. The starting curves have no step. Of 112 test frames, 38 get none and 49 get one of 0.02 or
-more in at least one layer.
+The last two passes also fit a smooth step near the base. The step can lower the red curve or raise the blue curve by up to 0.04 density. It reaches 95% of its size by green density 0.15. The slope at the base must remain at least 0.2. The fit normally sets `top` at the 97th percentile of green density among the final near-neutral pixels.
 
 ![Gray curves](images/conversion-method/04-gray-curves.svg)
 
 **Figure 4. Gray curves.** For a neutral, red density grows more slowly than green. Blue follows
 green near the base and grows faster with density. The dashed line is green against itself.
-Plotted are the starting curves, which have no step, with an illustrative `top` of 1.0; each frame's own fit moves them.
+Plotted are the starting curves, which have no step, with an illustrative `top` of 1.0.
 
-**Tested against the alternatives** (main test set, color error unless stated):
+### Step 5. Correct crosstalk
 
-- **Black and white point per channel:** 10.3 against 7.7 for gray curves on the 14 original frames, and 11.2–18.1 and 13.9–16.0 against 8.0 on the two harder rolls. Brightness error fell from 19.8 to 8.8 on the original frames. The ranges run from a hand-set area to the shipped area.
-- **Mean of the three densities, or a mean weighted by the light each channel gets through the base, as the axis instead of green:** 7.62–7.71 against 7.55, neutral cast 3.92–4.00 against 3.82, with 8–10 frames worse and 3–7 better. Green was also the least noisy axis in almost every density bin, so a steadier fit had little to gain.
-- **Curve anchored on the highlights instead of through the base:** 16–18 against about 8, because blue skies are not neutral. A free offset from the base was worse on every group of frames.
-- **Two bends, or a free-form curve:** 8.81 and 8.90 against 8.26 for one bend.
-- **A fixed search band, with bins weighted by their pixel count, instead of a narrowing band with equal bins:** 14.9 against 9.4 on the forest roll.
-- **Pull toward the average:** the light pull scores 8.10, against 8.26 with no pull and 9.18 with a fixed 50% blend. With the current base detection, double the pull scores 7.64 against 7.55, and a pull set per frame from how much gray evidence it holds 7.73 on rolls held out of choosing it.
-- **One curve per roll instead of per frame:** 8.8–12.5 against about 8.
-- **Leaving foliage or sky hues out of the search:** 7.57–7.97 against 7.55, and foliage turned teal on two forest frames. With a guard that keeps foliage when it is over 15% of a pass's candidate pixels, 7.38 with 11 frames better and 3 worse, but nearby settings gave 7.33–7.55 and one frame carried almost 40% of the gain; not adopted.
-- **Starting curves from more cameras:** until model 8 the starting curves were the average of the D5100 rolls: bend −0.2008 and slope 0.9564 for red, +0.1883 and 0.8340 for blue. Across the wider test set the fitted curves put a neutral's blue density at 1.19 where green is 1, against 1.02 for that start, and much the same for every camera maker. With the average of both sets as the start, color error fell from 7.30 to 6.79 on the main test set and from 10.23 to 9.53 on the wider one, with the crosstalk correction unchanged. Starting curves averaged from the wider set alone improved the main test set as much, though that set had no part in them. Frames with little neutral content lean on the start most: two frames dominated by foliage scored worse by about 3.
-- **A step beside the base,** new in model 9: color error on the wider test set fell from 8.44 to 8.00, with 13 of 49 frames better by more than 0.5 and 4 worse, and stayed level on 23 D5100 frames, the main test set and one more (5.24 and 5.29). One roll of Ektar 100 gains most, from 13.03 to 10.92, and the other 43 frames go from 7.81 to 7.59. By eye, on the 60 frames that visibly changed, 27 were preferred with the step, 4 without, and 29 showed no preference. They were judged before the minimum slope below was added, which visibly moves 8 frames, all toward model 8.
-- **The step's limits:** free to go either way, it made 18 of 23 D5100 frames worse, and their color error rose from 5.34 to 6.34 (measured in drawn areas). Fitted from the first pass on, it led the search away from gray on a scan made with light filtered against the orange mask, from 11.4 to 18.6. Without the minimum slope the wider set scores 7.87, but on 7 of 131 frames the red curve fell below 0 beside the base, and the deepest shadows broke into speckles.
-
-The search band and the exposure anchor's mix (step 7) were chosen after seeing the two harder
-rolls, so their scores there are optimistic.
-
-### Step 5: Crosstalk
-
-The camera's channel sensitivities overlap the dyes, so each dye layer also registers in the
-neighboring channels. A telecine design shifts the scanner's red sensitivity toward the cyan dye's
-absorption peak to reduce this crosstalk (Moore et al., 1991). A camera's sensitivities are fixed, so
-Reversal corrects afterward, with a fixed linear correction on the red–green and blue–green
-differences of equivalent density:
+The camera channels overlap in their response to the film dyes. A fixed linear correction acts on the differences between equivalent densities.
 
 ```math
 x = E_r - E_g, \qquad y = E_b - E_g
@@ -289,98 +154,32 @@ x = E_r - E_g, \qquad y = E_b - E_g
 | E<sub>b</sub> − E<sub>g</sub> | −0.0064 | 1.6991 |
 | Shift of E<sub>g</sub> | +0.1645 | −0.1247 |
 
-Neutrals have zero differences and pass through unchanged. The correction has the form of classical
-masking in color reproduction, which corrects the dyes' unwanted absorptions with a linear combination
-of densities (Evans et al., 1953; Hanson & Brewer, 1954, 1955; Hunt, 2004; Yule, 1967); here it
-corrects the overlap between sensor and dyes as well. The values were fitted to the main and wider
-test sets together, not derived. Until model 8 they were fitted to the main test set alone, one
-camera and one light source: 1.1532 and 0.3195, 0.0973 and 1.3271, −0.0460 and −0.1033.
+Each row gives the coefficients of a weighted sum of `x` and `y`. The third row shifts green. The first and second rows give red and blue relative to that corrected green. Neutral pixels have zero differences and pass through unchanged. The resulting densities are denoted by `E′`.
 
-**Tested:** the earlier correction cut hue drift on blues from 18–21° to 7–12°, and on warm tones from 5–10°
-to 2–7°, but greens drift 7–10° further. A forward model of the scan, built from measured camera
-sensitivities (Jiang et al., 2013), dye curves read from published data (Eastman Kodak Company, 2026)
-and estimated spectra of the light, predicted a correction in the same direction (cosine similarity
-0.86, where 1 is the same direction and 0 unrelated) but about 2.9 times as strong. With saturation
-set so every variant had the same overall chroma, it scored color error 7.88 with the best estimate
-of the light, against 7.55 for the fitted correction and 7.76 for none. Only for a narrowband RGB
-light, which these scans didn't use, did it score better (7.45), so the model's dependence on the light
-is not supported by these scans. Its prediction also varies widely between cameras: the term that
-corrects blue for green is −0.88 for the D5100 and ranges from −0.41 to −2.40 across the 28 cameras of
-the sensitivity database, so a correction fitted to one camera may not suit others.
+### Step 6. Expand the shadows
 
-**Tested across cameras** (wider test set; cast-free color error is color error with each frame's
-average color difference removed, so a cast doesn't count):
-
-- **The earlier correction, on cameras it wasn't fitted to:** cast-free color error 6.90 against 7.06 with no correction, so it carried over.
-- **One correction refitted on all cameras, each camera scored while left out of the fit:** 6.53 against 6.90, better on 20 of the 27 cameras, the D5100 among them, and worse on 7. As each camera was left out, every value stayed within a standard deviation of 0.04, and leaving out every D5100 frame moved none by more than 0.05.
-- **A correction per camera:** 5.88 on the frames each was fitted to, with one to five frames for most cameras and seven values to fit, so the gain over 6.53 is mostly the fit following its own frames. Not adopted.
-- **Mapping each camera's signals onto the D5100's with the color matrices in the raw files, before converting:** 6.92 against 6.90, and corrections fitted per camera spread as widely afterward as before. Those matrices describe how a sensor sees daylight scenes, not three dyes against a backlight. Not adopted.
-- **Color chart:** a correction fitted to the four chart frames alone also improved both sets of photographs, and one fitted to the photographs alone improved the chart frames, from a color difference of 12.9 to 11.5.
-- **Model 8's correction,** fitted to the photographs and the chart frames together with the saturation gain, after the new starting curves of step 4: with the starting curves, color error fell from 7.30 to 6.58 on the main test set and from 10.23 to 9.16 on the wider one, against the references. Hue drift of greens fell from 17.1° to 12.1° and from 30.3° to 25.5°. Of 71 frames, 43 improved by more than 0.5 and 8 got worse by as much. Judged by eye on 105 frames, 78 were preferred with the new values, 6 with the old and 21 showed no preference.
-
-The camera dependence the forward model predicts did not show in these scans. Seven frames were
-left out of the fits, because their film base is misread or their film lacks the usual orange mask; two of
-them, scanned through window mounts, got visibly worse with the new starting curves.
-
-### Steps 6 and 7: Toe, exposure and film gamma
-
-A small toe, shared by all channels, expands densities near the base. Exposure and film gamma then
-turn density back into scene-linear light:
+The **toe** is the part of the film response near the base where contrast falls. The same function expands shadow differences in all channels. For color the input `u` is a corrected density `E′`. For black and white it is the silver density.
 
 ```math
-E' = E - 0.3\, e^{-\max(E,\,-0.3)/0.35}
+\operatorname{toe}(u) = u - 0.3\, e^{-\max(u,\,-0.3)/0.35}
 ```
+
+At zero density the function subtracts 0.3 density, about 1.4 stops. Below −0.3 the amount subtracted stays constant.
+
+### Step 7. Set exposure and return to linear light
+
+The exposure anchor `A` is halfway between the 99th percentile and the scene mean of the corrected green density before the toe, plus 0.0777. The mean excludes pixels whose original green density `D_g` is at or below 0.03. Black and white uses silver density for both statistics and for that cutoff, with an offset of 0.1027.
+
+For each channel, the output `L_c` depends on the film gamma `γ`, the black point `k` and the slider offset `o_c` in stops.
 
 ```math
-L_c = \frac{f_k\left(10^{\,(E'_c - A)/\gamma}\right)}{1 - k}\; 2^{\,o_c}, \qquad \gamma = 0.7, \qquad
-f_k(l) = \begin{cases} l - k & l \ge 2k \\ l^2 / 4k & l < 2k \end{cases}
+L_c = \frac{f_k\left(10^{\,(\operatorname{toe}(u_c) - A)/\gamma}\right)}{1 - k}\; 2^{\,o_c}, \qquad \gamma = 0.7, \qquad
+f_k(l) = \begin{cases} l - k & l \ge 2k \\ l^2 / (4k) & l < 2k \end{cases}
 ```
 
-`A` is the exposure anchor, `k` the frame's black point and `o` the slider offsets in stops. *Frame
-white* is L = 1, where E′ = A with the sliders at 0. Below E = −0.3 the toe is constant. One density unit corresponds to
-1 / (0.7 × log<sub>10</sub>2) ≈ 4.75 stops of scene exposure. At the base the toe lowers values by
-0.3 density, about 1.4 stops, and spreads neighboring shadow values 1.86 times further apart; its
-effect fades to a factor of 1.12 at a density of 0.7.
+With the sliders at zero, *frame white* is `L = 1` where the density after the toe equals the anchor. One density unit after the toe corresponds to about 4.75 stops of scene exposure.
 
-The anchor is the mean of the 99th percentile and the average of the green equivalent density after
-crosstalk and before the toe, plus 0.0777 for color and 0.1027 for black and white. The average leaves out bare film (less than 0.03 above
-base). In a test on the three groups of the main test set (the 14 original frames and each harder
-roll), this mix gave brightness error 9.6–15.9 across the groups, against 11.3–17.8 for the highlights
-alone and 9.0–23.1 for the average alone; in that test, the best anchor chosen per frame with
-hindsight reached about 8.
-The mix was kept for its better worst case. A center-weighted average was within about 1 of the plain
-average and was dropped.
-
-**Black point.** The film base is black only for a frame with deep shadows. A frame whose darkest
-content sits well above the base would otherwise never reach black, and looks flat and desaturated.
-So a color frame sets its own black point: `k` is half the light of the frame's darkest picture,
-taken at the 0.5th percentile of green equivalent density over the measured area, bare film left
-out, and it is subtracted from every channel alike, in linear light. Below the darkest picture's
-light, 2k, a parabola takes over that meets the subtraction with the same slope and reaches 0 only
-with no light. Anything darker, such as bare film beside the picture, rolls off toward black
-instead of clipping to it, so the Blacks slider can still lift it; in the picture this touches only
-its darkest half percent. Dividing by 1 − k keeps frame white where it is, and the
-sliders' gains apply after the subtraction, so they don't move black. On the main test set, with
-the anchor's offset and the saturation gain set again for it, color error fell from 7.60 to 7.34
-and brightness error from 8.78 to 8.52, and under the Neutral curve from 7.21 to 7.00 and
-from 8.84 to 8.38. Color improved on 19 of the 22 frames. The conversions' 1st percentile of L\*
-sat 4.5 above the references', from 10.7; rolling off what lies darker instead of clipping it, from
-model 7, kept both errors level and raised that to 4.8. Subtracting three quarters or all of the darkest light scored better in color and
-worse in brightness, and percentiles from 0.1 to 2 scored alike. A film gamma set per frame from the
-frame's density range, and a lower gamma for every frame, both scored worse. The share, the offset
-and the gain were chosen on the same frames they are scored on.
-
-Toe and gamma have a long record. The toe is the low-exposure region of the characteristic curve, where
-contrast falls below its mid-scale value (Hurter & Driffield, 1890; James, 1977); a film patent
-specifies toe contrast as a ratio to mid-scale contrast (Brewer et al., 1998). Dividing density by the film's
-gamma and taking the antilog is the same form as the Cineon log-to-linear conversion, which uses a
-conventional negative gamma of 0.6 (Kennel, 1995; Kennel & Snider, 1993); density-based encodings of
-negative scans are still standardized for motion picture work (Society of Motion Picture and
-Television Engineers, 2020). Patents on digital photofinishing likewise split the conversion into
-separate digital steps, such as printing density, an underexposure gamma correction and scene
-balance (Buhr et al., 2001), or inversion, black and white points and a midtone contrast curve
-(Lin et al., 2001; Lin & Tretter, 1998). Reversal's γ of 0.7, the exponential toe and its constants
-were chosen on the 14 original test frames, and lowered brightness error on all three groups.
+For color, `k` is half the linear light at the 0.5th percentile of corrected green density, excluding bare film. The same black point is subtracted from all channels. Below twice that black point, a parabola meets the subtraction with the same slope and rolls off to zero. Dividing by `1 − k` preserves frame white. Exposure, Temperature and Tint apply their channel gains after this operation.
 
 ![Toe and exposure](images/conversion-method/05-toe-exposure.svg)
 
@@ -389,175 +188,82 @@ density, with the anchor set to an illustrative 1.0. The dashed line is the mode
 Exposure, Temperature and Tint move the line up or down per channel, in stops, without changing its
 slope. The figure leaves out the black point, which bends the low end of the line down to black.
 
-### Step 8: Saturation gain and slider adjustments
+### Step 8. Adjust saturation
 
-Saturation is linear, around Rec.2020 luminance with weights 0.2627, 0.6780 and 0.0593
-(International Telecommunication Union, 2015). A built-in gain of 0.97 was fitted together with the
-crosstalk correction of step 5, which adds chroma of its own. The earlier correction had a gain of 1.12, set when the black point was added to bring the chroma
-ratio of the main test set to the reference's as the engine then stood, and without the black point it took 1.25. The Saturation slider scales the gain, from 0 at −100, which gives
-black and white, to 1.94 at +100. Negative results clip to zero. Applying the same correction in
-linear light after inversion, rather than in density, scored color error 7.77 against 8.66 on a
-separate set of 8 hand-finished scans of one film stock.
+The color channels are scaled around linear Rec.2020 luminance, with weights 0.2627, 0.6780 and 0.0593. The default saturation gain is 0.97. The slider scales it from 0 at −100 to 1.94 at +100. Negative results are clipped to zero.
 
-Exposure (±3 stops in every channel), Temperature (±0.6 stops in red and the opposite in blue), Tint
-(±0.6 stops in green and half the opposite in red and blue) and Saturation change the pixels. Contrast, Highlights, Shadows, Whites, Blacks and the choice of look change only the profile curves
-(section 6).
+Exposure spans ±3 stops. Temperature adds up to ±0.6 stops in red and the opposite in blue. Tint changes green by up to ±0.6 stops and red and blue by half as much in the opposite direction. Contrast, Highlights, Shadows, Whites and Blacks change the profiles.
 
-## 5. Black and white negatives
+## Geometry and output
 
-Silver blocks every color about equally (James, 1977), so black and white needs no gray curves,
-crosstalk or saturation. Density above base is still taken per channel, which removes the base's
-tint, fog and the scan's white balance. The three densities are then combined into one, each weighted
-by the light its channel gets through the base:
+### Step 9. Apply frame geometry
 
-```math
-E = \sum_c w_c D_c, \qquad w_c = \frac{T_{\text{base},c}}{\sum_k T_{\text{base},k}}
-```
+Straightening runs on the scan before inversion. A Catmull-Rom cubic reads a 4 × 4 neighborhood and the result is clamped to the range of the nearest 2 × 2 pixels. The straightened scan is cropped before the density calculation. Mirroring and quarter turns apply to the converted image.
 
-Shot noise in density falls as the signal grows, so this weights each channel roughly by the
-inverse of its noise variance, treating the channels' noise as independent. Toe and γ are the
-same as for color, and the anchor is measured the same way with its own offset, but no black point is subtracted: black stays at the film base, since the black
-point was tested on color frames only. The positive has that one value in all three channels, and only Exposure changes
-the pixels. No black and white reference scans were available, so the
-conversion was checked by eye on 6 frames from 6 rolls and two cameras.
+### Step 10. Write the DNG
 
-### Telling the two apart
-
-Detection uses cells of 4×4 analysis pixels as density above base. The cells are binned by green
-density in steps of 0.05, and a curve is drawn through the median cell of each bin holding at least
-40 cells. A frame is black and white when 90% of cells lie within 0.02 density of that curve and red
-density rises with green at a slope within 0.05 of 1. Color film fails the first test wherever the
-scene has color, and fails the second even on a gray scene, because its dye layers rise at different
-rates. A frame with fewer than 6 filled bins can't be told and stays color, the conversion that loses
-nothing.
-
-On 220 scans (160 black and white, 60 color, from a Nikon D5100 and a Fujifilm camera), black and
-white frames reached a spread of 0.004–0.011 and a red slope of 1.000–1.024; color frames 0.0197–0.18
-and 0.67–0.93, including near-gray scenes. Both tests together classified every frame correctly.
-Spread alone would have called a near-gray color frame black and white. The film base's own color
-(red against blue) was also tried and rejected: it depends on the light and white balance, and misread
-a frame whose base reading landed on bare light. The limits were
-chosen on these same scans, with none held out.
-
-## 6. Writing the DNG
-
-The result is a 16-bit, scene-linear LinearRaw DNG in linear Rec.2020, written by a minimal in-house
-writer to the DNG specification (Adobe Inc., 2023). The data is already demosaiced, so raw editors
-skip their own demosaicing and treat the file as a positive photo from a camera named "Reversal
-Positive". The format choices below were checked by opening test files in Adobe Lightroom Classic,
-Lightroom mobile, Camera Raw, Apple Photos and Apple's raw engine.
+The output is a scene-linear LinearRaw DNG with three 16-bit channels in linear Rec.2020. The image is already demosaiced. The camera model is “Reversal Positive”.
 
 ![DNG layout](images/conversion-method/06-dng-layout.svg)
 
-**Figure 6. File layout.** IFD0 carries the thumbnail and the DNG-level tags; the 16-bit LinearRaw
-image and the sRGB preview sit in sub-IFDs. All three profiles travel in the file, and the chosen
-look is the main profile, because Apple Photos applies only that one. All settings are written to
-XMP, so a conversion can be repeated.
+**Figure 6.** The first image file directory (IFD0) holds the thumbnail and file-level tags. The full image and sRGB preview are in sub-IFDs. The selected look is the main profile. Two more profiles are embedded. XMP stores the source name and the settings used for conversion. Inactive crop and film base choices stay in the app's settings files.
 
-### Highlight headroom
+#### Highlight headroom
 
 Frame white is stored at 0.2 of full scale, 2.32 stops below the top, so highlights above frame white
-survive as recoverable data. Every sample is quantized as `round(clamp(L × 0.2, 0, 1) × 65535)`, the
-only place precision is reduced. BlackLevel is 0, WhiteLevel 65535, BaselineExposure 0, and
+remain recoverable. The integer sample value is `round(clamp(L × 0.2, 0, 1) × 65535)`. BlackLevel is 0, WhiteLevel 65535, BaselineExposure 0, and
 AsShotNeutral 1, 1, 1 with `crs:WhiteBalance="As Shot"`, so the white balance slider starts neutral.
-In Lightroom Classic, Lightroom mobile and Apple Photos, Highlights and Exposure recover the
-headroom, except Exposure in Photos (section 8). Float16 samples worked in Adobe apps but failed in
-Apple Photos and Finder.
 
 ![Headroom](images/conversion-method/07-headroom.svg)
 
 **Figure 7. The 16-bit range.** Linear positive values (frame white = 1) map to stored values by a
 factor of 0.2. Everything above 1.0 is headroom, up to 5.0, which a raw editor can bring back with
-Highlights, Whites or Exposure. Clipping on the display is recoverable; clipping at 5.0 in the stored
+Highlights, Whites or Exposure. Clipping on the display is recoverable. Clipping at 5.0 in the stored
 data is not.
 
-### Profile tone curves
+#### Profile tone curves
 
-Each profile carries a `ProfileToneCurve` of 1024 evenly spaced samples, pinned to (0, 0) and (1, 1).
-Apple's raw engine misreads unevenly spaced samples at any count (on the curve's 0–1 output scale, a
-Flat midtone read 0.27 instead of 0.38) and replaces curves with more than 1024 samples, or that miss either end, with a default. The
-curve maps the whole stored range to the display and carries the highlight roll-off itself, which is
-why BaselineExposure can be 0 for every look: renderers treat data above display white differently,
-and with the roll-off in the curve and BaselineExposure 0, exports of one frame from Apple Photos
-and Camera Raw differ by 1.37 in CIELAB ΔE (0 is identical), where they differed by 6.10 with an
-exposure offset and the roll-off left to the renderers. The curve is built as a shoulder, a black point, an S-curve
-(tanh) in a gamma-2.2 domain, then shadows and highlights bumps. At Whites −100 the shoulder is the
-extended tone operator of Reinhard et al. (2002), with its white point at the top of the stored range.
-`DefaultBlackRender` is None on every profile: left on auto, Apple's raw engine subtracted a black
-level that sent 8–32% of pixels to black on four test frames, against about 0.3% expected. The in-app
-preview applies the same curve to linear values on the ROMM RGB (ProPhoto) primaries (International
-Organization for Standardization, 2013; Spaulding et al., 2000).
+Each profile carries a `ProfileToneCurve` of 1024 evenly spaced samples with endpoints (0, 0) and (1, 1). The curve maps the stored range to the display, including highlight roll-off. It applies a shoulder, a black adjustment and an S-curve in a gamma-2.2 domain, followed by the Shadows and Highlights adjustments. At Whites −100 the shoulder uses the extended Reinhard tone operator with its white point at the top of the stored range.
+
+`DefaultBlackRender` is None for all profiles. The preview applies the selected profile's saturation and maps the values to ROMM RGB (ProPhoto) primaries for the tone curve. The result is converted to sRGB for display.
 
 ![The three looks](images/conversion-method/08-looks.svg)
 
-**Figure 8. The three looks.** Display value (gamma-2.2 encoded) against stored linear value in stops
-from frame white; the 2.3 stops right of frame white are the headroom. Every look rolls off from
-two stops below frame white, so the headroom reaches display white without clipping. Neutral: S-curve
-slope 1.5, frame white at 0.84. Flat: slope 0.4, the Whites −100 shoulder, frame white at 0.71. Hard:
-slope 2.2, frame white at 0.87, plus saturation of 1.15 in a look table. A black and white frame gets
-black and white versions of the same curves, with a look table that holds saturation at 0.
+**Figure 8. The three looks.** The horizontal axis shows stops relative to frame white, including 2.32 stops of headroom to its right. The vertical axis shows the gamma-2.2 encoded display value.
+
+| Profile | S-curve slope | Display value at frame white | Additional adjustment |
+| --- | ---: | ---: | --- |
+| Neutral | 1.5 | 0.84 | None |
+| Flat | 0.4 | 0.71 | Whites starts at −100 |
+| Hard | 2.2 | 0.87 | Saturation of 1.15 in the color look table |
+
+Black and white profiles use the same curves with saturation fixed at zero in the look table.
 
 | Contrast | Whites |
 | --- | --- |
 | ![Contrast](images/conversion-method/09a-contrast.svg) | ![Whites](images/conversion-method/09b-whites.svg) |
 
-**Figure 9. Two of the tone sliders on Neutral.** Left: Contrast multiplies or divides the curve's
-slope by up to 2.6 at the ends of the slider. Right: Whites at −100 rolls the whole stored range off
-below white; at +100 it clips sooner.
+**Figure 9. Tone sliders on Neutral.** Contrast changes the slope by a factor of up to 2.6 in either direction. Whites at −100 rolls the whole stored range off below white. At +100 it clips sooner.
 
-### Key DNG tags
+#### Key DNG tags
 
-| Element | Value | Reason |
-| --- | --- | --- |
-| Photometric | LinearRaw (34892), 3 samples, 16-bit integer | Widest reader support; no demosaicing needed |
-| Color | Linear Rec.2020 through ColorMatrix1 and ForwardMatrix1 (D65) | Takes the camera out of the rendering |
-| Version | DNGVersion 1.4, DNGBackwardVersion 1.3 | Any reader of DNG 1.3 or later can open the file |
-| Compression | Lossless JPEG (International Telecommunication Union, 1992) in 256 px tiles; uncompressed optional, and for images narrower than one tile | Read everywhere; about 62–64 MB for a 16-megapixel scan |
-| Geometry | Applied to the pixels; orientation stays normal | Nothing depends on a reader honoring crops or rotation |
-| Previews | 256 px thumbnail, 1024 px sRGB JPEG | Fast browsing |
-| Software tag | Version number only, no build hash | Builds of one version convert to identical bytes |
-| Scan data | EXIF DateTimeOriginal and DateTimeDigitized, ExposureTime, FNumber, ISO and FocalLength from the scan's file; OriginalRawFileName | Positives sort and search like their scans |
-
-## 7. Basis of each step
-
-The structure of the conversion follows established film science. Most specific shapes and constants
-are Reversal's own and rest on the tests summarized above.
-
-| Step | Established in the literature | Reversal's own choice |
-| --- | --- | --- |
-| 3. Density above base | Density as the log of transmittance relative to minimum density; densities of superimposed dyes add (Giorgianni & Madden, 2008; Hunt, 2004; James, 1977) | Camera channels as the density response, instead of Status M or printing density |
-| 4. Gray curves | Layers have different characteristic curves (Eastman Kodak Company, 2026); gray balance as a function of green density, estimated from near-neutral scene pixels (Terashita, 2000a, 2000b); per-frame balance from the frame's own densities (Yamana, 1995) | Quadratic with one bend through the base and a small one-way step beside it, fitted per frame; narrowing band; light pull toward an average across cameras |
-| 5. Crosstalk | Linear masking of unwanted dye absorptions in density, the same form (Hanson & Brewer, 1954, 1955; Hunt, 2004; Yule, 1967); scanner sensitivity shifted toward a dye's peak (Moore et al., 1991) | Matrix values, fitted across 27 cameras, acting on red–green and blue–green differences |
-| 6. Toe | Toe region of the characteristic curve; toe contrast as a ratio to mid-scale (Brewer et al., 1998; Hurter & Driffield, 1890; James, 1977) | Exponential form and its constants 0.3, 0.35 and −0.3 |
-| 7. Back to linear | Antilog of density over negative gamma, as in Cineon (Kennel, 1995; Kennel & Snider, 1993) | γ = 0.7 instead of the conventional 0.6; anchor from the 99th percentile and the mean; black point at half the frame's darkest light |
-| 8. Saturation | Rec.2020 luminance weights (International Telecommunication Union, 2015) | Gain of 0.97, fitted with the crosstalk correction |
-| 10. DNG and profiles | DNG tags and profiles (Adobe Inc., 2023); lossless JPEG (International Telecommunication Union, 1992); extended tone operator (Reinhard et al., 2002) | Frame white at 0.2 of full scale; curve shapes, slopes and roll-off; tag choices settled by tests in editors |
-
-No source found gives the specific curve shapes or constants of steps 4 to 7 for camera scans.
-
-## 8. Known limits
-
-- **Frames with little neutral content.** The gray curves lean on their starting values when a frame holds few neutrals. A frame dominated by foliage can shift in hue, and on a scan whose film base is misread, or a strip holding several pictures, the gray search can settle on the wrong curves and leave a strong cast.
-- **Casts right beside the base.** The step in the gray curves is limited, so some thin frames keep part of a blue or purple cast in their shadows. Its limits were set after seeing the test frames, and most of its gain comes from one roll.
-- **Few frames per camera.** The crosstalk correction and the starting curves were fitted across 27 cameras, most with one to five frames, and the color chart frames come from two cameras.
-- **Scores rest on one reference look.** The reference scans are based on subjective evaluation and converted using standard image processing software, and the 14 original frames were used both to fit the model and to score it.
-- **Holder detection** needs an opaque holder that reaches the scan's edge. A picture with dense areas touching the edge, as on a scan filled edge to edge, can lose them from the measuring; a drawn area replaces the mask.
-- **A high black point.** A frame with little density range, such as fog, gets a high black point and so more contrast. Bare film beside it lands close to black.
-- **Multi-frame film strips** need a drawn measured area and a crop.
-- **Film base detection** reports no clear film on scans that show little of the film's edge. A frame from a holder cut tight to the picture then falls back on its thinnest film, which is too dark where the frame has no deep shadows. Matching the roll takes the thinnest film across its frames instead, which still leaves a roll without deep shadows too dark: 0.22 in green on the worst roll tested.
-- **A roll's base follows the exposure the files record.** Light that changed between frames, or an aperture a manual lens didn't record, makes frames differ, and the review flags them. Where a frame records no shutter time or ISO, the base is shared at one level.
-- **Camera EXIF** is copied in part: the date, exposure and focal length. The date is the scan's, not the picture's.
-- **Apple Photos** clips bright highlights sooner than Camera Raw when Exposure is raised. Editing a raw in Photos rebuilds the tone curve from the main profile's curve at stored values 0.2, 0.5 and 0.8, where Neutral reads 0.68, 0.94 and 0.99 against about 0.43, 0.80 and 0.96 for a camera raw. On a frame with sun patches, Exposure +0.15 clipped 7.0% of the picture, against 3.3% without that rebuild. A camera's own raw file with a heavy highlight shows the same artifact, so the cause is Photos' raw editing, but Neutral's high curve makes it stronger. Storing frame white higher to match a camera raw clipped the headroom in every editor, so it was rejected.
-
-Further detail on the product and on each test is in the [Product Spec](spec.md) and the [Research Notes](research-notes.md) (Reversal, 2026a, 2026b).
+| Element | Value |
+| --- | --- |
+| Photometric | LinearRaw (34892), three 16-bit integer samples |
+| Color | Linear Rec.2020 through ColorMatrix1 and ForwardMatrix1 (D65) |
+| Version | DNGVersion 1.4, DNGBackwardVersion 1.3 |
+| Compression | Lossless JPEG in 256-pixel tiles, or uncompressed on request and for images narrower than one tile |
+| Geometry | Applied to pixels, with normal orientation |
+| Previews | 256-pixel thumbnail and 1024-pixel sRGB JPEG |
+| Software | Engine version without the build hash |
+| Scan metadata | OriginalRawFileName and available EXIF dates, exposure time, aperture, ISO and focal length |
 
 ## Appendix A. Formulas
 
-Everything below is per pixel, on linear camera RGB `T` and the frame's film base `T_base`, with the
-constants of conversion model 9.
+The gray curves, exposure anchor and black point are fitted once per frame. The inverse curves and color correction apply to individual pixels. All constants here are for conversion model 9.
 
 **Equivalent density (step 4).** With `D` the red or blue density above base and that channel's
-curve `f(g) = bend·g² + slope·g + step·(1 − e^(−g/0.05))`, the equivalent green density without a
+curve `f(g) = bend·g² + slope·g + step·(1 − e^(−min(g, 0.4)/0.05))`, the equivalent green density without a
 step is
 
 ```math
@@ -572,10 +278,11 @@ D \cdot r(\text{top}/20) & D < 0 \\
 For a curve that bends down (`bend < 0`), `top` is limited to 0.9 times its turning point,
 `−slope / (2·bend)`, so the curve stays invertible. Green's equivalent density is its own density.
 
-With a step, the middle case is the root of `f(E) = D`. From `E = 0.4` up the step counts as
-complete, at `1 − e^(−8)` of it, so the same formula gives the root for `D` less that much. Below
-that, Newton's method finds it from there, kept between bounds that close in on the root. That is
-worked out once per frame, at 512 even steps of `D`, and read in between with straight lines.
+With a step, solve `f(E) = D` in the middle case. At `E ≥ 0.4` the step is constant. Subtract
+`step·(1 − e^(−8))` from `D` and use the quadratic inverse above. Below that point the engine
+uses the quadratic estimate as a starting value for bounded Newton iteration. For whole images
+it tabulates the inverse over 512 equal intervals from 0 to `f(min(top, 0.4))` in channel density,
+then interpolates linearly between entries.
 
 **Gray-curve fit (step 4).** Each pass fits `bend` and `slope` for red and blue separately, by least
 squares over the bin medians `(g_i, d_i)`, each weighted by `w = 0.25`, with a ridge penalty
@@ -590,14 +297,15 @@ penalty of 0.03 on `step²`. It is then limited to between −0.04 and 0 for red
 for blue, and brought closer to 0 where needed, so that two values are at least 0.2: the curve's slope
 at the base, `slope + step/0.05`, and `slope` itself, which it would have there without the step.
 `bend` and `slope` are fitted again with the step fixed at that value. In any pass, should `slope` come
-out under 0.2 without a step, it is held at 0.2, only `bend` is fitted, and there is no step. Farther
-from the base the slope is `slope + 2·bend·g`, which can fall below 0.2 where `bend` is negative. It
-stays above 0 up to `top`.
+out under 0.2 without a step, it is held at 0.2, only `bend` is fitted, and there is no step. For
+`0 < g < 0.4` the derivative is `slope + 2·bend·g + (step/0.05)·e^(−g/0.05)`. Beyond 0.4 the
+last term drops out. The rise can fall below 0.2 away from the base. The cap on `top` keeps
+the inverse on the rising part of the curve.
 
 Bin edges are 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2,
 1.3, 1.45 and 1.7. A pass with fewer than 4 bins of at least 40 pixels ends the fit, keeping the
 curves of the pass before. `top` is the 97th percentile of green density over the final near-neutral
-pixels when there are more than 200 of them; otherwise the 90th percentile over all pixels above 0.15.
+pixels if their count exceeds 200. Otherwise it is the 90th percentile over all pixels above 0.15, or 1.0 if there are none.
 
 **Crosstalk (step 5).** With `x = E_r − E_g` and `y = E_b − E_g` from the gray curves:
 
@@ -611,17 +319,15 @@ E_g' = E_g + 0.1645\,x - 0.1247\,y, \quad E_r' = E_g' + 1.2493\,x + 0.1800\,y, \
 A = \tfrac12\left(P_{99}(E_g') + \operatorname{mean}_{D_g > 0.03}(E_g')\right) + 0.0777
 ```
 
-For black and white, the silver density `E` of section 5 takes the place of `E_g'`, and the offset
-is 0.1027.
+For black and white, silver density `E` replaces both `E_g'` and `D_g`, and the offset is 0.1027. An empty scene mean contributes zero.
 
-**Black point (step 7).** For color, over the measured pixels with `D_g > 0.03`, with `toe` the toe
-of step 6:
+**Black point (step 7).** For color, the toe from step 6 applies to the 0.5th percentile over measured pixels with `D_g > 0.03`.
 
 ```math
 k = \tfrac12 \min\left(10^{\,(\operatorname{toe}(P_{0.5}(E_g')) - A)/\gamma},\ 1\right)
 ```
 
-For black and white, `k = 0`.
+For black and white or an empty selection above the cutoff, `k = 0`.
 
 **Sliders (step 7).** With slider values `S` from −100 to +100, the offsets in stops are
 
@@ -650,42 +356,4 @@ y &= \operatorname{clamp}(q', 0, 1)^{2.2}
 ```
 
 `p` and `q` are clamped to [0, 1], and the first and last of the 1024 samples are pinned to (0, 0)
-and (1, 1). The 0.2 knee of `ρ` was fitted to an editor's rendering of a Neutral frame.
-
-## References
-
-- Adobe Inc. (2023). *Digital Negative (DNG) specification* (Version 1.7.1.0). https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/digital-negative.html
-- Brewer, J. C., Keech, J. T., & Sawyer, J. F. (1998). *Color negative films with non-linear characteristic curve shape for telecine transfer applications* (U.S. Patent No. 5,705,327). U.S. Patent and Trademark Office. https://patents.google.com/patent/US5705327
-- Buhr, J. D., Goodwin, R. M., Koeng, F. R., & Rivera, J. E. (2001). *Digital photofinishing system including film under exposure gamma, scene balance, contrast normalization, and image sharpening digital image processing* (U.S. Patent No. 6,233,069). U.S. Patent and Trademark Office. https://patents.google.com/patent/US6233069
-- Eastman Kodak Company. (2026). *KODAK VISION3 50D color negative film 5203/7203* [Technical data, Publication H-1-5203]. https://www.kodak.com/content/products-brochures/motion-picture/KODAK-VISION3-50D-5203-7203-technical-information.pdf
-- Evans, R. M., Hanson, W. T., Jr., & Brewer, W. L. (1953). *Principles of color photography*. Wiley.
-- Giorgianni, E. J., & Madden, T. E. (2008). *Digital color management: Encoding solutions* (2nd ed.). Wiley.
-- Hanson, W. T., Jr. (1950). Color correction with colored couplers. *Journal of the Optical Society of America, 40*(3), 166–171. https://doi.org/10.1364/JOSA.40.000166
-- Hanson, W. T., Jr., & Brewer, W. L. (1954). Subtractive color photography: The role of masks. *Journal of the Optical Society of America, 44*(2), 129–134. https://doi.org/10.1364/JOSA.44.000129
-- Hanson, W. T., Jr., & Brewer, W. L. (1955). Subtractive color photography: Spectral sensitivities and masks. *Journal of the Optical Society of America, 45*(6), 476–481. https://doi.org/10.1364/JOSA.45.000476
-- Hunt, R. W. G. (2004). *The reproduction of colour* (6th ed.). Wiley.
-- Hurter, F., & Driffield, V. C. (1890). Photo-chemical investigations and a new method of determination of the sensitiveness of photographic plates. *Journal of the Society of Chemical Industry, 9*(5), 455–469.
-- International Organization for Standardization. (2009). *Photography and graphic technology — Density measurements — Part 3: Spectral conditions* (ISO Standard No. 5-3:2009). https://www.iso.org/standard/52915.html
-- International Organization for Standardization. (2013). *Photography and graphic technology — Extended colour encodings for digital image storage, manipulation and interchange — Part 2: Reference output medium metric RGB colour image encoding (ROMM RGB)* (ISO Standard No. 22028-2:2013). https://www.iso.org/standard/56591.html
-- International Telecommunication Union. (1992). *Information technology — Digital compression and coding of continuous-tone still images — Requirements and guidelines* (ITU-T Recommendation T.81). https://www.itu.int/rec/T-REC-T.81
-- International Telecommunication Union. (2015). *Parameter values for ultra-high definition television systems for production and international programme exchange* (ITU-R Recommendation BT.2020-2). https://www.itu.int/rec/R-REC-BT.2020
-- James, T. H. (Ed.). (1977). *The theory of the photographic process* (4th ed.). Macmillan.
-- Jiang, J., Liu, D., Gu, J., & Süsstrunk, S. (2013). What is the space of spectral sensitivity functions for digital color cameras? In *2013 IEEE Workshop on Applications of Computer Vision (WACV)* (pp. 168–179). IEEE. https://doi.org/10.1109/WACV.2013.6475015
-- Kennel, G. (1995). *Conversion of 10-bit log film data to 8-bit linear or video data for the Cineon digital film system* (Version 2.1). Eastman Kodak Company.
-- Kennel, G., & Snider, D. (1993). SMPTE tutorial: Gray-scale transformations of digital film data for display, conversion, and film recording. *SMPTE Journal, 102*(12), 1109–1119. https://doi.org/10.5594/J01652
-- LibRaw LLC. (n.d.). *LibRaw* [Computer software]. https://www.libraw.org/
-- Lin, Q., Rix, M., Tretter, D. R., & Stokes, M. (2001). *Digital processing of scanned negative films* (U.S. Patent No. 6,204,940). U.S. Patent and Trademark Office. https://patents.google.com/patent/US6204940
-- Lin, Q., & Tretter, D. R. (1998). Digital processing of scanned negatives. In *PICS 1998: Image processing, image quality, image capture, systems conference* (pp. 399–404). Society for Imaging Science and Technology.
-- Mahy, M., Van Eycken, L., & Oosterlinck, A. (1994). Evaluation of uniform color spaces developed after the adoption of CIELAB and CIELUV. *Color Research and Application, 19*(2), 105–121. https://doi.org/10.1111/j.1520-6378.1994.tb00070.x
-- Moore, L. G., Jr., Hrycin, A. L., & Kurtz, A. F. (1991). *Telecine scanning apparatus with spectrally-shifted sensitivities responsive to negative or print film dyes* (U.S. Patent No. 5,003,379). U.S. Patent and Trademark Office. https://patents.google.com/patent/US5003379
-- Plutino, A. (2024). Color systems for motion picture film digitization: A critical review. *Color Research and Application, 49*(6), 609–617. https://doi.org/10.1002/col.22946
-- Reinhard, E., Stark, M., Shirley, P., & Ferwerda, J. (2002). Photographic tone reproduction for digital images. *ACM Transactions on Graphics, 21*(3), 267–276. https://doi.org/10.1145/566654.566575
-- Reversal. (2026a). *Reversal: Product spec* [Technical documentation]. https://github.com/janwiktor/reversal/blob/main/docs/spec.md
-- Reversal. (2026b). *Reversal: Research notes* [Technical documentation]. https://github.com/janwiktor/reversal/blob/main/docs/research-notes.md
-- Society of Motion Picture and Television Engineers. (1999). *Spectral conditions defining printing density in motion-picture negative and intermediate films* (SMPTE RP 180-1999). https://pub.smpte.org/pub/rp180/rp0180-1999_stable2006.pdf
-- Society of Motion Picture and Television Engineers. (2020). *Academy density exchange encoding (ADX) — Encoding Academy printing density (APD) values* (SMPTE ST 2065-3:2020). https://pub.smpte.org/doc/st2065-3/20200909-pub/st2065-3-2020.pdf
-- Spaulding, K. E., Giorgianni, E. J., & Woolfe, G. J. (2000). Reference input/output medium metric RGB color encoding (RIMM/ROMM RGB). In *PICS 2000: Image processing, image quality, image capture, systems conference* (pp. 155–163). Society for Imaging Science and Technology.
-- Terashita, T. (2000a). *Digital printer and image data conversion method* (U.S. Patent No. 6,160,634). U.S. Patent and Trademark Office. https://patents.google.com/patent/US6160634
-- Terashita, T. (2000b). *Digital printer and image data conversion method therefor* (U.S. Patent No. 6,081,343). U.S. Patent and Trademark Office. https://patents.google.com/patent/US6081343
-- Yamana, K. (1995). *Gray balance correcting method* (U.S. Patent No. 5,475,493). U.S. Patent and Trademark Office. https://patents.google.com/patent/US5475493
-- Yule, J. A. C. (1967). *Principles of color reproduction*. Wiley.
+and (1, 1). The local variable `k` here describes the Blacks slider, separate from the frame black point in step 7.

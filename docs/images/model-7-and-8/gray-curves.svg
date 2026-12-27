@@ -5066,7 +5066,7 @@ L 190.470213 38.6815
 " style="fill: none; stroke: #2f7f79; stroke-opacity: 0.45; stroke-width: 0.8; stroke-linecap: square"/>
     </g>
     <g id="text_21">
-     <text style="font-size: 9.5px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Avant Garde', sans-serif; text-anchor: start; fill: #222222" x="198.070213" y="42.0065" transform="rotate(-0 198.070213 42.0065)">Wider set, each frame's fit</text>
+     <text style="font-size: 9.5px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Avant Garde', sans-serif; text-anchor: start; fill: #222222" x="198.070213" y="42.0065" transform="rotate(-0 198.070213 42.0065)">Online set, each frame's fit</text>
     </g>
     <g id="line2d_110">
      <path d="M 171.470213 54.499 

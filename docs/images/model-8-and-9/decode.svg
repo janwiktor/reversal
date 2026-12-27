@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="277" viewBox="0 0 840 277" role="img" aria-label="Balancing reduced the median color error by 26 percent for Bayer and 56 percent for X-Trans. Most of the reduction persisted with added noise." font-family="Helvetica, Arial, sans-serif">
+<rect width="840" height="277" fill="white" rx="8"/>
+<text x="24" y="33" font-size="21" fill="#192430" text-anchor="start" font-weight="700">How much error falls with channel balance</text>
+<text x="24" y="60" font-size="15" fill="#506073" text-anchor="start" font-weight="400">Median reduction on reconstructed mosaics, relative to decoding without balance</text>
+<text x="180" y="100" font-size="17" fill="#192430" text-anchor="start" font-weight="700">Bayer  ·  94 scans</text>
+<text x="24" y="139" font-size="15" fill="#506073" text-anchor="start" font-weight="400">Color</text>
+<path d="M180 134 L443 134" stroke="#f1f3f5" stroke-width="18"/>
+<path d="M180 134 L293.88 134" stroke="#225eb2" stroke-width="18"/>
+<text x="457" y="139" font-size="15" fill="#192430" text-anchor="start" font-weight="700">26%</text>
+<text x="24" y="176" font-size="15" fill="#506073" text-anchor="start" font-weight="400">Color with noise</text>
+<path d="M180 171 L443 171" stroke="#f1f3f5" stroke-width="18"/>
+<path d="M180 171 L289.5 171" stroke="#225eb2" stroke-width="18"/>
+<text x="457" y="176" font-size="15" fill="#192430" text-anchor="start" font-weight="700">25%</text>
+<text x="24" y="213" font-size="15" fill="#506073" text-anchor="start" font-weight="400">Lightness</text>
+<path d="M180 208 L443 208" stroke="#f1f3f5" stroke-width="18"/>
+<path d="M180 208 L263.22 208" stroke="#506073" stroke-width="18"/>
+<text x="457" y="213" font-size="15" fill="#192430" text-anchor="start" font-weight="700">19%</text>
+<text x="24" y="250" font-size="15" fill="#506073" text-anchor="start" font-weight="400">Lightness with noise</text>
+<path d="M180 245 L443 245" stroke="#f1f3f5" stroke-width="18"/>
+<path d="M180 245 L258.84000000000003 245" stroke="#506073" stroke-width="18"/>
+<text x="457" y="250" font-size="15" fill="#192430" text-anchor="start" font-weight="700">18%</text>
+<text x="514" y="100" font-size="17" fill="#192430" text-anchor="start" font-weight="700">X-Trans  ·  18 scans</text>
+<path d="M514 134 L777 134" stroke="#f1f3f5" stroke-width="18"/>
+<path d="M514 134 L759.28 134" stroke="#225eb2" stroke-width="18"/>
+<text x="791" y="139" font-size="15" fill="#192430" text-anchor="start" font-weight="700">56%</text>
+<path d="M514 171 L777 171" stroke="#f1f3f5" stroke-width="18"/>
+<path d="M514 171 L746.14 171" stroke="#225eb2" stroke-width="18"/>
+<text x="791" y="176" font-size="15" fill="#192430" text-anchor="start" font-weight="700">53%</text>
+<path d="M514 208 L777 208" stroke="#f1f3f5" stroke-width="18"/>
+<path d="M514 208 L697.96 208" stroke="#506073" stroke-width="18"/>
+<text x="791" y="213" font-size="15" fill="#192430" text-anchor="start" font-weight="700">42%</text>
+<path d="M514 245 L777 245" stroke="#f1f3f5" stroke-width="18"/>
+<path d="M514 245 L662.92 245" stroke="#506073" stroke-width="18"/>
+<text x="791" y="250" font-size="15" fill="#192430" text-anchor="start" font-weight="700">34%</text>
+</svg>

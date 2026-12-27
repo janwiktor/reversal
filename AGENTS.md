@@ -211,22 +211,22 @@ open packaging/ios/Reversal.xcodeproj       # iOS app; for a device, set DEVELOP
 
 - The repo keeps product code, `README.md` for users of the tool, this file for how to work
   on it, and docs or skills that are useful to anyone.
-- `docs/spec.md` says what the product does and why. `docs/research-notes.md` is the working
-  record behind the conversion and technical choices: findings, options weighed, what each test
-  changed and decided, and sources. UI choices and their reasons belong in the spec. Keep each
-  fact in one of them, and update them when a change makes them untrue.
-- `docs/conversion-method.md` presents the current conversion end to end: each step, its formulas
-  and constants, and a summary of the evidence. It summarizes the notes, which stay the source
-  for test detail. It names the engine and model version it describes: when a change to the
-  conversion or the DNG makes it untrue, update it and that version, and run
+- All pages in `docs/` carry a working draft notice saying they may change.
+- `docs/spec.md` describes the product and explains UI choices.
+- `docs/conversion-method.md` describes how the current conversion works, including its
+  formulas, constants and output. Keep the engine and model versions current. Run
   `docs/images/conversion-method/figures.py` again when the constants it copies change.
-- `docs/model-7-and-8.md` is a report of one decision, the move from conversion model 7 to 8,
-  with its figures and pictures. It records that comparison as it was, so don't update it for later
-  models. Its pictures come only from the maintainer's own scans, with no file names or metadata.
+- `docs/decision-log.md` records conversion and technical choices by topic. Include the
+  approach chosen, alternatives rejected, test results, limits and sources.
+- `docs/model-7-and-8.md` and `docs/model-8-and-9.md` are historical reports. Preserve
+  each comparison as it was, including the settings and measurements for those models.
+- Photographic examples come only from the Main set, the author's own scans with publication
+  rights. Remove identifying file names and metadata. The Online set consists of files shared
+  with the author online. Publication and redistribution of those files and their conversions
+  are not authorized. Report only measurements and observations. Describe other tests as ad hoc.
 - The wiki is generated from `docs/` by `.github/workflows/wiki.yml`, so never edit it.
-- Experiments, test scripts and their output, agent config and memory, draft docs, ad hoc
-  reports and plans stay out of this repo. Results that settle a conversion or technical choice go
-  in `docs/research-notes.md`, summarized as what was tested, the effect and the decision.
+- Experiments, test scripts and their output, agent config and memory, private drafts, ad hoc
+  reports and plans stay out of this repo.
 - Write tracked files, commits and PRs as if the repo were public. Don't link to private
   docs or internal decision numbers.
 

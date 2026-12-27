@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="335" viewBox="0 0 840 335" role="img" aria-label="On the pines frame the red curve dips and blue rises near the base. Both start at zero and the differences change sign higher up." font-family="Helvetica, Arial, sans-serif">
+<rect width="840" height="335" fill="white" rx="8"/>
+<text x="24" y="33" font-size="21" fill="#192430" text-anchor="start" font-weight="700">How the fitted curves move on the frame with the pines</text>
+<text x="24" y="60" font-size="15" fill="#506073" text-anchor="start" font-weight="400">Density at the same green level, model 9 minus model 8</text>
+<path d="M92 248 L772 248" stroke="#d9e0e6" stroke-width="1"/>
+<text x="79" y="253" font-size="14" fill="#506073" text-anchor="end" font-weight="400">−0.015</text>
+<path d="M92 218 L772 218" stroke="#d9e0e6" stroke-width="1"/>
+<text x="79" y="223" font-size="14" fill="#506073" text-anchor="end" font-weight="400">−0.010</text>
+<path d="M92 188 L772 188" stroke="#d9e0e6" stroke-width="1"/>
+<text x="79" y="193" font-size="14" fill="#506073" text-anchor="end" font-weight="400">−0.005</text>
+<path d="M92 158 L772 158" stroke="#506073" stroke-width="1"/>
+<text x="79" y="163" font-size="14" fill="#506073" text-anchor="end" font-weight="400">0</text>
+<path d="M92 128 L772 128" stroke="#d9e0e6" stroke-width="1"/>
+<text x="79" y="133" font-size="14" fill="#506073" text-anchor="end" font-weight="400">+0.005</text>
+<path d="M92 98 L772 98" stroke="#d9e0e6" stroke-width="1"/>
+<text x="79" y="103" font-size="14" fill="#506073" text-anchor="end" font-weight="400">+0.010</text>
+<path d="M92 88 L92 262" stroke="#d9e0e6" stroke-width="1"/>
+<text x="92" y="285" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">0</text>
+<path d="M194 88 L194 262" stroke="#d9e0e6" stroke-width="1"/>
+<text x="194" y="285" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">0.15</text>
+<path d="M364 88 L364 262" stroke="#d9e0e6" stroke-width="1"/>
+<text x="364" y="285" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">0.4</text>
+<path d="M500 88 L500 262" stroke="#d9e0e6" stroke-width="1"/>
+<text x="500" y="285" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">0.6</text>
+<path d="M636 88 L636 262" stroke="#d9e0e6" stroke-width="1"/>
+<text x="636" y="285" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">0.8</text>
+<path d="M772 88 L772 262" stroke="#d9e0e6" stroke-width="1"/>
+<text x="772" y="285" font-size="15" fill="#506073" text-anchor="middle" font-weight="400">1</text>
+<text x="430" y="315" font-size="16" fill="#192430" text-anchor="middle" font-weight="400">Green density above the film base</text>
+<polyline points="92.0,158.0 98.8,177.7 105.6,193.3 112.4,205.4 119.2,214.6 126.0,221.7 132.8,226.8 139.6,230.4 146.4,232.8 153.2,234.2 160.0,234.8 166.8,234.7 173.6,234.0 180.4,233.0 187.2,231.6 194.0,230.0 200.8,228.1 207.6,226.1 214.4,223.9 221.2,221.7 228.0,219.4 234.8,217.0 241.6,214.6 248.4,212.2 255.2,209.8 262.0,207.4 268.8,204.9 275.6,202.6 282.4,200.2 289.2,197.9 296.0,195.5 302.8,193.3 309.6,191.0 316.4,188.8 323.2,186.7 330.0,184.6 336.8,182.5 343.6,180.4 350.4,178.4 357.2,176.5 364.0,174.6 370.8,172.7 377.6,170.9 384.4,169.1 391.2,167.4 398.0,165.7 404.8,164.1 411.6,162.5 418.4,160.9 425.2,159.4 432.0,158.0 438.8,156.6 445.6,155.2 452.4,153.9 459.2,152.7 466.0,151.4 472.8,150.3 479.6,149.1 486.4,148.1 493.2,147.0 500.0,146.0 506.8,145.1 513.6,144.2 520.4,143.4 527.2,142.6 534.0,141.8 540.8,141.1 547.6,140.4 554.4,139.8 561.2,139.2 568.0,138.7 574.8,138.2 581.6,137.8 588.4,137.4 595.2,137.1 602.0,136.8 608.8,136.6 615.6,136.4 622.4,136.2 629.2,136.1 636.0,136.0 642.8,136.0 649.6,136.1 656.4,136.1 663.2,136.3 670.0,136.4 676.8,136.7 683.6,136.9 690.4,137.2 697.2,137.6 704.0,138.0 710.8,138.5 717.6,139.0 724.4,139.5 731.2,140.1 738.0,140.7 744.8,141.4 751.6,142.1 758.4,142.9 765.2,143.7 772.0,144.6" fill="none" stroke="#bb3631" stroke-width="3"/>
+<text x="780" y="147" font-size="16" fill="#bb3631" text-anchor="start" font-weight="700">Red</text>
+<polyline points="92.0,158.0 98.8,148.0 105.6,140.1 112.4,133.9 119.2,129.1 126.0,125.4 132.8,122.7 139.6,120.7 146.4,119.3 153.2,118.4 160.0,118.0 166.8,117.8 173.6,118.0 180.4,118.3 187.2,118.8 194.0,119.5 200.8,120.3 207.6,121.1 214.4,122.0 221.2,123.0 228.0,124.0 234.8,125.1 241.6,126.1 248.4,127.2 255.2,128.3 262.0,129.4 268.8,130.5 275.6,131.6 282.4,132.7 289.2,133.7 296.0,134.8 302.8,135.9 309.6,136.9 316.4,137.9 323.2,138.9 330.0,139.9 336.8,140.9 343.6,141.9 350.4,142.8 357.2,143.8 364.0,144.7 370.8,145.6 377.6,146.5 384.4,147.3 391.2,148.2 398.0,149.0 404.8,149.8 411.6,150.6 418.4,151.4 425.2,152.2 432.0,152.9 438.8,153.6 445.6,154.3 452.4,155.0 459.2,155.7 466.0,156.4 472.8,157.0 479.6,157.6 486.4,158.2 493.2,158.8 500.0,159.4 506.8,159.9 513.6,160.5 520.4,161.0 527.2,161.5 534.0,161.9 540.8,162.4 547.6,162.8 554.4,163.3 561.2,163.7 568.0,164.1 574.8,164.4 581.6,164.8 588.4,165.1 595.2,165.5 602.0,165.8 608.8,166.0 615.6,166.3 622.4,166.6 629.2,166.8 636.0,167.0 642.8,167.2 649.6,167.4 656.4,167.5 663.2,167.7 670.0,167.8 676.8,167.9 683.6,168.0 690.4,168.1 697.2,168.1 704.0,168.2 710.8,168.2 717.6,168.2 724.4,168.2 731.2,168.1 738.0,168.1 744.8,168.0 751.6,167.9 758.4,167.8 765.2,167.7 772.0,167.5" fill="none" stroke="#225eb2" stroke-width="3"/>
+<text x="780" y="175" font-size="16" fill="#225eb2" text-anchor="start" font-weight="700">Blue</text>
+</svg>
