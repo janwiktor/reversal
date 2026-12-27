@@ -283,14 +283,14 @@ The preview uses a quarter-size scan and the chosen profile's curve in ProPhoto,
 
 ### Opening a roll that needs an update
 
-The first folder listing reports the next decision needed before opening a frame, editing or resuming a save. The shared page presents it in the apps and the local web UI. After a successful change the page asks for a fresh listing. This lets several updates run in order and lets the roll itself say which ones remain if the app closes.
+The first folder listing reports the next decision needed before opening a frame, editing or resuming a save. The shared page presents it in the apps and the local web UI. After a successful change the page asks for a fresh listing. This lets several updates run in order and lets the roll itself say which ones remain if the app closes. Once the editor opens, refreshing the frame list cannot start an update. This keeps edits available even if a scan moves or another page lists the folder during a write.
 
-Each match saves its target frames, checked references, sampling areas and straightening angles in `positives/roll.reversal.json` beside the frame settings. For imported rolls those files stay inside the app. A separate version tracks whether the film base measurements are still usable. A change to gray curves alone does not require another match.
+Each match saves its target frames, checked references, sampling areas, straightening angles and the RGB applied to each frame in `positives/roll.reversal.json` beside the frame settings. For imported rolls those files stay inside the app. A separate version tracks whether the film base measurements are still usable. A change to gray curves alone does not require another match. When opening a roll, Reversal checks the matched values in the remaining frame settings against the record. Removing a scan, even a reference, leaves those values valid. Replacing them in an older app can make them incompatible.
 
 When a frame still has a match and the record is missing, incomplete or incompatible, **Update film base match?** offers these choices.
 
 - **Measure Again** reads only the frames that still have a match. If an older record has the same targets and usable settings, Reversal reuses its exact references and areas. Otherwise it asks the user to review references with the usual defaults. Older rolls never recorded which frames were checked. Canceling review or stopping measurement goes back to the question.
-- **Reset** restores local film bases and removes the roll record. With only one matched frame left, Reset and Cancel are the only choices.
+- **Reset** restores local film bases and removes the roll record without decoding the scans. Each frame is measured when next opened or exported, so a damaged scan cannot prevent access to the others. With only one matched frame left, Reset and Cancel are the only choices.
 - **Cancel** returns to the roll library or folder picker without writing settings. In the single-folder browser UI, **Open Roll** returns to the question.
 
 Both changes keep Crop, Develop and any later choice of Detect or Custom. They cannot be undone. Existing DNGs stay as saved. An error leaves the question available for retry.

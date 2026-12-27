@@ -30,6 +30,8 @@ pub struct Sample {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Target {
+    /// The value written to this frame, including its exposure compensation.
+    rgb: [f32; 3],
     reference: bool,
     sample: Sample,
 }
@@ -41,15 +43,23 @@ pub(crate) struct MatchSettings {
     frames: BTreeMap<String, Target>,
 }
 
+/// A stored match can be inactive. When Roll is active, both copies must agree.
+pub(crate) struct MatchedBase {
+    pub rgb: [f32; 3],
+    pub active: Option<[f32; 3]>,
+}
+
 impl MatchSettings {
-    pub fn new(readings: &[RollReading], voters: &[bool]) -> Self {
+    pub fn new(readings: &[RollReading], voters: &[bool], bases: &[[f32; 3]]) -> Self {
         let frames = readings
             .iter()
             .zip(voters)
-            .map(|(reading, &reference)| {
+            .zip(bases)
+            .map(|((reading, &reference), &rgb)| {
                 (
                     reading.file.clone(),
                     Target {
+                        rgb,
                         reference,
                         sample: reading.sample,
                     },
@@ -61,6 +71,15 @@ impl MatchSettings {
             model: MODEL_VERSION,
             frames,
         }
+    }
+
+    fn covers(&self, matched: &[(String, MatchedBase)]) -> bool {
+        self.frames.values().any(|target| target.reference)
+            && matched.iter().all(|(name, base)| {
+                self.frames.get(name).is_some_and(|target| {
+                    target.rgb == base.rgb && base.active.is_none_or(|rgb| rgb == target.rgb)
+                })
+            })
     }
 }
 
@@ -123,7 +142,7 @@ impl Folder {
 
     /// The frame sidecars tell us who still has a match, including frames now using Detect
     /// or Custom. Never open a path from the roll record or silently add newly imported scans.
-    pub(crate) fn migration(&self, matched: Vec<String>) -> Option<Migration> {
+    pub(crate) fn migration(&self, matched: Vec<(String, MatchedBase)>) -> Option<Migration> {
         if matched.is_empty() {
             return None;
         }
@@ -134,13 +153,14 @@ impl Folder {
             .and_then(Option::as_ref)
             .and_then(|bytes| serde_json::from_slice::<MatchSettings>(bytes).ok());
         let (reason, repeat) = match saved {
+            // Removing a scan doesn't change the base already applied to the others.
+            // Repeating a measurement, on the other hand, needs every original target.
+            Some(settings) if settings.version == MATCH_VERSION && settings.covers(&matched) => {
+                return None;
+            }
             Some(settings)
-                if settings.frames.keys().eq(matched.iter())
-                    && settings.frames.values().any(|target| target.reference) =>
+                if settings.frames.len() == matched.len() && settings.covers(&matched) =>
             {
-                if settings.version == MATCH_VERSION {
-                    return None;
-                }
                 (
                     Reason::Incompatible,
                     (settings.version < MATCH_VERSION).then_some(settings),
@@ -158,7 +178,7 @@ impl Folder {
                 .collect()
         });
         Some(Migration::FilmBase(FilmBaseUpdate {
-            files: matched,
+            files: matched.into_iter().map(|(name, _)| name).collect(),
             reason,
             references,
             repeat,
@@ -168,11 +188,15 @@ impl Folder {
 
 impl FilmBaseUpdate {
     pub fn accepts(&self, record: &MatchSettings) -> bool {
+        // The new decoder can give different RGB for the same inputs.
         record.frames.keys().eq(self.files.iter())
-            && self
-                .repeat
-                .as_ref()
-                .is_none_or(|saved| saved.frames == record.frames)
+            && self.repeat.as_ref().is_none_or(|saved| {
+                record.frames.iter().all(|(file, target)| {
+                    saved.frames.get(file).is_some_and(|old| {
+                        old.reference == target.reference && old.sample == target.sample
+                    })
+                })
+            })
     }
 
     pub fn samples(&self) -> BTreeMap<String, Sample> {
