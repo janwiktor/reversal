@@ -41,36 +41,59 @@ below refer to these steps by number, counting from Decode as step 1.
 
 ## 2. How choices were tested
 
-Most choices were made by converting a test set and comparing the result with a finished scan of the
-same frame, made with other software and adjusted by hand. That reference shows one person's
-rendering, not the true colors of the scene, so a score guides a decision rather than proving it.
+### Test sets and reference conversions
 
-The main test set is 22 color frames from 6 rolls, presenting a variety of conditions, all scanned with a Nikon D5100: 14 frames the
-model was first fitted on, and two harder rolls of 4 frames each (forest and metro scenes). Other
-tests use other sets, which are named where they appear. The wider test set adds 49 color frames
-from 26 other cameras, shared online by their photographers and compared with positives that other
-software made at its standard settings. Four frames across the two sets show a color chart and
-are also compared with its published colors. The original tests rendered each conversion to
-8-bit sRGB with a fixed preview curve, aligned it to its reference and converted both to CIELAB
-(D65). Only pixels shown between L\* 12 and 92, on film denser than 0.03 above the base, counted.
+The two sets describe where the scans came from. Each test uses a selection of frames, so the
+counts vary across studies.
+
+- **Main set.** The author's own library of scans. The author holds publication rights and uses this set for all photographic examples in the documentation.
+- **Online set.** Scans shared with the author online. The author has no publication rights to these images. The documentation reports measurements without reproducing the scans or their conversions.
+
+An **ad hoc test** uses material selected for a specific question. For example, the decoder test
+reconstructs a sensor mosaic from an image with known pixel values.
+
+A **reference conversion** is a positive of the same negative, manually curated by the author
+in photo editing software (the **reference software**). For the comparisons below, the author
+adjusted the Main set conversions by hand and used the reference software's standard settings
+for the Online set. A lower error means closer agreement with that rendering. It cannot establish
+the original colors of the scene.
+
+### Which frames were scored?
+
+| Study | Main set | Online set |
+| --- | --- | --- |
+| [Models 7 and 8](model-7-and-8.md) | 22 color frames from 6 rolls scanned with a Nikon D5100 | 49 color frames from 26 other cameras |
+| [Models 8 and 9](model-8-and-9.md) | The same 22 frames plus one more from that camera | The same 49 frames |
+
+The original 22 comprise 14 frames used to fit the model and two harder rolls of four frames
+each, showing forest and metro scenes. These are the Main set frames in the earlier tests unless
+a test specifies a different sample. An ad hoc check compares four chart frames from two cameras
+with the chart's published colors.
+
+### How to read the scores
+
+The tests align each rendering with its reference conversion and compare them in CIELAB.
+L\* measures lightness. The a\* axis runs from green to red and b\* from blue to yellow.
+Chroma is the distance from gray in that plane. Hue is the angle around gray.
+
+- **Original tests.** Render to 8-bit sRGB with a fixed preview curve, convert to CIELAB under D65 daylight and count pixels between L\* 12 and 92 on film denser than 0.03 above the base.
+- **Model 9 comparison.** Check the picture areas by eye, average 4 × 4 blocks in linear light and keep blocks with reference L\* above 5 and below 97.
+
+Changing which pixels count changes the score even for the same model. Compare results within
+each study against its own baseline.
 
 | Score | How it is computed | Scale and extremes |
 | --- | --- | --- |
-| **Color error** | Distance between conversion and reference in the a\*b\* plane, averaged over a frame's pixels, then over frames. Lightness is left out. | 0 means every pixel has the reference's color. No upper limit: two saturated opposite colors differ by over 100. For scale, a full CIELAB difference (ΔE\*ab, lightness included) of about 2.3 is just noticeable side by side (Mahy et al., 1994). An early baseline scored 7.55. |
+| **Color error** | Distance between the Reversal and reference conversions in the a\*b\* plane, averaged over a frame's pixels, then over frames. Lightness is left out. | 0 means every pixel has the reference's color. No upper limit: two saturated opposite colors differ by over 100. For scale, a full CIELAB difference (ΔE\*ab, lightness included) of about 2.3 is just noticeable side by side (Mahy et al., 1994). An early baseline scored 7.55. |
 | **Brightness error** | Root mean square of the L\* difference. | L\* runs from 0 (black) to 100 (white). 0 means identical lightness everywhere; 100 would be black against white. The same baseline scored 8.67. |
 | **Neutral cast** | Over pixels the reference shows as near-neutral (chroma below 7, L\* above 18): the length of the average a\*b\* difference. Frames with 100 or fewer such pixels are left out. | 0 means grays carry no tint on average, relative to the reference. Random errors that cancel out don't count, only a shared tint does. The same baseline scored 3.82. |
 | **Hue drift** | Angle between the hue of the conversion and of the reference, in the a\*b\* plane, over pixels of one hue family (blues, greens or warm tones). | 0° is the same hue, 180° the opposite hue. |
 | **Chroma ratio** | Mean chroma of the conversion divided by that of the reference. | 1 means equally saturated on average; above 1 is more saturated. |
-| **Frames better / worse** | How many of the 22 frames an alternative improves or worsens, by color error. | Counts out of 22. |
+| **Frames better / worse** | Count of frames whose color error falls or rises, applying a threshold where specified. | Each test gives its sample size. |
 
 Some results are in density, the base-10 log of how much light the film blocks. A density
 difference of 0.3 halves the light, one stop. In the positive, a density error in the exposure
 anchor (step 7) of 0.1 moves the picture by about half a stop.
-
-For the model 9 comparison, the main set gained one frame. The test used aligned picture areas
-checked by eye, averaging 4 × 4 blocks in linear light and keeping blocks with reference L\* above
-5 and below 97. The change in scoring area matters. Compare scores within each test against its
-own baseline. The decoder test below uses a different reference to isolate interpolation error.
 
 ## 3. Input and measurement
 
@@ -113,7 +136,7 @@ channel with the largest gain, but only after it in the others, so there it can 
 beside it. This is light that no film held back, clipped either way.
 
 - **Against a known truth:** each scan's own mosaic, averaged over blocks, gives a small picture that no demosaic has touched. Put back on the mosaic and decoded, its error in color falls by 26% (median of 94 color Bayer scans) and 56% (18 X-Trans), with no scan worse. Its error in brightness falls by 19% and 42%, with 4 Bayer scans worse, by 3 to 11%.
-- **On the scans themselves:** color noise and detail at the scale of a few pixels fall by 9% and 36%, with no scan worse. Color error against the references stays level, 5.29 and 5.34 on one camera's frames, 8.00 and 8.02 on the wider test set.
+- **On the scans themselves:** color noise and detail at the scale of a few pixels fall by 9% and 36%, with no scan worse. Color error against the reference conversions rose slightly, from 5.29 to 5.34 on 23 Main set frames and from 8.00 to 8.02 on 49 Online set frames.
 - **Gains that are off,** tested on 12 scans: up to 25% off they do almost as well as exact ones, and 60% off still better than none on most scans. The wrong way round, they raise the error in color by 57% on Bayer and 120% on X-Trans, so the limit of 4 is a backstop and doesn't catch every misreading.
 
 The camera's own channel sensitivities therefore define density here. Film work otherwise measures
@@ -145,21 +168,21 @@ measured exactly as drawn.
 **Film base.** Taking the largest even patch, rather than the median of the brightest 3% of pixels,
 keeps holes, edge markings and picture detail out of the reading. On 25 frames the brightest-pixel
 method drew its sample through holes and markings, and landed on picture content when no film edge
-showed. On the main test set it costs nothing in score: color error 7.55 against 7.63, brightness
+showed. On the Main set it costs nothing in score: color error 7.55 against 7.63, brightness
 error 8.67 against 8.69, measured with slightly different scripts. The patch method reported no
 clear film on 5 of the 25 frames: 4 of them barely showed a film edge and 1 was a real miss.
 
-**Floor under the base.** The floor changes no base on the main test set. On 63 raws shared online it
+**Floor under the base.** The floor changes no base on the Main set. On 63 raw files from the Online set it
 raised bases read on picture or on edge falloff, at 0.26–0.77 of the picture's thinnest light, and
-took mean ΔE against reference positives converted at standard settings from 20.6 to 19.3, with 5 frames better and 1
+took mean ΔE against reference conversions at standard settings from 20.6 to 19.3, with 5 frames better and 1
 worse. On frames cropped to picture only, as a tight holder shows them, it took median ΔE against
 the base from the whole scan from 8.2 to 5.9, and the worst from 45.5 to 15.6. A higher percentile
 or no margin raised bases read right, by light through gaps or by clear film's grain.
 
 **Roll base.** Divided by capture exposure, the bases of six rolls shot at different exposures
-spread 0.2–16% instead of 15–133%, and those of a roll shared online, shot from 1/50 to 1/30 s, 7.4%
-instead of 71%. Rolls shot at one exposure don't change. On that online roll the median at one level
-had made three conversions worse by 1.3–3.5 ΔE against reference positives; at each frame's
+spread 0.2–16% instead of 15–133%, and those of a roll from the Online set, shot from 1/50 to 1/30 s, 7.4%
+instead of 71%. Rolls shot at one exposure don't change. On that roll the median at one level
+had made three conversions worse by 1.3–3.5 ΔE against reference conversions; at each frame's
 exposure all six score within 0.4 of their own base. On 53 frames of 11 rolls cropped to picture
 only, the roll's base left 3 frames more than 0.1 off in green, against 10 alone, and the worst 0.22
 off against 0.38. As the roll's floor, the 99.9th percentile raised one roll by 0.47.
@@ -178,7 +201,7 @@ central 50% of each side, they are taken for picture and nothing is masked. On 1
 the mask brought the exposure anchor to within a mean of 0.05 density (worst 0.13) of the anchor
 measured on a tight 55% area, from a mean of 0.45 (worst 1.02): from about two stops off to a
 quarter stop. A limit of 1.0 took real picture on 2 frames; 1.6 left the anchor 0.22 off on 1. Without a margin,
-the holder's soft edge misled the gray fit on 2 frames. On the main test set the mask changes no
+the holder's soft edge misled the gray fit on 2 frames. On the Main set the mask changes no
 score.
 
 ## 4. The density model for color negatives
@@ -259,7 +282,7 @@ no step and 49 got one of 0.02 or more in at least one layer.
 green near the base and grows faster with density. The dashed line is green against itself.
 Plotted are the starting curves, which have no step, with an illustrative `top` of 1.0; each frame's own fit moves them.
 
-**Tested against the alternatives** (main test set, color error unless stated):
+**Tested against the alternatives** (Main set, color error unless stated):
 
 - **Black and white point per channel:** 10.3 against 7.7 for gray curves on the 14 original frames, and 11.2–18.1 and 13.9–16.0 against 8.0 on the two harder rolls. Brightness error fell from 19.8 to 8.8 on the original frames. The ranges run from a hand-set area to the shipped area.
 - **Mean of the three densities, or a mean weighted by the light each channel gets through the base, as the axis instead of green:** 7.62–7.71 against 7.55, neutral cast 3.92–4.00 against 3.82, with 8–10 frames worse and 3–7 better. Green was also the least noisy axis in almost every density bin, so a steadier fit had little to gain.
@@ -269,9 +292,9 @@ Plotted are the starting curves, which have no step, with an illustrative `top` 
 - **Pull toward the average:** the light pull scores 8.10, against 8.26 with no pull and 9.18 with a fixed 50% blend. With the current base detection, double the pull scores 7.64 against 7.55, and a pull set per frame from how much gray evidence it holds 7.73 on rolls held out of choosing it.
 - **One curve per roll instead of per frame:** 8.8–12.5 against about 8.
 - **Leaving foliage or sky hues out of the search:** 7.57–7.97 against 7.55, and foliage turned teal on two forest frames. With a guard that keeps foliage when it is over 15% of a pass's candidate pixels, 7.38 with 11 frames better and 3 worse, but nearby settings gave 7.33–7.55 and one frame carried almost 40% of the gain; not adopted.
-- **Starting curves from more cameras:** until model 8 the starting curves were the average of the D5100 rolls: bend −0.2008 and slope 0.9564 for red, +0.1883 and 0.8340 for blue. Across the wider test set the fitted curves put a neutral's blue density at 1.19 where green is 1, against 1.02 for that start, and much the same for every camera maker. With the average of both sets as the start, color error fell from 7.30 to 6.79 on the main test set and from 10.23 to 9.53 on the wider one, with the crosstalk correction unchanged. Starting curves averaged from the wider set alone improved the main test set as much, though that set had no part in them. Frames with little neutral content lean on the start most: two frames dominated by foliage scored worse by about 3.
-- **A step beside the base,** tested with the previous decoder in model 9 development: color error on the wider test set fell from 8.44 to 8.00, with 13 of 49 frames better by more than 0.5 and 4 worse, and stayed level on 23 D5100 frames, the main test set and one more (5.24 and 5.29). One roll of Ektar 100 gains most, from 13.03 to 10.92, and the other 43 frames go from 7.81 to 7.59. By eye, on the 60 frames that visibly changed, 27 were preferred with the step, 4 without, and 29 showed no preference. They were judged before the minimum slope below was added, which visibly moves 8 frames, all toward model 8.
-- **The step's limits:** free to go either way, it made 18 of 23 D5100 frames worse, and their color error rose from 5.34 to 6.34 (measured in drawn areas). Fitted from the first pass on, it led the search away from gray on a scan made with light filtered against the orange mask, from 11.4 to 18.6. Without the minimum slope the wider set scores 7.87, but on 7 of 131 frames the red curve fell below 0 beside the base, and the deepest shadows broke into speckles.
+- **Starting curves from more cameras:** until model 8 the starting curves were the average of the D5100 rolls: bend −0.2008 and slope 0.9564 for red, +0.1883 and 0.8340 for blue. Across the Online set the fitted curves put a neutral's blue density at 1.19 where green is 1, against 1.02 for that start, and much the same for every camera maker. With the average of both sets as the start, color error fell from 7.30 to 6.79 on the Main set and from 10.23 to 9.53 on the Online set, with the crosstalk correction unchanged. Starting curves averaged from the Online set alone improved the Main set as much, though that set had no part in them. Frames with little neutral content lean on the start most: two frames dominated by foliage scored worse by about 3.
+- **A step beside the base,** tested with the previous decoder in model 9 development: color error on the Online set fell from 8.44 to 8.00, with 13 of 49 frames better by more than 0.5 and 4 worse, and rose slightly on the 23 Main set frames (5.24 to 5.29). One roll of Ektar 100 gains most, from 13.03 to 10.92, and the other 43 frames go from 7.81 to 7.59. By eye, on the 60 frames that visibly changed, 27 were preferred with the step, 4 without, and 29 showed no preference. They were judged before the minimum slope below was added, which visibly moves 8 frames, all toward model 8.
+- **The step's limits:** free to go either way, it made 18 of 23 Main set frames worse, and their color error rose from 5.34 to 6.34 (measured in drawn areas). Fitted from the first pass on, it led the search away from gray on a scan made with light filtered against the orange mask, from 11.4 to 18.6. Without the minimum slope the Online set scores 7.87, but on 7 of 131 frames the red curve fell below 0 beside the base, and the deepest shadows broke into speckles.
 
 The search band and the exposure anchor's mix (step 7) were chosen after seeing the two harder
 rolls, so their scores there are optimistic.
@@ -297,9 +320,9 @@ x = E_r - E_g, \qquad y = E_b - E_g
 Neutrals have zero differences and pass through unchanged. The correction has the form of classical
 masking in color reproduction, which corrects the dyes' unwanted absorptions with a linear combination
 of densities (Evans et al., 1953; Hanson & Brewer, 1954, 1955; Hunt, 2004; Yule, 1967); here it
-corrects the overlap between sensor and dyes as well. The values were fitted to the main and wider
-test sets together, not derived. Until model 8 they were fitted to the main test set alone, one
-camera and one light source: 1.1532 and 0.3195, 0.0973 and 1.3271, −0.0460 and −0.1033.
+corrects the overlap between sensor and dyes as well. The model 8 fit used frames from both
+the Main set and the Online set. The earlier fit used the Main set alone, with one camera and one light source.
+Its coefficients were 1.1532 and 0.3195, 0.0973 and 1.3271, −0.0460 and −0.1033.
 
 **Tested:** the earlier correction cut hue drift on blues from 18–21° to 7–12°, and on warm tones from 5–10°
 to 2–7°, but greens drift 7–10° further. A forward model of the scan, built from measured camera
@@ -313,7 +336,7 @@ is not supported by these scans. Its prediction also varies widely between camer
 corrects blue for green is −0.88 for the D5100 and ranges from −0.41 to −2.40 across the 28 cameras of
 the sensitivity database, so a correction fitted to one camera may not suit others.
 
-**Tested across cameras** (wider test set; cast-free color error is color error with each frame's
+**Tested across cameras** (Online set; cast-free color error is color error with each frame's
 average color difference removed, so a cast doesn't count):
 
 - **The earlier correction, on cameras it wasn't fitted to:** cast-free color error 6.90 against 7.06 with no correction, so it carried over.
@@ -321,7 +344,7 @@ average color difference removed, so a cast doesn't count):
 - **A correction per camera:** 5.88 on the frames each was fitted to, with one to five frames for most cameras and seven values to fit, so the gain over 6.53 is mostly the fit following its own frames. Not adopted.
 - **Mapping each camera's signals onto the D5100's with the color matrices in the raw files, before converting:** 6.92 against 6.90, and corrections fitted per camera spread as widely afterward as before. Those matrices describe how a sensor sees daylight scenes, not three dyes against a backlight. Not adopted.
 - **Color chart:** a correction fitted to the four chart frames alone also improved both sets of photographs, and one fitted to the photographs alone improved the chart frames, from a color difference of 12.9 to 11.5.
-- **Model 8's correction,** fitted to the photographs and the chart frames together with the saturation gain, after the new starting curves of step 4: with the starting curves, color error fell from 7.30 to 6.58 on the main test set and from 10.23 to 9.16 on the wider one, against the references. Hue drift of greens fell from 17.1° to 12.1° and from 30.3° to 25.5°. Of 71 frames, 43 improved by more than 0.5 and 8 got worse by as much. Judged by eye on 105 frames, 78 were preferred with the new values, 6 with the old and 21 showed no preference.
+- **Model 8's correction,** fitted to the photographs and the chart frames together with the saturation gain, after the new starting curves of step 4: with the starting curves, color error fell from 7.30 to 6.58 on the Main set and from 10.23 to 9.16 on the Online set, against the references. Hue drift of greens fell from 17.1° to 12.1° and from 30.3° to 25.5°. Of 71 frames, 43 improved by more than 0.5 and 8 got worse by as much. Judged by eye on 105 frames, 78 were preferred with the new values, 6 with the old and 21 showed no preference.
 
 The camera dependence the forward model predicts did not show in these scans. Seven frames were
 left out of the fits, because their film base is misread or their film lacks the usual orange mask; two of
@@ -349,7 +372,7 @@ effect fades to a factor of 1.12 at a density of 0.7.
 
 The anchor is the mean of the 99th percentile and the average of the green equivalent density after
 crosstalk and before the toe, plus 0.0777 for color and 0.1027 for black and white. The average leaves out bare film (less than 0.03 above
-base). In a test on the three groups of the main test set (the 14 original frames and each harder
+base). In a test on the three groups of the Main set (the 14 original frames and each harder
 roll), this mix gave brightness error 9.6–15.9 across the groups, against 11.3–17.8 for the highlights
 alone and 9.0–23.1 for the average alone; in that test, the best anchor chosen per frame with
 hindsight reached about 8.
@@ -365,7 +388,7 @@ light, 2k, a parabola takes over that meets the subtraction with the same slope 
 with no light. Anything darker, such as bare film beside the picture, rolls off toward black
 instead of clipping to it, so the Blacks slider can still lift it; in the picture this touches only
 its darkest half percent. Dividing by 1 − k keeps frame white where it is, and the
-sliders' gains apply after the subtraction, so they don't move black. On the main test set, with
+sliders' gains apply after the subtraction, so they don't move black. On the Main set, with
 the anchor's offset and the saturation gain set again for it, color error fell from 7.60 to 7.34
 and brightness error from 8.78 to 8.52, and under the Neutral curve from 7.21 to 7.00 and
 from 8.84 to 8.38. Color improved on 19 of the 22 frames. The conversions' 1st percentile of L\*
@@ -398,11 +421,11 @@ slope. The figure leaves out the black point, which bends the low end of the lin
 
 Saturation is linear, around Rec.2020 luminance with weights 0.2627, 0.6780 and 0.0593
 (International Telecommunication Union, 2015). A built-in gain of 0.97 was fitted together with the
-crosstalk correction of step 5, which adds chroma of its own. The earlier correction had a gain of 1.12, set when the black point was added to bring the chroma
-ratio of the main test set to the reference's as the engine then stood, and without the black point it took 1.25. The Saturation slider scales the gain, from 0 at −100, which gives
-black and white, to 1.94 at +100. Negative results clip to zero. Applying the same correction in
-linear light after inversion, rather than in density, scored color error 7.77 against 8.66 on a
-separate set of 8 hand-finished scans of one film stock.
+crosstalk correction of step 5, which adds chroma of its own. With the earlier correction, matching the mean chroma of the Main set
+reference conversions required a gain of 1.12 after the black point was added and 1.25 before. The Saturation slider scales the gain, from 0 at −100, which gives
+black and white, to 1.94 at +100. Negative results clip to zero. An ad hoc test used 8 reference conversions
+of a single film stock. Applying saturation in linear light after inversion scored 7.77 in color
+error, compared with 8.66 for applying it in density.
 
 Exposure (±3 stops in every channel), Temperature (±0.6 stops in red and the opposite in blue), Tint
 (±0.6 stops in green and half the opposite in red and blue) and Saturation change the pixels. Contrast, Highlights, Shadows, Whites, Blacks and the choice of look change only the profile curves
@@ -423,7 +446,7 @@ Shot noise in density falls as the signal grows, so this weights each channel ro
 inverse of its noise variance, treating the channels' noise as independent. Toe and γ are the
 same as for color, and the anchor is measured the same way with its own offset, but no black point is subtracted: black stays at the film base, since the black
 point was tested on color frames only. The positive has that one value in all three channels, and only Exposure changes
-the pixels. No black and white reference scans were available, so the
+the pixels. No black and white reference conversions were available, so the
 conversion was checked by eye on 6 frames from 6 rolls and two cameras.
 
 ### Telling the two apart
@@ -545,7 +568,7 @@ No source found gives the specific curve shapes or constants of steps 4 to 7 for
 - **Frames with little neutral content.** The gray curves lean on their starting values when a frame holds few neutrals. A frame dominated by foliage can shift in hue, and on a scan whose film base is misread, or a strip holding several pictures, the gray search can settle on the wrong curves and leave a strong cast.
 - **Casts right beside the base.** The step in the gray curves is limited, so some thin frames keep part of a blue or purple cast in their shadows. Its limits were set after seeing the test frames, and most of its gain comes from one roll.
 - **Few frames per camera.** The crosstalk correction and the starting curves were fitted across 27 cameras, most with one to five frames, and the color chart frames come from two cameras.
-- **Scores rest on one reference look.** The reference scans are based on subjective evaluation and converted using standard image processing software, and the 14 original frames were used both to fit the model and to score it.
+- **Reference conversions reflect editorial choices.** The author curated the reference conversions and used the original 14 frames both to fit the model and to score it.
 - **Holder detection** needs an opaque holder that reaches the scan's edge. A picture with dense areas touching the edge, as on a scan filled edge to edge, can lose them from the measuring; a drawn area replaces the mask.
 - **A high black point.** A frame with little density range, such as fog, gets a high black point and so more contrast. Bare film beside it lands close to black.
 - **Multi-frame film strips** need a drawn measured area and a crop.

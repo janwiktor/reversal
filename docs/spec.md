@@ -360,7 +360,9 @@ What the free version leaves out stays on the start screen, each with a lock, an
 
 ## Known limits
 
-- **Film:** slide film is out of scope. Film type detection was tested on two cameras and one light source each; black and white was checked by eye, with no reference scans. Chromogenic black and white film is untested.
+[How choices were tested](conversion-method.md#test-sets-and-reference-conversions) describes the Main set (the author's own scans, used for published examples), the Online set (scans shared without publication rights) and how the author curated the reference conversions.
+
+- **Film:** slide film is out of scope. Film type detection was tested on two cameras and one light source each; black and white was checked by eye, with no reference conversions. Chromogenic black and white film is untested.
 - **Cameras:** the starting gray curves and the crosstalk correction were fitted to scans from 27 cameras, most with one to five frames. Other cameras that LibRaw reads should open.
 - **Full strips:** the centered area doesn't suit them, so set a custom measured area and crop there.
 - **Film base:** detection reports no clear film on scans with little or no visible edge, and can miss an uneven one. Set a custom film base, or match it across the roll.
