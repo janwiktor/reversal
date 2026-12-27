@@ -38,7 +38,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A new push replaces a run. A run that's started again must not: it may be the older one.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -46,7 +47,8 @@ env:
 jobs:
   build:
     name: Build the disk image
-    runs-on: macos-26
+    # Intel, because GitHub is short of Apple Silicon Macs. The app is built for arm64 either way.
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,21 +58,24 @@ jobs:
           fetch-depth: 0
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
           rustup default stable
+      # The runner may have it already. Homebrew would build an upgrade from source on Intel.
       - name: Install pkgconf
         env:
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: brew install pkgconf
-      # The script reuses a built LibRaw, and takes its license files from the source folder.
+      # The script reuses a built LibRaw, and takes its license files from the source folder. The key
+      # is not the one in ci.yml, whose LibRaw is for the runner's own processor.
       - name: Restore LibRaw
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             dist/build/LibRaw-*
             dist/build/libraw-install-*
-          key: libraw-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/macos/libraw.sh') }}
+          key: libraw-mac-app-arm64-${{ runner.arch }}-${{ hashFiles('packaging/macos/libraw.sh', 'packaging/macos/build.sh') }}
       # Pull requests build ad hoc signed, so their code never runs with the signing secrets. The rest
       # sign with Developer ID and notarize once the secrets are set, and a release has to.
       - name: Set up signing
@@ -147,13 +152,15 @@ jobs:
           plist="$app/Contents/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = "$version"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" = "$(git rev-list --count HEAD)"
-          "$app/Contents/MacOS/reversal-engine" --version
-          "$app/Contents/MacOS/reversal-engine" --version | head -1 | grep -F "reversal $version ($(git rev-parse --short=7 HEAD))"
+          # An Intel runner can't start the engine, so look for the version in it.
+          strings -a "$app/Contents/MacOS/reversal-engine" | grep -F "$version ($(git rev-parse --short=7 HEAD))" >/dev/null
           test -f dist/Reversal-"$version"-arm64.dmg
           test -f "$app/Contents/Resources/Licenses/Reversal MPL-2.0.txt"
           test -f "$app/Contents/Resources/Licenses/LibRaw CDDL-1.0.txt"
           # Anything outside the system would be missing on other Macs.
           for binary in "$app/Contents/MacOS/Reversal" "$app/Contents/MacOS/reversal-engine"; do
+            # Not for the processor of the Mac that built it.
+            test "$(lipo -archs "$binary")" = arm64
             otool -L "$binary"
             if otool -L "$binary" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
               echo "$binary links a library that isn't part of macOS." >&2

@@ -6,8 +6,9 @@
 # compiling; by hand: engine.sh iphonesimulator
 set -euo pipefail
 
-# Xcode's script environment finds neither cargo nor pkg-config by itself.
-export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# Xcode's script environment finds neither cargo nor pkg-config by itself. Homebrew is in
+# /opt/homebrew on Apple Silicon and in /usr/local on Intel.
+export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/opt/rustup/bin:/usr/local/bin:$PATH"
 
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 sdk="${1:-${PLATFORM_NAME:-iphonesimulator}}"

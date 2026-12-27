@@ -14,9 +14,11 @@ mkdir -p "$build"
 
 # LibRaw, static and with only what the conversion uses: the Homebrew library only runs on
 # the macOS it was built for. Color management is ours and OpenMP isn't needed.
+# Built again when anything about how it's built changes, which this file and the options tell.
 prefix="$build/libraw-install-$LIBRAW_VERSION"
 source_dir="$build/LibRaw-$LIBRAW_VERSION"
-if [ ! -f "$prefix/lib/pkgconfig/libraw.pc" ]; then
+libraw_recipe="$(uname -m) $(shasum -a 256 <"${BASH_SOURCE[0]}") ${LIBRAW_CONFIGURE_EXTRA[*]-}"
+if [ "$(cat "$prefix/recipe" 2>/dev/null || true)" != "$libraw_recipe" ]; then
   tarball="$build/LibRaw-$LIBRAW_VERSION.tar.gz"
   [ -f "$tarball" ] || curl -fsSL -o "$tarball" "https://www.libraw.org/data/LibRaw-$LIBRAW_VERSION.tar.gz"
   echo "$LIBRAW_SHA256  $tarball" | shasum -a 256 -c -
@@ -27,4 +29,5 @@ if [ ! -f "$prefix/lib/pkgconfig/libraw.pc" ]; then
       --disable-lcms --disable-jpeg --enable-zlib --disable-examples \
       ${LIBRAW_CONFIGURE_EXTRA[@]+"${LIBRAW_CONFIGURE_EXTRA[@]}"} >/dev/null &&
     make -j"$(sysctl -n hw.ncpu)" install >/dev/null)
+  echo "$libraw_recipe" >"$prefix/recipe"
 fi

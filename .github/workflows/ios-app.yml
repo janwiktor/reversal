@@ -29,7 +29,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A new push replaces a run. A run that's started again must not: it may be the older one.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,7 +38,8 @@ env:
 jobs:
   build:
     name: Build for the simulator
-    runs-on: macos-26
+    # Intel, because GitHub is short of Apple Silicon Macs. The app is built for arm64 either way.
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,8 +51,10 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --target aarch64-apple-ios-sim
           rustup default stable
+      # The runner may have it already. Homebrew would build an upgrade from source on Intel.
       - name: Install pkgconf
         env:
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: brew install pkgconf

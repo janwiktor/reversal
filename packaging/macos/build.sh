@@ -3,6 +3,8 @@
 
 # Builds dist/Reversal-<version>-arm64.dmg: the app with LibRaw built in.
 # Needs Rust, pkgconf and Xcode (for the icon); no Homebrew libraries end up in the app.
+# Everything is built for arm64, whatever Mac this runs on. An Intel one also needs Rust's
+# aarch64-apple-darwin target.
 #
 # Signing. With none of these set, the app is ad hoc signed, which is enough to run it on this Mac.
 #   SIGNING_IDENTITY   A Developer ID Application certificate in the keychain, by name or hash:
@@ -31,16 +33,19 @@ if [ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)" = "$root"
   build_number="$(git -C "$root" rev-list --count HEAD)"
 fi
 
+rust_target=aarch64-apple-darwin
+LIBRAW_CONFIGURE_EXTRA=(--host="$rust_target" "CC=clang -arch arm64" "CXX=clang++ -arch arm64")
 # Sets prefix, source_dir, LIBRAW_VERSION and MACOS_TARGET.
 # shellcheck source=libraw.sh
 . "$here/libraw.sh"
 
 # Engine. Its own target folder, so this build doesn't disturb a development build.
-PKG_CONFIG_PATH="$prefix/lib/pkgconfig" CARGO_TARGET_DIR="$build/target" \
+PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_PATH="$prefix/lib/pkgconfig" CARGO_TARGET_DIR="$build/target" \
   CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_STRIP=true \
-  cargo build --release --locked --manifest-path "$root/Cargo.toml"
+  cargo build --release --locked --manifest-path "$root/Cargo.toml" --target "$rust_target"
+engine="$build/target/$rust_target/release/reversal"
 
-if otool -L "$build/target/release/reversal" | grep -q raw; then
+if otool -L "$engine" | grep -q raw; then
   echo "The engine links a shared LibRaw, so it wouldn't run on other Macs." >&2
   exit 1
 fi
@@ -50,7 +55,7 @@ app="$build/Reversal.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
 swiftc -O -target "arm64-apple-macos$MACOS_TARGET" "$here/main.swift" "$root/packaging/shared/SaveBeforeLeaving.swift" -o "$app/Contents/MacOS/Reversal"
-cp "$build/target/release/reversal" "$app/Contents/MacOS/reversal-engine"
+cp "$engine" "$app/Contents/MacOS/reversal-engine"
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$here/Info.plist" >"$app/Contents/Info.plist"
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" xcrun actool "$here/Reversal.icon" \
   --compile "$app/Contents/Resources" --app-icon Reversal --platform macosx \
@@ -65,7 +70,6 @@ fi
 # Licenses of what's inside.
 licenses="$app/Contents/Resources/Licenses"
 rust_package=reversal-cli
-rust_target=aarch64-apple-darwin
 # shellcheck source=licenses.sh
 . "$here/licenses.sh"
 
